@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  pull_request:
+    branches:
+      - main
+    types:
+      - opened
+      - reopened
+      - synchronize
+      - edited
+
+permissions:
+  contents: read
+
+jobs:
+  conventional-pr-title:
+    name: Conventional PR title
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Install convco
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/.agents
+          curl --fail --location --silent --show-error \
+            https://github.com/convco/convco/releases/download/v0.7.2/convco-v0.7.2-x86_64-unknown-linux-musl.tar.gz \
+            --output /tmp/convco.tar.gz
+          echo "a34797bb6867d3444cce9466c96d49abea4cecd02cac12dce218b637570fd0d4  /tmp/convco.tar.gz" | sha256sum --check
+          tar -xzf /tmp/convco.tar.gz -C /tmp/.agents --strip-components=1 convco-v0.7.2-x86_64-unknown-linux-musl/convco
+      - name: Validate pull request title
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        shell: bash
+        run: |
+          printf '%s\n' "$PR_TITLE" | /tmp/.agents/convco check --from-stdin
+
+  rust-checks:
+    name: Rust checks
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain
+        run: rustup toolchain install --no-self-update
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Run Clippy
+        run: cargo clippy --locked --offline --all-targets -- -D warnings
+      - name: Run tests
+        run: cargo test --locked --offline
