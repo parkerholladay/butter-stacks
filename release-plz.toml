@@ -1,0 +1,5 @@
+[workspace]
+git_only = true
+release_always = false
+semver_check = false
+release_commits = '(?i)^(?:(?:feat|fix)(?:[(][^)]*[)])?!?:|[a-z][a-z0-9-]*(?:[(][^)]*[)])?!:)'

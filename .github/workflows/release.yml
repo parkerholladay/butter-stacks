@@ -1,0 +1,75 @@
+name: Release
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  select-release:
+    if: github.repository == 'parkerholladay/butter-stacks'
+    outputs:
+      pr_number: ${{ steps.select.outputs.pr_number }}
+      should_release: ${{ steps.select.outputs.should_release }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Select eligible release PR
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.after }}
+
+      - name: Run selector
+        id: select
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUSH_SHA: ${{ github.event.after }}
+          REPOSITORY: ${{ github.repository }}
+        run: python3 scripts/publish-release.py select
+
+  build:
+    uses: ./.github/workflows/build-release.yml
+    if: needs.select-release.outputs.should_release == 'true'
+    needs: select-release
+    permissions:
+      contents: read
+
+  publish:
+    if: needs.select-release.outputs.should_release == 'true' && github.repository == 'parkerholladay/butter-stacks'
+    needs:
+      - select-release
+      - build
+    permissions:
+      contents: write
+      pull-requests: read
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out triggering commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          ref: ${{ github.event.after }}
+
+      - name: Download this attempt's tested archives
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          merge-multiple: false
+          path: downloaded
+          pattern: release-${{ github.run_attempt }}-*
+
+      - name: Install repository-pinned Rust toolchain
+        run: rustup toolchain install --no-self-update
+
+      - name: Publish verified release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
+          PR_NUMBER: ${{ needs.select-release.outputs.pr_number }}
+          PUSH_SHA: ${{ github.event.after }}
+          REPOSITORY: ${{ github.repository }}
+        run: python3 scripts/publish-release.py publish
