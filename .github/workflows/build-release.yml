@@ -1,0 +1,132 @@
+name: Build release archives
+
+on:
+  workflow_call:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - .github/workflows/build-release.yml
+      - .github/workflows/release.yml
+      - scripts/publish-release.py
+      - release-plz.toml
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - LICENSE
+      - src/**
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: linux
+            runner: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+          - os: macos
+            runner: macos-15
+            target: aarch64-apple-darwin
+          - os: windows
+            runner: windows-2025
+            target: x86_64-pc-windows-msvc
+    steps:
+      - name: Check out exact triggering commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+
+      - name: Install pinned Rust target
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup target add "${{ matrix.target }}"
+
+      - name: Build release binary
+        env:
+          RUSTFLAGS: ${{ matrix.os == 'windows' && '-C target-feature=+crt-static' || '' }}
+        shell: bash
+        run: cargo build --release --locked --offline --target "${{ matrix.target }}"
+
+      - name: Package and smoke-test Unix archive
+        env:
+          TARGET: ${{ matrix.target }}
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          pkgid="$(cargo pkgid --locked --offline)"
+          version="${pkgid##*#}"
+          version="${version##*@}"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$ ]]
+          name="butter-v${version}-${TARGET}"
+          stage="$RUNNER_TEMP/package"
+          mkdir -p "$stage/$name" "$RUNNER_TEMP/extracted"
+          install -m 755 "target/$TARGET/release/butter" "$stage/$name/butter"
+          install -m 644 LICENSE "$stage/$name/LICENSE"
+          tar -C "$stage" -czf "$RUNNER_TEMP/$name.tar.gz" "$name"
+          tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP/extracted"
+          binary="$RUNNER_TEMP/extracted/$name/butter"
+          test "$("$binary" --version)" = "butter $version"
+          "$binary" --help > "$RUNNER_TEMP/help.txt"
+          grep -q 'Usage:' "$RUNNER_TEMP/help.txt"
+          "$binary" ls > "$RUNNER_TEMP/ls.txt"
+          grep -q 'No tracked stacks\.' "$RUNNER_TEMP/ls.txt"
+          if [ "$TARGET" = x86_64-unknown-linux-musl ]; then
+            readelf -h "$binary" > "$RUNNER_TEMP/elf-header.txt"
+            grep -q 'Machine:.*X86-64' "$RUNNER_TEMP/elf-header.txt"
+            readelf -lW "$binary" > "$RUNNER_TEMP/elf-programs.txt"
+            ! grep -q INTERP "$RUNNER_TEMP/elf-programs.txt"
+            readelf -dW "$binary" > "$RUNNER_TEMP/elf-dynamic.txt" || grep -q 'There is no dynamic section' "$RUNNER_TEMP/elf-dynamic.txt"
+            ! grep -q NEEDED "$RUNNER_TEMP/elf-dynamic.txt"
+          else
+            lipo "$binary" -verify_arch arm64
+          fi
+          echo "ARCHIVE=$RUNNER_TEMP/$name.tar.gz" >> "$GITHUB_ENV"
+
+      - name: Package and smoke-test Windows archive
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pkgid = cargo pkgid --locked --offline
+          if ($LASTEXITCODE -ne 0) { throw 'cargo pkgid failed' }
+          $version = (($pkgid -split '#')[-1] -split '@')[-1]
+          if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$') { throw 'invalid package version' }
+          $name = "butter-v$version-x86_64-pc-windows-msvc"
+          $stage = Join-Path $env:RUNNER_TEMP "package/$name"
+          $extract = Join-Path $env:RUNNER_TEMP 'extracted'
+          New-Item -ItemType Directory -Force $stage, $extract | Out-Null
+          Copy-Item target/x86_64-pc-windows-msvc/release/butter.exe "$stage/butter.exe"
+          Copy-Item LICENSE "$stage/LICENSE"
+          Compress-Archive -Path "$stage" -DestinationPath "$env:RUNNER_TEMP/$name.zip"
+          Expand-Archive "$env:RUNNER_TEMP/$name.zip" $extract
+          $binary = Join-Path $extract "$name/butter.exe"
+          $actualVersion = & $binary --version
+          if ($LASTEXITCODE -ne 0 -or $actualVersion -ne "butter $version") { throw 'version smoke test failed' }
+          & $binary --help
+          if ($LASTEXITCODE -ne 0) { throw 'help smoke test failed' }
+          & $binary ls
+          if ($LASTEXITCODE -ne 0) { throw 'ls smoke test failed' }
+          $bytes = [System.IO.File]::ReadAllBytes($binary)
+          $peOffset = [BitConverter]::ToInt32($bytes, 0x3c)
+          if ($bytes[0] -ne 0x4d -or $bytes[1] -ne 0x5a -or
+              [System.Text.Encoding]::ASCII.GetString($bytes, $peOffset, 4) -ne "PE`0`0" -or
+              [BitConverter]::ToUInt16($bytes, $peOffset + 4) -ne 0x8664) {
+            throw 'not an x64 PE executable'
+          }
+          "ARCHIVE=$env:RUNNER_TEMP/$name.zip" >> $env:GITHUB_ENV
+
+      - name: Upload smoke-tested archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          if-no-files-found: error
+          name: release-${{ github.run_attempt }}-${{ matrix.target }}
+          path: ${{ env.ARCHIVE }}
+          retention-days: 1

@@ -28,3 +28,31 @@ Initialize the checkout's pre-commit checks with:
 The tracked hook runs formatting, Clippy, and tests before each commit. It
 configures this checkout only; it does not install tools or change global Git
 settings.
+
+## Preparing a release
+
+1. Install `release-plz` 0.4.3
+1. From a clean local `main`, run `git pull --ff-only --tags origin main`
+1. Run `./scripts/prepare-release.sh`
+   1. Review the local commit:
+      1. Manifest,
+      1. Lockfile
+      1. Changelog
+   1. Keep the release entry directly below `Unreleased`
+1. Push the generated `release-plz-` branch
+   1. Open a PR with the printed title
+   1. Keep only one release PR open at a time, with one commit
+   1. Follow the squash-merge and CI rules above
+
+GitHub Actions tests the Linux, macOS, and Windows archives before publishing.
+Don't edit the tag or draft while CI runs.
+
+### Recovery
+
+- **When to rerun:** Use **Re-run all jobs** only if neither a tag nor a release
+  exists, or the matching draft is empty.
+- **When to stop:** If a tag has no release, a draft has assets, or publishing
+  is uncertain, don't retry. The owner must use read-only GitHub views to verify
+  the tag target, release visibility and notes, and all asset digests against
+  the tested commit and archives. Never move a tag or publish an incomplete or
+  unverified release.
