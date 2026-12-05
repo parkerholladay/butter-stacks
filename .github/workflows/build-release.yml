@@ -48,6 +48,9 @@ jobs:
           set -euo pipefail
           rustup target add "${{ matrix.target }}"
 
+      - name: Fetch locked dependencies
+        run: cargo fetch --locked
+
       - name: Build release binary
         env:
           RUSTFLAGS: ${{ matrix.os == 'windows' && '-C target-feature=+crt-static' || '' }}

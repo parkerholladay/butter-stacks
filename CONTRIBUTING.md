@@ -1,5 +1,13 @@
 # Contributing
 
+## Local setup
+
+1. Install [`rustup`](https://rustup.rs) 1.28.2 or newer.
+2. Install the checkout-pinned toolchain with `rustup toolchain install --no-self-update`.
+3. Initialize local checks with `./scripts/setup.sh`.
+
+Before offline checks, run `cargo fetch --locked`.
+
 ## Pull requests and commits
 
 Pull requests targeting `main` must pass the required **Conventional PR title**
@@ -16,18 +24,6 @@ commit subject. Repository administrators: enable only squash merging, set
 
 Do not override the squash subject with a non-conventional subject: the pull
 request title check validates the title, not an edited final squash subject.
-
-## Local checks
-
-Initialize the checkout's pre-commit checks with:
-
-```sh
-./scripts/setup.sh
-```
-
-The tracked hook runs formatting, Clippy, and tests before each commit. It
-configures this checkout only; it does not install tools or change global Git
-settings.
 
 ## Preparing a release
 
