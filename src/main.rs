@@ -1,7 +1,4 @@
-use std::{
-    env,
-    process::{Command, ExitCode},
-};
+use std::{env, process::ExitCode};
 
 const HELP: &str = "Usage: butter <COMMAND>\n\nCommands:\n  init [<local-trunk>]  Initialize tracked stacks\n  track [<branch>] [--parent <parent> ...]  Adopt an existing local stack\n  ls                    List tracked stacks\n  help                  Show this help\n  --help                Show this help\n  --version             Show version\n";
 
@@ -41,7 +38,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
             println!("butter {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
-        [arg] if arg == "ls" => list_stacks(),
+        [arg] if arg == "ls" => list::list_stacks(),
         [arg] if arg == "init" => init::initialize(None),
         [command, trunk] if command == "init" => init::initialize(Some(trunk)),
         [command, rest @ ..] if command == "track" => track::track(rest),
@@ -51,19 +48,8 @@ fn run(args: Vec<String>) -> Result<(), String> {
 
 mod git;
 mod init;
+mod list;
+mod stack;
 mod store;
 mod terminal;
 mod track;
-
-fn list_stacks() -> Result<(), String> {
-    let output = Command::new("git")
-        .args(["rev-parse", "--is-inside-work-tree"])
-        .output()
-        .map_err(|error| format!("could not discover a Git checkout: {error}"))?;
-    if !output.status.success() || String::from_utf8_lossy(&output.stdout).trim() != "true" {
-        return Err("not inside a Git working tree; run `butter ls` from a checkout".to_owned());
-    }
-
-    println!("No tracked stacks.");
-    Ok(())
-}

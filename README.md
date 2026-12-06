@@ -12,7 +12,17 @@ check out `trunk`, then initialize and track `feature`:
 ```sh
 butter init trunk
 butter track feature --parent trunk
+butter ls
 ```
+
+`butter ls` displays the tracked relationship without switching branches:
+
+```text
+◯ feature
+◉ trunk
+```
+
+The filled marker identifies the branch checked out in this worktree.
 
 ## Installing
 
