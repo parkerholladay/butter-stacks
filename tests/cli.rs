@@ -105,6 +105,25 @@ impl Fixture {
         self.run_butter_with_path(cwd, args, &self.path)
     }
 
+    #[cfg(unix)]
+    fn run_butter_bounded(&self, cwd: &Path, args: &[&str]) -> Output {
+        assert!(cwd.starts_with(&self.root));
+        Command::new("timeout")
+            .args(["--signal=TERM", "--kill-after=2s", "10s"])
+            .arg(env!("CARGO_BIN_EXE_butter"))
+            .args(args)
+            .current_dir(cwd)
+            .env_clear()
+            .env("PATH", &self.path)
+            .env("HOME", &self.home)
+            .env("TMPDIR", &self.root)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .output()
+            .expect("run bounded butter with isolated environment")
+    }
+
     fn run_butter_without_git(&self, cwd: &Path, args: &[&str]) -> Output {
         let path = self.root.join("empty-bin");
         fs::create_dir_all(&path).expect("create empty PATH directory");
@@ -3336,6 +3355,7 @@ fn git_requirement_guards_repository_commands_but_not_help_or_invalid_requests()
         vec!["init", "trunk"],
         vec!["track"],
         vec!["track", "feature", "--parent", "trunk"],
+        vec!["create", "feature"],
         vec!["up"],
         vec!["down"],
         vec!["top"],
@@ -3351,18 +3371,22 @@ fn git_requirement_guards_repository_commands_but_not_help_or_invalid_requests()
         assert!(output.stdout.is_empty(), "{args:?}");
     }
 
-    for args in [
-        vec!["--help"],
-        vec!["--version"],
-        vec!["not-a-command"],
-        vec!["up", "extra"],
-        vec!["init", "trunk", "extra"],
+    for (args, succeeds) in [
+        (vec!["--help"], true),
+        (vec!["-h"], true),
+        (vec!["help"], true),
+        (vec!["--version"], true),
+        (vec!["-V"], true),
+        (vec!["create", "--help"], true),
+        (vec!["create", "-h"], true),
+        (vec!["not-a-command"], false),
+        (vec!["up", "extra"], false),
+        (vec!["init", "trunk", "extra"], false),
+        (vec!["create"], false),
+        (vec!["create", "--invalid"], false),
     ] {
         let output = fixture.run_butter_without_git(&fixture.root, &args);
-        assert_eq!(
-            output.status.success(),
-            args[0] != "not-a-command" && args[0] != "up" && args.len() != 3
-        );
+        assert_eq!(output.status.success(), succeeds, "{args:?}");
         if args[0] == "not-a-command" {
             assert!(String::from_utf8_lossy(&output.stderr).contains("unknown command"));
         }
@@ -5312,4 +5336,4595 @@ fn ls_fails_outside_a_checkout_and_inside_git_metadata() {
     assert!(
         String::from_utf8_lossy(&metadata_output.stderr).contains("not inside a Git working tree")
     );
+}
+
+#[test]
+fn create_adds_and_checks_out_a_same_tip_stack_child() {
+    let fixture = Fixture::new();
+    let checkout = fixture.root.join("create-clean");
+    fixture.create_checkout(&checkout);
+    let trunk_oid = String::from_utf8(fixture.run_git(&checkout, &["rev-parse", "trunk"]).stdout)
+        .unwrap()
+        .trim()
+        .to_owned();
+    assert!(
+        fixture
+            .run_butter(&checkout, &["init", "trunk"])
+            .status
+            .success()
+    );
+
+    let output = fixture.run_butter(&checkout, &["create", "feature", "--no-interactive"]);
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        fixture
+            .run_git(
+                &checkout,
+                &["symbolic-ref", "--quiet", "--no-recurse", "HEAD"]
+            )
+            .stdout,
+        b"refs/heads/feature\n"
+    );
+    assert_eq!(
+        fixture.run_git(&checkout, &["rev-parse", "feature"]).stdout,
+        format!("{trunk_oid}\n").as_bytes()
+    );
+    assert!(
+        String::from_utf8_lossy(&fixture.run_butter(&checkout, &["ls"]).stdout).contains("feature")
+    );
+}
+
+#[test]
+fn create_serializes_exact_cutoffs_for_sha1_and_sha256_and_navigation() {
+    for object_format in ["sha1", "sha256"] {
+        let fixture = Fixture::new();
+        let checkout = fixture
+            .root
+            .join(format!("create-exact-rows-{object_format}"));
+        fs::create_dir(&checkout).unwrap();
+        fixture.run_git(
+            &checkout,
+            &[
+                "init",
+                "--quiet",
+                &format!("--object-format={object_format}"),
+            ],
+        );
+        fixture.run_git(
+            &checkout,
+            &[
+                "-c",
+                "user.name=Butter Tests",
+                "-c",
+                "user.email=butter-tests@example.invalid",
+                "commit",
+                "--allow-empty",
+                "--quiet",
+                "-m",
+                "base",
+            ],
+        );
+        fixture.run_git(&checkout, &["branch", "-m", "trunk"]);
+        fixture.run_butter(&checkout, &["init", "trunk"]);
+        let trunk_before = fixture
+            .run_git(&checkout, &["rev-parse", "refs/heads/trunk"])
+            .stdout;
+        let trunk_oid = String::from_utf8_lossy(&trunk_before).trim().to_owned();
+
+        let root = fixture.run_butter(
+            &checkout,
+            &[
+                "create",
+                "root",
+                "--no-interactive",
+                "-m",
+                "ignored clean message",
+            ],
+        );
+        assert!(
+            root.status.success(),
+            "{}",
+            String::from_utf8_lossy(&root.stderr)
+        );
+        assert_eq!(
+            fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout,
+            trunk_before
+        );
+        assert_eq!(
+            fixture
+                .run_git(&checkout, &["rev-parse", "refs/heads/root"])
+                .stdout,
+            trunk_before
+        );
+        let child = fixture.run_butter(
+            &checkout,
+            &["create", "child", "--no-interactive", "-m", "also clean"],
+        );
+        assert!(
+            child.status.success(),
+            "{}",
+            String::from_utf8_lossy(&child.stderr)
+        );
+        assert_eq!(
+            fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout,
+            trunk_before
+        );
+        assert_eq!(
+            fixture
+                .run_git(&checkout, &["rev-parse", "refs/heads/trunk"])
+                .stdout,
+            trunk_before
+        );
+        assert_eq!(
+            fixture
+                .run_git(&checkout, &["rev-parse", "refs/heads/root"])
+                .stdout,
+            trunk_before
+        );
+        assert_eq!(
+            fs::read(checkout.join(".git/butter-stacks")).unwrap(),
+            format!(
+                "butter-stacks-v0\nrefs/heads/trunk\n\
+                 refs/heads/child\trefs/heads/root\t{trunk_oid}\n\
+                 refs/heads/root\trefs/heads/trunk\t{trunk_oid}\n"
+            )
+            .as_bytes()
+        );
+        assert_eq!(
+            fixture
+                .run_git(&checkout, &["rev-parse", "--show-object-format=storage"])
+                .stdout,
+            format!("{object_format}\n").as_bytes()
+        );
+        let down = fixture.run_butter(&checkout, &["down"]);
+        assert!(
+            down.status.success(),
+            "{}",
+            String::from_utf8_lossy(&down.stderr)
+        );
+        assert_eq!(
+            fixture
+                .run_git(
+                    &checkout,
+                    &["symbolic-ref", "--quiet", "--no-recurse", "HEAD"]
+                )
+                .stdout,
+            b"refs/heads/root\n"
+        );
+        let up = fixture.run_butter(&checkout, &["up"]);
+        assert!(
+            up.status.success(),
+            "{}",
+            String::from_utf8_lossy(&up.stderr)
+        );
+        assert_eq!(
+            fixture
+                .run_git(
+                    &checkout,
+                    &["symbolic-ref", "--quiet", "--no-recurse", "HEAD"]
+                )
+                .stdout,
+            b"refs/heads/child\n"
+        );
+    }
+}
+
+#[test]
+fn create_keep_and_update_commit_only_their_selected_tracked_changes() {
+    let fixture = Fixture::new();
+    let keep_checkout = fixture.root.join("create-keep-selection");
+    fixture.create_checkout(&keep_checkout);
+    fixture.run_git(&keep_checkout, &["config", "user.name", "Butter Tests"]);
+    fixture.run_git(
+        &keep_checkout,
+        &["config", "user.email", "butter-tests@example.invalid"],
+    );
+    fixture.run_butter(&keep_checkout, &["init", "trunk"]);
+    fs::write(keep_checkout.join(".gitignore"), "ignored.txt\n").unwrap();
+    fs::write(keep_checkout.join("staged.txt"), b"base staged\n").unwrap();
+    fs::write(keep_checkout.join("unstaged.txt"), b"base unstaged\n").unwrap();
+    fixture.run_git(
+        &keep_checkout,
+        &["add", ".gitignore", "staged.txt", "unstaged.txt"],
+    );
+    commit_empty(&fixture, &keep_checkout, "keep base");
+    fs::write(keep_checkout.join("staged.txt"), b"selected staged\n").unwrap();
+    fixture.run_git(&keep_checkout, &["add", "staged.txt"]);
+    fs::write(keep_checkout.join("unstaged.txt"), b"unselected worktree\n").unwrap();
+    fs::write(keep_checkout.join("untracked.txt"), b"not selected\n").unwrap();
+    fs::write(keep_checkout.join("ignored.txt"), b"ignored\n").unwrap();
+
+    let keep = fixture.run_butter(
+        &keep_checkout,
+        &[
+            "create",
+            "keep-selection",
+            "--no-interactive",
+            "-m",
+            "keep staged",
+        ],
+    );
+
+    assert!(
+        keep.status.success(),
+        "{}",
+        String::from_utf8_lossy(&keep.stderr)
+    );
+    assert_eq!(
+        fixture
+            .run_git(&keep_checkout, &["show", "HEAD:staged.txt"])
+            .stdout,
+        b"selected staged\n"
+    );
+    assert_eq!(
+        fixture
+            .run_git(&keep_checkout, &["show", "HEAD:unstaged.txt"])
+            .stdout,
+        b"base unstaged\n"
+    );
+    assert!(
+        !fixture
+            .run_git_output(&keep_checkout, &["cat-file", "-e", "HEAD:untracked.txt"])
+            .status
+            .success()
+    );
+    assert!(
+        !fixture
+            .run_git_output(&keep_checkout, &["cat-file", "-e", "HEAD:ignored.txt"])
+            .status
+            .success()
+    );
+    assert_eq!(
+        fs::read(keep_checkout.join("unstaged.txt")).unwrap(),
+        b"unselected worktree\n"
+    );
+    assert_eq!(
+        fs::read(keep_checkout.join("untracked.txt")).unwrap(),
+        b"not selected\n"
+    );
+    assert_eq!(
+        fs::read(keep_checkout.join("ignored.txt")).unwrap(),
+        b"ignored\n"
+    );
+
+    let update_checkout = fixture.root.join("create-update-selection");
+    fixture.create_checkout(&update_checkout);
+    fixture.run_git(&update_checkout, &["config", "user.name", "Butter Tests"]);
+    fixture.run_git(
+        &update_checkout,
+        &["config", "user.email", "butter-tests@example.invalid"],
+    );
+    fixture.run_butter(&update_checkout, &["init", "trunk"]);
+    fs::write(update_checkout.join(".gitignore"), "ignored.txt\n").unwrap();
+    fs::write(update_checkout.join("tracked.txt"), b"base tracked\n").unwrap();
+    fs::write(update_checkout.join("deleted.txt"), b"delete me\n").unwrap();
+    fixture.run_git(
+        &update_checkout,
+        &["add", ".gitignore", "tracked.txt", "deleted.txt"],
+    );
+    commit_empty(&fixture, &update_checkout, "update base");
+    let source = fixture
+        .run_git(&update_checkout, &["rev-parse", "refs/heads/trunk"])
+        .stdout;
+    fs::write(update_checkout.join("tracked.txt"), b"updated tracked\n").unwrap();
+    fs::remove_file(update_checkout.join("deleted.txt")).unwrap();
+    fs::write(
+        update_checkout.join("untracked.txt"),
+        b"not selected by update\n",
+    )
+    .unwrap();
+    fs::write(update_checkout.join("ignored.txt"), b"ignored\n").unwrap();
+
+    let update = fixture.run_butter(
+        &update_checkout,
+        &[
+            "create",
+            "update-selection",
+            "--no-interactive",
+            "--update",
+            "-m",
+            "update tracked",
+        ],
+    );
+
+    assert!(
+        update.status.success(),
+        "{}",
+        String::from_utf8_lossy(&update.stderr)
+    );
+    assert_eq!(
+        fixture
+            .run_git(&update_checkout, &["show", "HEAD:tracked.txt"])
+            .stdout,
+        b"updated tracked\n"
+    );
+    assert!(
+        !fixture
+            .run_git_output(&update_checkout, &["cat-file", "-e", "HEAD:deleted.txt"])
+            .status
+            .success()
+    );
+    assert!(
+        !fixture
+            .run_git_output(&update_checkout, &["cat-file", "-e", "HEAD:untracked.txt"])
+            .status
+            .success()
+    );
+    assert!(
+        !fixture
+            .run_git_output(&update_checkout, &["cat-file", "-e", "HEAD:ignored.txt"])
+            .status
+            .success()
+    );
+    assert_eq!(
+        fixture
+            .run_git(&update_checkout, &["rev-parse", "refs/heads/trunk"])
+            .stdout,
+        source
+    );
+    assert_eq!(
+        fs::read(update_checkout.join("untracked.txt")).unwrap(),
+        b"not selected by update\n"
+    );
+    assert_eq!(
+        fs::read(update_checkout.join("ignored.txt")).unwrap(),
+        b"ignored\n"
+    );
+}
+
+#[test]
+fn create_allows_multiple_roots_and_a_same_tip_child_below_a_tracked_tip() {
+    let fixture = Fixture::new();
+    let checkout = fixture.root.join("create-multiple-roots");
+    fixture.create_checkout(&checkout);
+    fixture.run_butter(&checkout, &["init", "trunk"]);
+    let trunk_oid = fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout;
+
+    for name in ["first", "second"] {
+        fixture.run_git(&checkout, &["checkout", "--quiet", "trunk"]);
+        let output = fixture.run_butter(&checkout, &["create", name, "--no-interactive"]);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            fixture.run_git(&checkout, &["rev-parse", name]).stdout,
+            trunk_oid
+        );
+    }
+    fixture.run_git(&checkout, &["checkout", "--quiet", "first"]);
+
+    let child = fixture.run_butter(&checkout, &["create", "first-child", "--no-interactive"]);
+
+    assert!(
+        child.status.success(),
+        "{}",
+        String::from_utf8_lossy(&child.stderr)
+    );
+    assert_eq!(
+        fixture
+            .run_git(&checkout, &["rev-parse", "first-child"])
+            .stdout,
+        trunk_oid
+    );
+    let listed = fixture.run_butter(&checkout, &["ls"]);
+    assert!(
+        listed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&listed.stderr)
+    );
+    assert!(String::from_utf8_lossy(&listed.stdout).contains("first-child"));
+    assert!(String::from_utf8_lossy(&listed.stdout).contains("second"));
+}
+
+#[test]
+fn create_commits_staged_changes_on_a_detached_child() {
+    let fixture = Fixture::new();
+    let checkout = fixture.root.join("create-commit");
+    fixture.create_checkout(&checkout);
+    fixture.run_git(&checkout, &["config", "user.name", "Butter Tests"]);
+    fixture.run_git(
+        &checkout,
+        &["config", "user.email", "butter-tests@example.invalid"],
+    );
+    fixture.run_butter(&checkout, &["init", "trunk"]);
+    let parent = String::from_utf8(fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout)
+        .unwrap()
+        .trim()
+        .to_owned();
+    fs::write(checkout.join("feature.txt"), "feature content\n").unwrap();
+    fixture.run_git(&checkout, &["add", "feature.txt"]);
+
+    let output = fixture.run_butter(&checkout, &["create", "feature", "-m", "feature commit"]);
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let commit = String::from_utf8(fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout)
+        .unwrap()
+        .trim()
+        .to_owned();
+    assert_ne!(commit, parent);
+    assert_eq!(
+        fixture
+            .run_git(&checkout, &["show", "-s", "--format=%P", "HEAD"])
+            .stdout,
+        format!("{parent}\n").as_bytes()
+    );
+    assert_eq!(
+        fixture
+            .run_git(&checkout, &["show", "-s", "--format=%s", "HEAD"])
+            .stdout,
+        b"feature commit\n"
+    );
+    assert_eq!(
+        fs::read(checkout.join("feature.txt")).unwrap(),
+        b"feature content\n"
+    );
+    assert_eq!(
+        fixture
+            .run_git(
+                &checkout,
+                &["symbolic-ref", "--quiet", "--no-recurse", "HEAD"]
+            )
+            .stdout,
+        b"refs/heads/feature\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn create_refuses_to_commit_if_post_checkout_hook_reattaches_head() {
+    use std::os::unix::fs::PermissionsExt;
+
+    for destination in ["trunk", "other"] {
+        let fixture = Fixture::new();
+        let checkout = fixture.root.join(format!("create-reattach-{destination}"));
+        fixture.create_checkout(&checkout);
+        fixture.run_git(&checkout, &["config", "user.name", "Butter Tests"]);
+        fixture.run_git(
+            &checkout,
+            &["config", "user.email", "butter-tests@example.invalid"],
+        );
+        fixture.run_butter(&checkout, &["init", "trunk"]);
+        fixture.run_git(&checkout, &["branch", "other"]);
+        let trunk_before = fixture
+            .run_git(&checkout, &["rev-parse", "refs/heads/trunk"])
+            .stdout;
+        let other_before = fixture
+            .run_git(&checkout, &["rev-parse", "refs/heads/other"])
+            .stdout;
+        fs::write(checkout.join("staged.txt"), "staged\n").unwrap();
+        fixture.run_git(&checkout, &["add", "staged.txt"]);
+        let index_before = fs::read(checkout.join(".git/index")).unwrap();
+        let metadata_before = fs::read(checkout.join(".git/butter-stacks")).unwrap();
+        let hook_dir = fixture.root.join(format!("hooks-{destination}"));
+        fs::create_dir(&hook_dir).unwrap();
+        let hook = hook_dir.join("post-checkout");
+        fs::write(
+            &hook,
+            format!("#!/bin/sh\n git symbolic-ref HEAD refs/heads/{destination}\n"),
+        )
+        .unwrap();
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        fixture.run_git(
+            &checkout,
+            &["config", "core.hooksPath", hook_dir.to_str().unwrap()],
+        );
+
+        let output = fixture.run_butter(&checkout, &["create", "feature", "-m", "must not commit"]);
+
+        assert!(!output.status.success(), "{destination}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("HEAD is not detached"),
+            "{destination}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let failure = String::from_utf8_lossy(&output.stderr);
+        assert!(failure.contains(&format!("HEAD attached to refs/heads/{destination}")));
+        assert!(failure.contains("source refs/heads/trunk="));
+        assert!(failure.contains("child refs/heads/feature="));
+        assert!(failure.contains("metadata_saved=false"));
+        assert_eq!(
+            fixture
+                .run_git(&checkout, &["rev-parse", "refs/heads/trunk"])
+                .stdout,
+            trunk_before
+        );
+        assert_eq!(
+            fixture
+                .run_git(&checkout, &["rev-parse", "refs/heads/other"])
+                .stdout,
+            other_before
+        );
+        assert_eq!(fs::read(checkout.join(".git/index")).unwrap(), index_before);
+        assert_eq!(
+            fs::read(checkout.join(".git/butter-stacks")).unwrap(),
+            metadata_before
+        );
+        assert_eq!(fs::read(checkout.join("staged.txt")).unwrap(), b"staged\n");
+        assert!(
+            !fixture
+                .run_git_output(
+                    &checkout,
+                    &["show-ref", "--verify", "--quiet", "refs/heads/feature"]
+                )
+                .status
+                .success()
+        );
+        assert_eq!(
+            fixture
+                .run_git(
+                    &checkout,
+                    &["symbolic-ref", "--quiet", "--no-recurse", "HEAD"]
+                )
+                .stdout,
+            format!("refs/heads/{destination}\n").as_bytes()
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn create_validates_attached_source_after_fsmonitor_before_staging() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::new();
+    let checkout = fixture.root.join("create-head-changed-by-fsmonitor");
+    fixture.create_checkout(&checkout);
+    fixture.run_butter(&checkout, &["init", "trunk"]);
+    fixture.run_git(&checkout, &["branch", "winner"]);
+    let refs_before = fixture.run_git(&checkout, &["show-ref"]).stdout;
+    let metadata_before = fs::read(checkout.join(".git/butter-stacks")).unwrap();
+    fs::write(checkout.join("new-untracked.txt"), b"must stay untracked\n").unwrap();
+
+    let hook_dir = fixture.root.join("head-change-fsmonitor-hooks");
+    fs::create_dir(&hook_dir).unwrap();
+    let event = fixture.root.join("fsmonitor-head-changed");
+    let monitor = hook_dir.join("fsmonitor");
+    fs::write(
+        &monitor,
+        format!(
+            "#!/bin/sh\n\
+             if [ \"$1\" = version ]; then printf 'version 1\\n'; exit 0; fi\n\
+             if [ ! -e '{}' ]; then git symbolic-ref HEAD refs/heads/winner && : > '{}'; fi\n\
+             printf 'token\\0'\n",
+            event.display(),
+            event.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&monitor, fs::Permissions::from_mode(0o755)).unwrap();
+    fixture.run_git(
+        &checkout,
+        &["config", "core.fsmonitor", monitor.to_str().unwrap()],
+    );
+    let index_before = fs::read(checkout.join(".git/index")).unwrap();
+
+    let output = fixture.run_butter(
+        &checkout,
+        &[
+            "create",
+            "feature",
+            "--no-interactive",
+            "--all",
+            "-m",
+            "must not stage",
+        ],
+    );
+
+    assert!(event.exists(), "FSMonitor did not run");
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("HEAD changed"));
+    assert_eq!(
+        fixture.run_git(&checkout, &["show-ref"]).stdout,
+        refs_before
+    );
+    assert_eq!(fs::read(checkout.join(".git/index")).unwrap(), index_before);
+    assert_eq!(
+        fs::read(checkout.join(".git/butter-stacks")).unwrap(),
+        metadata_before
+    );
+    assert_eq!(
+        fs::read(checkout.join("new-untracked.txt")).unwrap(),
+        b"must stay untracked\n"
+    );
+    assert_eq!(
+        fixture
+            .run_git(
+                &checkout,
+                &["symbolic-ref", "--quiet", "--no-recurse", "HEAD"]
+            )
+            .stdout,
+        b"refs/heads/winner\n"
+    );
+    assert!(
+        !fixture
+            .run_git_output(
+                &checkout,
+                &["show-ref", "--verify", "--quiet", "refs/heads/feature"]
+            )
+            .status
+            .success()
+    );
+}
+
+#[test]
+fn create_no_message_update_uses_exact_staged_result_and_leaves_empty_index() {
+    let fixture = Fixture::new();
+    let checkout = fixture.root.join("create-empty-preview");
+    fixture.create_checkout(&checkout);
+    fixture.run_butter(&checkout, &["init", "trunk"]);
+    fs::write(checkout.join("tracked.txt"), "initial\n").unwrap();
+    fixture.run_git(&checkout, &["add", "tracked.txt"]);
+    commit_empty(&fixture, &checkout, "tracked base");
+    let parent = fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout;
+    fs::write(checkout.join("tracked.txt"), "staged edit\n").unwrap();
+    fixture.run_git(&checkout, &["add", "tracked.txt"]);
+    fs::write(checkout.join("tracked.txt"), "initial\n").unwrap();
+
+    let output = fixture.run_butter(
+        &checkout,
+        &["create", "preview", "--no-interactive", "--update"],
+    );
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout,
+        parent
+    );
+    assert_eq!(
+        fixture
+            .run_git(&checkout, &["rev-parse", "refs/heads/preview"])
+            .stdout,
+        parent
+    );
+    assert_eq!(
+        fixture
+            .run_git(
+                &checkout,
+                &["diff-index", "--cached", "--quiet", "HEAD", "--"]
+            )
+            .status
+            .code(),
+        Some(0)
+    );
+}
+
+#[test]
+fn create_refuses_nonempty_no_message_preview_without_mutating_state() {
+    let fixture = Fixture::new();
+    let checkout = fixture.root.join("create-refuse-preview");
+    fixture.create_checkout(&checkout);
+    fixture.run_butter(&checkout, &["init", "trunk"]);
+    fs::write(checkout.join("tracked.txt"), "initial\n").unwrap();
+    fixture.run_git(&checkout, &["add", "tracked.txt"]);
+    commit_empty(&fixture, &checkout, "tracked base");
+    fs::write(checkout.join("tracked.txt"), "changed\n").unwrap();
+    fixture.run_git(&checkout, &["add", "tracked.txt"]);
+    let index_before = fs::read(checkout.join(".git/index")).unwrap();
+    let metadata_before = fs::read(checkout.join(".git/butter-stacks")).unwrap();
+    let refs_before = fixture.run_git(&checkout, &["show-ref"]).stdout;
+
+    let head_before = fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout;
+    let worktree_before = fs::read(checkout.join("tracked.txt")).unwrap();
+    let index_mtime = fs::metadata(checkout.join(".git/index"))
+        .unwrap()
+        .modified()
+        .unwrap();
+
+    let output = fixture.run_butter(
+        &checkout,
+        &["create", "preview", "--no-interactive", "--update"],
+    );
+
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("require -m"));
+    assert_eq!(fs::read(checkout.join(".git/index")).unwrap(), index_before);
+    assert_eq!(
+        fs::metadata(checkout.join(".git/index"))
+            .unwrap()
+            .modified()
+            .unwrap(),
+        index_mtime
+    );
+    assert_eq!(
+        fs::read(checkout.join(".git/butter-stacks")).unwrap(),
+        metadata_before
+    );
+    assert_eq!(
+        fixture.run_git(&checkout, &["show-ref"]).stdout,
+        refs_before
+    );
+    assert_eq!(
+        fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout,
+        head_before
+    );
+    assert_eq!(
+        fs::read(checkout.join("tracked.txt")).unwrap(),
+        worktree_before
+    );
+}
+
+#[test]
+fn create_detects_cached_changes_when_the_live_index_is_absent() {
+    let fixture = Fixture::new();
+    let checkout = fixture.root.join("create-absent-index-cached-diff");
+    fixture.create_checkout(&checkout);
+    fixture.run_butter(&checkout, &["init", "trunk"]);
+    fs::write(checkout.join("tracked.txt"), "base\n").unwrap();
+    fixture.run_git(&checkout, &["add", "tracked.txt"]);
+    commit_empty(&fixture, &checkout, "tracked base");
+    fs::remove_file(checkout.join(".git/index")).unwrap();
+    let refs_before = fixture.run_git(&checkout, &["show-ref"]).stdout;
+    let metadata_before = fs::read(checkout.join(".git/butter-stacks")).unwrap();
+
+    let output = fixture.run_butter(&checkout, &["create", "feature", "--no-interactive"]);
+
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("require -m"));
+    assert!(!checkout.join(".git/index").exists());
+    assert_eq!(
+        fixture.run_git(&checkout, &["show-ref"]).stdout,
+        refs_before
+    );
+    assert_eq!(
+        fs::read(checkout.join(".git/butter-stacks")).unwrap(),
+        metadata_before
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn create_commits_paths_with_trailing_spaces_without_trimming_git_output() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let fixture = Fixture::new();
+    let checkout = fixture.root.join("create-trailing-space-path");
+    fixture.create_checkout(&checkout);
+    fixture.run_git(&checkout, &["config", "user.name", "Butter Tests"]);
+    fixture.run_git(
+        &checkout,
+        &["config", "user.email", "butter-tests@example.invalid"],
+    );
+    fixture.run_butter(&checkout, &["init", "trunk"]);
+    let path = checkout.join(OsStr::from_bytes(b"trailing name "));
+    fs::write(&path, b"content\n").unwrap();
+    fixture.run_git(&checkout, &["add", "--", "trailing name "]);
+
+    let output = fixture.run_butter(&checkout, &["create", "feature", "-m", "space path"]);
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let listed = fixture.run_git(&checkout, &["ls-tree", "-r", "--name-only", "HEAD"]);
+    assert!(listed.status.success());
+    assert_eq!(listed.stdout, b"trailing name \n");
+    assert_eq!(fs::read(path).unwrap(), b"content\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn create_preserves_trailing_space_in_repository_root_path() {
+    let fixture = Fixture::new();
+    let checkout = fixture.root.join("repository ");
+    fixture.create_checkout(&checkout);
+    fixture.run_git(&checkout, &["config", "user.name", "Butter Tests"]);
+    fixture.run_git(
+        &checkout,
+        &["config", "user.email", "butter-tests@example.invalid"],
+    );
+    fixture.run_butter(&checkout, &["init", "trunk"]);
+    fs::write(checkout.join("new.txt"), b"repo root path\n").unwrap();
+
+    let output = fixture.run_butter(
+        &checkout,
+        &[
+            "create",
+            "feature",
+            "--no-interactive",
+            "--all",
+            "-m",
+            "space root",
+        ],
+    );
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        fixture.run_git(&checkout, &["show", "HEAD:new.txt"]).stdout,
+        b"repo root path\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn create_preserves_trailing_space_in_linked_worktree_admin_path() {
+    let fixture = Fixture::new();
+    let primary = fixture.root.join("primary");
+    fixture.create_checkout(&primary);
+    fixture.run_git(&primary, &["config", "user.name", "Butter Tests"]);
+    fixture.run_git(
+        &primary,
+        &["config", "user.email", "butter-tests@example.invalid"],
+    );
+    fixture.run_butter(&primary, &["init", "trunk"]);
+    fs::write(primary.join("tracked.txt"), b"tracked\n").unwrap();
+    fixture.run_git(&primary, &["add", "--", "tracked.txt"]);
+    commit_empty(&fixture, &primary, "tracked parent");
+    fixture.run_butter(&primary, &["create", "child", "--no-interactive"]);
+    fixture.run_git(&primary, &["switch", "--quiet", "trunk"]);
+    let linked = fixture.root.join("linked ");
+    fixture.run_git(
+        &primary,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            linked.to_str().unwrap(),
+            "child",
+        ],
+    );
+
+    let admin_output = fixture.run_git(&linked, &["rev-parse", "--absolute-git-dir"]);
+    let admin_text = String::from_utf8(admin_output.stdout).unwrap();
+    let admin = PathBuf::from(admin_text.strip_suffix('\n').unwrap());
+    let admin_name = admin.file_name().unwrap().to_string_lossy();
+    let spaced_admin = admin.with_file_name(format!("{admin_name} "));
+    fs::rename(&admin, &spaced_admin).unwrap();
+    fs::write(
+        linked.join(".git"),
+        format!("gitdir: {}\n", spaced_admin.display()),
+    )
+    .unwrap();
+    assert_eq!(
+        fixture
+            .run_git(&linked, &["rev-parse", "--absolute-git-dir"])
+            .stdout,
+        format!("{}\n", spaced_admin.display()).as_bytes()
+    );
+    fs::write(linked.join("new.txt"), b"linked worktree path\n").unwrap();
+
+    let output = fixture.run_butter(
+        &linked,
+        &[
+            "create",
+            "nested",
+            "--no-interactive",
+            "--all",
+            "-m",
+            "space admin",
+        ],
+    );
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        fixture.run_git(&linked, &["show", "HEAD:new.txt"]).stdout,
+        b"linked worktree path\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn create_rejected_detached_commit_reattaches_without_publishing_child() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::new();
+    let checkout = fixture.root.join("create-rejected-commit");
+    fixture.create_checkout(&checkout);
+    fixture.run_git(&checkout, &["config", "user.name", "Butter Tests"]);
+    fixture.run_git(
+        &checkout,
+        &["config", "user.email", "butter-tests@example.invalid"],
+    );
+    fixture.run_butter(&checkout, &["init", "trunk"]);
+    let metadata_before = fs::read(checkout.join(".git/butter-stacks")).unwrap();
+    fs::write(checkout.join("hooked.txt"), "staged\n").unwrap();
+    fixture.run_git(&checkout, &["add", "hooked.txt"]);
+    let index_before = fs::read(checkout.join(".git/index")).unwrap();
+    let hook_dir = fixture.root.join("hooks");
+    fs::create_dir(&hook_dir).unwrap();
+    let marker = fixture.root.join("hook-state");
+    let hook = hook_dir.join("pre-commit");
+    fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\n\
+             git symbolic-ref --quiet --no-recurse HEAD > '{}.head' 2>/dev/null || echo detached > '{}.head'\n\
+             git show-ref --verify --quiet refs/heads/feature && echo present > '{}.ref' || echo absent > '{}.ref'\n\
+             exit 1\n",
+            marker.display(), marker.display(), marker.display(), marker.display()
+        ),
+    ).unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    fixture.run_git(
+        &checkout,
+        &["config", "core.hooksPath", hook_dir.to_str().unwrap()],
+    );
+
+    let output = fixture.run_butter(&checkout, &["create", "feature", "-m", "will fail"]);
+
+    assert!(!output.status.success());
+    assert_eq!(
+        fs::read(marker.with_extension("head")).unwrap(),
+        b"detached\n"
+    );
+    assert_eq!(fs::read(marker.with_extension("ref")).unwrap(), b"absent\n");
+    assert_eq!(
+        fixture
+            .run_git(
+                &checkout,
+                &["symbolic-ref", "--quiet", "--no-recurse", "HEAD"]
+            )
+            .stdout,
+        b"refs/heads/trunk\n"
+    );
+    assert!(
+        !fixture
+            .run_git_output(
+                &checkout,
+                &["show-ref", "--verify", "--quiet", "refs/heads/feature"]
+            )
+            .status
+            .success()
+    );
+    assert!(index_before.starts_with(b"DIRC"));
+    assert_eq!(
+        fixture
+            .run_git_output(
+                &checkout,
+                &[
+                    "diff-index",
+                    "--cached",
+                    "--ita-invisible-in-index",
+                    "--quiet",
+                    "HEAD",
+                    "--"
+                ]
+            )
+            .status
+            .code(),
+        Some(1)
+    );
+    assert_eq!(
+        fs::read(checkout.join(".git/butter-stacks")).unwrap(),
+        metadata_before
+    );
+    assert_eq!(fs::read(checkout.join("hooked.txt")).unwrap(), b"staged\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn create_commit_failure_diagnostics_report_hook_selected_rollback_head() {
+    use std::os::unix::fs::PermissionsExt;
+
+    for retarget_head in [false, true] {
+        let fixture = Fixture::new();
+        let checkout = fixture.root.join(if retarget_head {
+            "create-rollback-retarget"
+        } else {
+            "create-commit-hook-reattached"
+        });
+        fixture.create_checkout(&checkout);
+        fixture.run_git(&checkout, &["config", "user.name", "Butter Tests"]);
+        fixture.run_git(
+            &checkout,
+            &["config", "user.email", "butter-tests@example.invalid"],
+        );
+        fixture.run_butter(&checkout, &["init", "trunk"]);
+        let parent = fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout;
+        let parent_oid = String::from_utf8_lossy(&parent).trim().to_owned();
+        if retarget_head {
+            fixture.run_git(&checkout, &["branch", "alternate", "trunk"]);
+        }
+        let refs_before = fixture.run_git(&checkout, &["show-ref"]).stdout;
+        fs::write(
+            checkout.join("staged.txt"),
+            b"staged before rejected commit\n",
+        )
+        .unwrap();
+        fixture.run_git(&checkout, &["add", "staged.txt"]);
+        let metadata_before = fs::read(checkout.join(".git/butter-stacks")).unwrap();
+        let hooks = fixture.root.join(if retarget_head {
+            "rollback-retarget-hooks"
+        } else {
+            "commit-hook-reattach-hooks"
+        });
+        fs::create_dir(&hooks).unwrap();
+        let pre_commit = hooks.join("pre-commit");
+        fs::write(
+            &pre_commit,
+            if retarget_head {
+                "#!/bin/sh\nexit 1\n"
+            } else {
+                "#!/bin/sh\ngit symbolic-ref HEAD refs/heads/trunk\nexit 1\n"
+            },
+        )
+        .unwrap();
+        fs::set_permissions(&pre_commit, fs::Permissions::from_mode(0o755)).unwrap();
+        if retarget_head {
+            let post_checkout = hooks.join("post-checkout");
+            fs::write(
+                &post_checkout,
+                "#!/bin/sh\n\
+                 ref=$(git symbolic-ref --quiet --no-recurse HEAD 2>/dev/null || true)\n\
+                 if [ \"$ref\" = refs/heads/trunk ]; then git symbolic-ref HEAD refs/heads/alternate; fi\n",
+            )
+            .unwrap();
+            fs::set_permissions(&post_checkout, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        fixture.run_git(
+            &checkout,
+            &["config", "core.hooksPath", hooks.to_str().unwrap()],
+        );
+
+        let output =
+            fixture.run_butter(&checkout, &["create", "rejected", "-m", "reject from hook"]);
+        let error = String::from_utf8_lossy(&output.stderr);
+        let expected_head = if retarget_head {
+            "refs/heads/alternate"
+        } else {
+            "refs/heads/trunk"
+        };
+
+        assert!(!output.status.success());
+        assert!(
+            error.contains(&format!("HEAD attached to {expected_head} at {parent_oid}")),
+            "{error}"
+        );
+        assert!(!error.contains("HEAD remains detached"), "{error}");
+        assert!(
+            !error.contains("returned to the original branch"),
+            "{error}"
+        );
+        assert!(
+            error.contains("child refs/heads/rejected=unverifiable (expected unavailable)"),
+            "{error}"
+        );
+        assert!(error.contains("metadata_saved=false"), "{error}");
+        assert_eq!(
+            fixture
+                .run_git(
+                    &checkout,
+                    &["symbolic-ref", "--quiet", "--no-recurse", "HEAD"]
+                )
+                .stdout,
+            format!("{expected_head}\n").as_bytes()
+        );
+        assert_eq!(
+            fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout,
+            parent
+        );
+        assert_eq!(
+            fixture.run_git(&checkout, &["show-ref"]).stdout,
+            refs_before
+        );
+        assert_eq!(
+            fixture
+                .run_git(&checkout, &["rev-parse", "refs/heads/trunk"])
+                .stdout,
+            parent
+        );
+        if retarget_head {
+            assert_eq!(
+                fixture
+                    .run_git(&checkout, &["rev-parse", "refs/heads/alternate"])
+                    .stdout,
+                parent
+            );
+        }
+        assert_eq!(
+            fixture.run_git(&checkout, &["show", ":staged.txt"]).stdout,
+            b"staged before rejected commit\n"
+        );
+        assert_eq!(
+            fs::read(checkout.join(".git/butter-stacks")).unwrap(),
+            metadata_before
+        );
+        assert!(
+            !fixture
+                .run_git_output(
+                    &checkout,
+                    &["show-ref", "--verify", "--quiet", "refs/heads/rejected"]
+                )
+                .status
+                .success()
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn create_initial_detach_failure_reports_hook_selected_head_without_stale_parent_claim() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::new();
+    let checkout = fixture
+        .root
+        .join("create-detach-hook-selects-different-head");
+    fixture.create_checkout(&checkout);
+    fixture.run_git(&checkout, &["config", "user.name", "Butter Tests"]);
+    fixture.run_git(
+        &checkout,
+        &["config", "user.email", "butter-tests@example.invalid"],
+    );
+    fixture.run_butter(&checkout, &["init", "trunk"]);
+    commit_empty(&fixture, &checkout, "source parent");
+    let parent = fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout;
+    let parent_oid = String::from_utf8_lossy(&parent).trim().to_owned();
+    fixture.run_git(&checkout, &["switch", "--quiet", "-c", "alternate"]);
+    commit_empty(&fixture, &checkout, "different alternate");
+    let alternate = fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout;
+    let alternate_oid = String::from_utf8_lossy(&alternate).trim().to_owned();
+    assert_ne!(parent_oid, alternate_oid);
+    fixture.run_git(&checkout, &["switch", "--quiet", "trunk"]);
+    let refs_before = fixture.run_git(&checkout, &["show-ref"]).stdout;
+    fs::write(checkout.join("staged.txt"), b"staged detach bytes\n").unwrap();
+    fixture.run_git(&checkout, &["add", "staged.txt"]);
+    let metadata_before = fs::read(checkout.join(".git/butter-stacks")).unwrap();
+    let hooks = fixture.root.join("different-head-detach-hooks");
+    fs::create_dir(&hooks).unwrap();
+    let post_checkout = hooks.join("post-checkout");
+    fs::write(
+        &post_checkout,
+        "#!/bin/sh\n\
+         ref=$(git symbolic-ref --quiet --no-recurse HEAD 2>/dev/null || true)\n\
+         if [ -z \"$ref\" ]; then exit 1; fi\n\
+         if [ \"$ref\" = refs/heads/trunk ]; then\n\
+           git symbolic-ref HEAD refs/heads/alternate\n\
+           exit 1\n\
+         fi\n\
+         exit 0\n",
+    )
+    .unwrap();
+    fs::set_permissions(&post_checkout, fs::Permissions::from_mode(0o755)).unwrap();
+    fixture.run_git(
+        &checkout,
+        &["config", "core.hooksPath", hooks.to_str().unwrap()],
+    );
+
+    let output = fixture.run_butter(
+        &checkout,
+        &["create", "topic", "-m", "topic", "--no-interactive"],
+    );
+    let error = String::from_utf8_lossy(&output.stderr);
+
+    assert!(!output.status.success(), "{output:?}");
+    assert!(
+        error.contains(&format!(
+            "HEAD attached to refs/heads/alternate at {alternate_oid}"
+        )),
+        "{error}"
+    );
+    assert!(
+        !error.contains(&format!(
+            "could not detach safely at the original parent (HEAD is {parent_oid})"
+        )),
+        "{error}"
+    );
+    assert!(error.contains("metadata_saved=false"), "{error}");
+    assert_eq!(
+        fixture
+            .run_git(
+                &checkout,
+                &["symbolic-ref", "--quiet", "--no-recurse", "HEAD"]
+            )
+            .stdout,
+        b"refs/heads/alternate\n"
+    );
+    assert_eq!(
+        fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout,
+        alternate
+    );
+    assert_eq!(
+        fixture.run_git(&checkout, &["show-ref"]).stdout,
+        refs_before
+    );
+    assert_eq!(
+        fixture.run_git(&checkout, &["show", ":staged.txt"]).stdout,
+        b"staged detach bytes\n"
+    );
+    assert_eq!(
+        fs::read(checkout.join("staged.txt")).unwrap(),
+        b"staged detach bytes\n"
+    );
+    assert_eq!(
+        fs::read(checkout.join(".git/butter-stacks")).unwrap(),
+        metadata_before
+    );
+    assert!(
+        !fixture
+            .run_git_output(
+                &checkout,
+                &["show-ref", "--verify", "--quiet", "refs/heads/topic"]
+            )
+            .status
+            .success()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn create_rejected_commit_does_not_claim_hook_selected_head_was_created() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::new();
+    let checkout = fixture
+        .root
+        .join("create-commit-hook-selects-different-head");
+    fixture.create_checkout(&checkout);
+    fixture.run_git(&checkout, &["config", "user.name", "Butter Tests"]);
+    fixture.run_git(
+        &checkout,
+        &["config", "user.email", "butter-tests@example.invalid"],
+    );
+    fixture.run_butter(&checkout, &["init", "trunk"]);
+    commit_empty(&fixture, &checkout, "source parent");
+    let parent = fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout;
+    let parent_oid = String::from_utf8_lossy(&parent).trim().to_owned();
+    fixture.run_git(&checkout, &["switch", "--quiet", "-c", "alternate"]);
+    commit_empty(&fixture, &checkout, "different alternate");
+    let alternate = fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout;
+    let alternate_oid = String::from_utf8_lossy(&alternate).trim().to_owned();
+    assert_ne!(parent_oid, alternate_oid);
+    fixture.run_git(&checkout, &["switch", "--quiet", "trunk"]);
+    let refs_before = fixture.run_git(&checkout, &["show-ref"]).stdout;
+    fs::write(checkout.join("staged.txt"), b"staged rejected bytes\n").unwrap();
+    fixture.run_git(&checkout, &["add", "staged.txt"]);
+    let metadata_before = fs::read(checkout.join(".git/butter-stacks")).unwrap();
+    let hooks = fixture.root.join("different-head-commit-hooks");
+    fs::create_dir(&hooks).unwrap();
+    let pre_commit = hooks.join("pre-commit");
+    fs::write(
+        &pre_commit,
+        "#!/bin/sh\ngit symbolic-ref HEAD refs/heads/alternate\nexit 1\n",
+    )
+    .unwrap();
+    fs::set_permissions(&pre_commit, fs::Permissions::from_mode(0o755)).unwrap();
+    fixture.run_git(
+        &checkout,
+        &["config", "core.hooksPath", hooks.to_str().unwrap()],
+    );
+
+    let output = fixture.run_butter(
+        &checkout,
+        &["create", "topic", "-m", "topic", "--no-interactive"],
+    );
+    let error = String::from_utf8_lossy(&output.stderr);
+
+    assert!(!output.status.success(), "{output:?}");
+    assert!(
+        error.contains(&format!(
+            "HEAD attached to refs/heads/alternate at {alternate_oid}"
+        )),
+        "{error}"
+    );
+    assert!(
+        !error.contains(&format!("moving detached HEAD to {alternate_oid}")),
+        "{error}"
+    );
+    assert!(
+        !error.contains(&format!("Git created commit {alternate_oid}")),
+        "{error}"
+    );
+    assert!(error.contains("metadata_saved=false"), "{error}");
+    assert_eq!(
+        fixture
+            .run_git(
+                &checkout,
+                &["symbolic-ref", "--quiet", "--no-recurse", "HEAD"]
+            )
+            .stdout,
+        b"refs/heads/alternate\n"
+    );
+    assert_eq!(
+        fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout,
+        alternate
+    );
+    assert_eq!(
+        fixture.run_git(&checkout, &["show-ref"]).stdout,
+        refs_before
+    );
+    assert_eq!(
+        fixture.run_git(&checkout, &["show", ":staged.txt"]).stdout,
+        b"staged rejected bytes\n"
+    );
+    assert_eq!(
+        fs::read(checkout.join("staged.txt")).unwrap(),
+        b"staged rejected bytes\n"
+    );
+    assert_eq!(
+        fs::read(checkout.join(".git/butter-stacks")).unwrap(),
+        metadata_before
+    );
+    assert!(
+        !fixture
+            .run_git_output(
+                &checkout,
+                &["show-ref", "--verify", "--quiet", "refs/heads/topic"]
+            )
+            .status
+            .success()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn create_successful_commit_with_parent_head_readback_does_not_run_failure_rollback() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::new();
+    let checkout = fixture
+        .root
+        .join("create-successful-commit-parent-readback");
+    fixture.create_checkout(&checkout);
+    fixture.run_git(&checkout, &["config", "user.name", "Butter Tests"]);
+    fixture.run_git(
+        &checkout,
+        &["config", "user.email", "butter-tests@example.invalid"],
+    );
+    fixture.run_butter(&checkout, &["init", "trunk"]);
+    commit_empty(&fixture, &checkout, "readback parent");
+    let parent = fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout;
+    let parent_oid = String::from_utf8_lossy(&parent).trim().to_owned();
+    let refs_before = fixture.run_git(&checkout, &["show-ref"]).stdout;
+    fs::write(checkout.join("staged.txt"), b"readback staged bytes\n").unwrap();
+    fixture.run_git(&checkout, &["add", "staged.txt"]);
+    let staged = fixture
+        .run_git(&checkout, &["rev-parse", ":staged.txt"])
+        .stdout;
+    let metadata_before = fs::read(checkout.join(".git/butter-stacks")).unwrap();
+    let hooks = fixture.root.join("successful-readback-hooks");
+    fs::create_dir(&hooks).unwrap();
+    let post_commit = hooks.join("post-commit");
+    let created_commit = fixture.root.join("created-commit-from-post-hook");
+    fs::write(
+        &post_commit,
+        format!(
+            "#!/bin/sh\n\
+             set -eu\n\
+             git rev-parse HEAD > '{}'\n\
+             git update-ref --no-deref HEAD \"$(git rev-parse HEAD^)\"\n",
+            created_commit.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&post_commit, fs::Permissions::from_mode(0o755)).unwrap();
+    fixture.run_git(
+        &checkout,
+        &["config", "core.hooksPath", hooks.to_str().unwrap()],
+    );
+
+    let output = fixture.run_butter(
+        &checkout,
+        &[
+            "create",
+            "topic",
+            "-m",
+            "readback commit",
+            "--no-interactive",
+        ],
+    );
+    let error = String::from_utf8_lossy(&output.stderr);
+
+    assert!(!output.status.success(), "{output:?}");
+    assert!(
+        error
+            .contains("Git commit command succeeded, but the resulting HEAD could not be verified"),
+        "{error}"
+    );
+    assert!(!error.contains("Git commit failed"), "{error}");
+    assert!(
+        !error.contains("switch back to the source branch"),
+        "{error}"
+    );
+    let created = fs::read_to_string(&created_commit).unwrap();
+    let created = created.trim();
+    assert_ne!(created, parent_oid);
+    assert_eq!(
+        fixture
+            .run_git(&checkout, &["rev-parse", &format!("{created}^")])
+            .stdout,
+        parent
+    );
+    assert_eq!(
+        fixture
+            .run_git(&checkout, &["rev-parse", &format!("{created}:staged.txt")])
+            .stdout,
+        staged
+    );
+    assert_eq!(
+        fixture
+            .run_git_output(
+                &checkout,
+                &["symbolic-ref", "--quiet", "--no-recurse", "HEAD"]
+            )
+            .status
+            .code(),
+        Some(1),
+        "HEAD must remain detached; successful commit must not enter the failure rollback"
+    );
+    assert_eq!(
+        fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout,
+        parent
+    );
+    assert_eq!(
+        fixture.run_git(&checkout, &["show-ref"]).stdout,
+        refs_before
+    );
+    assert_eq!(
+        fixture
+            .run_git(&checkout, &["rev-parse", ":staged.txt"])
+            .stdout,
+        staged
+    );
+    assert_eq!(
+        fs::read(checkout.join("staged.txt")).unwrap(),
+        b"readback staged bytes\n"
+    );
+    assert_eq!(
+        fs::read(checkout.join(".git/butter-stacks")).unwrap(),
+        metadata_before
+    );
+    assert!(
+        fixture
+            .run_git(&checkout, &["reflog", "--format=%H", "HEAD"])
+            .stdout
+            .split(|byte| *byte == b'\n')
+            .any(|line| line == created.as_bytes()),
+        "created commit must remain accessible in HEAD reflog"
+    );
+    assert!(
+        !fixture
+            .run_git_output(
+                &checkout,
+                &["show-ref", "--verify", "--quiet", "refs/heads/topic"]
+            )
+            .status
+            .success()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn create_reports_attached_head_when_rollback_post_checkout_hook_fails() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut fixture = Fixture::new();
+    let checkout = fixture.root.join("create-rollback-hook-failure");
+    fixture.create_checkout(&checkout);
+    fixture.run_git(&checkout, &["config", "user.name", "Butter Tests"]);
+    fixture.run_git(
+        &checkout,
+        &["config", "user.email", "butter-tests@example.invalid"],
+    );
+    fixture.run_butter(&checkout, &["init", "trunk"]);
+    let parent = fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout;
+    let parent_oid = String::from_utf8_lossy(&parent).trim().to_owned();
+    fs::write(checkout.join("staged.txt"), b"staged rollback bytes\n").unwrap();
+    fixture.run_git(&checkout, &["add", "staged.txt"]);
+    let staged_entries_before = fixture
+        .run_git(&checkout, &["ls-files", "--stage", "-z"])
+        .stdout;
+    let metadata_before = fs::read(checkout.join(".git/butter-stacks")).unwrap();
+    let refs_before = fixture.run_git(&checkout, &["show-ref"]).stdout;
+    let hooks = fixture.root.join("rollback-hook-failure-hooks");
+    fs::create_dir(&hooks).unwrap();
+    let pre_commit = hooks.join("pre-commit");
+    fs::write(&pre_commit, "#!/bin/sh\nexit 1\n").unwrap();
+    fs::set_permissions(&pre_commit, fs::Permissions::from_mode(0o755)).unwrap();
+    let rollback_hook = hooks.join("post-checkout");
+    let rollback_event = fixture.root.join("rollback-post-checkout-event");
+    fs::write(
+        &rollback_hook,
+        format!(
+            "#!/bin/sh\n\
+             ref=$(git symbolic-ref --quiet --no-recurse HEAD 2>/dev/null || true)\n\
+             if [ \"$ref\" = refs/heads/trunk ]; then echo ran >> '{}'; exit 1; fi\n\
+             exit 0\n",
+            rollback_event.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&rollback_hook, fs::Permissions::from_mode(0o755)).unwrap();
+    fixture.run_git(
+        &checkout,
+        &["config", "core.hooksPath", hooks.to_str().unwrap()],
+    );
+    let real_git = std::env::split_paths(&fixture.path)
+        .map(|directory| directory.join("git"))
+        .find(|path| path.is_file())
+        .expect("find real fixture Git executable");
+    let wrapper_dir = fixture.root.join("switch-status-wrapper");
+    fs::create_dir(&wrapper_dir).unwrap();
+    let switch_status = fixture.root.join("rollback-switch-status");
+    let wrapper = wrapper_dir.join("git");
+    fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\n\
+             if [ \"$1\" = switch ]; then\n\
+               for arg do if [ \"$arg\" = trunk ]; then '{}' \"$@\"; status=$?; echo \"$status\" > '{}'; exit \"$status\"; fi; done\n\
+             fi\n\
+             exec '{}' \"$@\"\n",
+            real_git.display(),
+            switch_status.display(),
+            real_git.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    fixture.path = std::env::join_paths(
+        std::iter::once(wrapper_dir).chain(std::env::split_paths(&fixture.path)),
+    )
+    .unwrap();
+
+    let output =
+        fixture.run_butter_bounded(&checkout, &["create", "rejected", "-m", "reject commit"]);
+    let error = String::from_utf8_lossy(&output.stderr);
+
+    assert!(!output.status.success(), "{output:?}");
+    assert_eq!(fs::read_to_string(&switch_status).unwrap().trim(), "1");
+    assert_eq!(
+        fs::read_to_string(&rollback_event).unwrap().lines().count(),
+        1
+    );
+    assert!(
+        error.contains("non-forcing switch back to the source branch failed"),
+        "{error}"
+    );
+    assert!(
+        error.contains(&format!(
+            "HEAD attached to refs/heads/trunk at {parent_oid}"
+        )),
+        "{error}"
+    );
+    assert!(!error.contains("HEAD remains detached"), "{error}");
+    assert!(
+        !error.contains("returned to the original branch"),
+        "{error}"
+    );
+    assert!(error.contains("metadata_saved=false"), "{error}");
+    assert_eq!(
+        fixture
+            .run_git(
+                &checkout,
+                &["symbolic-ref", "--quiet", "--no-recurse", "HEAD"]
+            )
+            .stdout,
+        b"refs/heads/trunk\n"
+    );
+    assert_eq!(
+        fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout,
+        parent
+    );
+    assert_eq!(
+        fixture.run_git(&checkout, &["show-ref"]).stdout,
+        refs_before
+    );
+    assert_eq!(
+        fixture
+            .run_git(&checkout, &["ls-files", "--stage", "-z"])
+            .stdout,
+        staged_entries_before
+    );
+    assert_eq!(
+        fixture
+            .run_git_output(
+                &checkout,
+                &["diff-index", "--cached", "--quiet", "HEAD", "--"]
+            )
+            .status
+            .code(),
+        Some(1)
+    );
+    assert_eq!(
+        fixture.run_git(&checkout, &["show", ":staged.txt"]).stdout,
+        b"staged rollback bytes\n"
+    );
+    assert_eq!(
+        fs::read(checkout.join(".git/butter-stacks")).unwrap(),
+        metadata_before
+    );
+    assert!(
+        !fixture
+            .run_git_output(
+                &checkout,
+                &["show-ref", "--verify", "--quiet", "refs/heads/rejected"]
+            )
+            .status
+            .success()
+    );
+    assert!(!checkout.join(".git/index.lock").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn create_preserves_staged_and_unstaged_changes_made_by_rejecting_hook() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::new();
+    let checkout = fixture.root.join("create-hook-edits");
+    fixture.create_checkout(&checkout);
+    fixture.run_git(&checkout, &["config", "user.name", "Butter Tests"]);
+    fixture.run_git(
+        &checkout,
+        &["config", "user.email", "butter-tests@example.invalid"],
+    );
+    fixture.run_butter(&checkout, &["init", "trunk"]);
+    fs::write(checkout.join("staged.txt"), b"original staged\n").unwrap();
+    fs::write(checkout.join("unstaged.txt"), b"original unstaged\n").unwrap();
+    fixture.run_git(&checkout, &["add", "staged.txt", "unstaged.txt"]);
+    commit_empty(&fixture, &checkout, "base");
+    fs::write(checkout.join("staged.txt"), b"staged before commit\n").unwrap();
+    fs::write(checkout.join("unstaged.txt"), b"unstaged before commit\n").unwrap();
+    fixture.run_git(&checkout, &["add", "staged.txt"]);
+    let hooks = fixture.root.join("reject-with-edits-hooks");
+    fs::create_dir(&hooks).unwrap();
+    let hook = hooks.join("pre-commit");
+    fs::write(
+        &hook,
+        "#!/bin/sh\n\
+         printf 'hook staged edit\\n' > staged.txt\n\
+         git add staged.txt\n\
+         printf 'hook unstaged edit\\n' > unstaged.txt\n\
+         exit 1\n",
+    )
+    .unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    fixture.run_git(
+        &checkout,
+        &["config", "core.hooksPath", hooks.to_str().unwrap()],
+    );
+    let metadata_before = fs::read(checkout.join(".git/butter-stacks")).unwrap();
+
+    let output = fixture.run_butter(&checkout, &["create", "rejected", "-m", "reject"]);
+
+    assert!(!output.status.success());
+    assert_eq!(
+        fixture
+            .run_git(
+                &checkout,
+                &["symbolic-ref", "--quiet", "--no-recurse", "HEAD"]
+            )
+            .stdout,
+        b"refs/heads/trunk\n"
+    );
+    assert_eq!(
+        fixture.run_git(&checkout, &["show", ":staged.txt"]).stdout,
+        b"hook staged edit\n"
+    );
+    assert_eq!(
+        fixture
+            .run_git_output(
+                &checkout,
+                &[
+                    "diff-index",
+                    "--cached",
+                    "--ita-invisible-in-index",
+                    "--quiet",
+                    "HEAD",
+                    "--"
+                ]
+            )
+            .status
+            .code(),
+        Some(1)
+    );
+    assert_eq!(
+        fs::read(checkout.join("staged.txt")).unwrap(),
+        b"hook staged edit\n"
+    );
+    assert_eq!(
+        fs::read(checkout.join("unstaged.txt")).unwrap(),
+        b"hook unstaged edit\n"
+    );
+    assert_eq!(
+        fs::read(checkout.join(".git/butter-stacks")).unwrap(),
+        metadata_before
+    );
+    assert!(
+        !fixture
+            .run_git_output(
+                &checkout,
+                &["show-ref", "--verify", "--quiet", "refs/heads/rejected"]
+            )
+            .status
+            .success()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn create_does_not_force_rollback_when_rejecting_hook_occupies_original_parent() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::new();
+    let checkout = fixture.root.join("create-occupied-parent-rollback");
+    fixture.create_checkout(&checkout);
+    fixture.run_git(&checkout, &["config", "user.name", "Butter Tests"]);
+    fixture.run_git(
+        &checkout,
+        &["config", "user.email", "butter-tests@example.invalid"],
+    );
+    fixture.run_butter(&checkout, &["init", "trunk"]);
+    fs::write(checkout.join("staged.txt"), b"staged edit\n").unwrap();
+    fixture.run_git(&checkout, &["add", "staged.txt"]);
+    let parent = fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout;
+    let metadata_before = fs::read(checkout.join(".git/butter-stacks")).unwrap();
+    let linked = fixture.root.join("rollback-parent-linked");
+    let hook_dir = fixture.root.join("occupied-parent-hooks");
+    fs::create_dir(&hook_dir).unwrap();
+    let post_checkout = hook_dir.join("post-checkout");
+    fs::write(
+        &post_checkout,
+        format!(
+            "#!/bin/sh\n\
+             ref=$(git symbolic-ref --quiet --no-recurse HEAD 2>/dev/null || true)\n\
+             if [ -z \"$ref\" ] && [ ! -e '{}/occupied' ]; then\n\
+               git worktree add --quiet '{}' trunk || exit 2\n\
+               : > '{}/occupied'\n\
+             fi\n",
+            hook_dir.display(),
+            linked.display(),
+            hook_dir.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&post_checkout, fs::Permissions::from_mode(0o755)).unwrap();
+    let pre_commit = hook_dir.join("pre-commit");
+    fs::write(&pre_commit, "#!/bin/sh\nexit 1\n").unwrap();
+    fs::set_permissions(&pre_commit, fs::Permissions::from_mode(0o755)).unwrap();
+    fixture.run_git(
+        &checkout,
+        &["config", "core.hooksPath", hook_dir.to_str().unwrap()],
+    );
+
+    let output = fixture.run_butter(&checkout, &["create", "not-created", "-m", "reject"]);
+    let error = String::from_utf8_lossy(&output.stderr);
+
+    assert!(!output.status.success());
+    assert!(error.contains("HEAD detached at "), "{error}");
+    assert!(error.contains("metadata_saved=false"));
+    assert_eq!(
+        fixture.run_git(&linked, &["rev-parse", "HEAD"]).stdout,
+        parent
+    );
+    assert_eq!(
+        fixture
+            .run_git(
+                &linked,
+                &["symbolic-ref", "--quiet", "--no-recurse", "HEAD"]
+            )
+            .stdout,
+        b"refs/heads/trunk\n"
+    );
+    assert_eq!(
+        fixture
+            .run_git_output(
+                &checkout,
+                &["symbolic-ref", "--quiet", "--no-recurse", "HEAD"]
+            )
+            .status
+            .code(),
+        Some(1)
+    );
+    assert_eq!(
+        fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout,
+        parent
+    );
+    assert_eq!(
+        fixture.run_git(&checkout, &["show", ":staged.txt"]).stdout,
+        b"staged edit\n"
+    );
+    assert_eq!(
+        fixture
+            .run_git_output(
+                &checkout,
+                &["diff-index", "--cached", "--quiet", "HEAD", "--"]
+            )
+            .status
+            .code(),
+        Some(1)
+    );
+    assert_eq!(
+        fs::read(checkout.join(".git/butter-stacks")).unwrap(),
+        metadata_before
+    );
+    assert_eq!(
+        fs::read(checkout.join("staged.txt")).unwrap(),
+        b"staged edit\n"
+    );
+    assert!(
+        !fixture
+            .run_git_output(
+                &checkout,
+                &["show-ref", "--verify", "--quiet", "refs/heads/not-created"]
+            )
+            .status
+            .success()
+    );
+}
+
+#[test]
+fn create_help_does_not_require_git() {
+    let fixture = Fixture::new();
+
+    let output = fixture.run_butter_without_git(&fixture.root, &["create", "--help"]);
+
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("butter create"));
+}
+
+#[cfg(unix)]
+#[test]
+fn create_preview_never_calls_fsmonitor_while_holding_live_index_lock() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::new();
+    let checkout = fixture.root.join("create-fsmonitor");
+    fixture.create_checkout(&checkout);
+    fixture.run_butter(&checkout, &["init", "trunk"]);
+    fs::write(checkout.join("tracked.txt"), "base\n").unwrap();
+    fixture.run_git(&checkout, &["add", "tracked.txt"]);
+    commit_empty(&fixture, &checkout, "base tracked file");
+    let parent_oid =
+        String::from_utf8_lossy(&fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout)
+            .trim()
+            .to_owned();
+    let event_log = fixture.root.join("hook-events");
+    let hooks = fixture.root.join("hooks");
+    fs::create_dir(&hooks).unwrap();
+    let monitor = hooks.join("fsmonitor");
+    fs::write(
+        &monitor,
+        format!(
+            "#!/bin/sh\n\
+             if [ \"$1\" = version ]; then printf 'version 1\\n'; exit 0; fi\n\
+             if [ -e '{}/.git/index.lock' ]; then echo fsmonitor-locked >> '{}'; else echo fsmonitor-unlocked >> '{}'; fi\n\
+             printf 'token\\0'\n",
+            checkout.display(), event_log.display(), event_log.display()
+        ),
+    ).unwrap();
+    fs::set_permissions(&monitor, fs::Permissions::from_mode(0o755)).unwrap();
+    let publication = hooks.join("reference-transaction");
+    fs::write(
+        &publication,
+        format!(
+            "#!/bin/sh\n\
+             if [ \"$1\" = prepared ]; then while read old new ref; do if [ \"$ref\" = refs/heads/preview ]; then printf 'child-prepared:%s:%s:%s\\n' \"$old\" \"$new\" \"$ref\" >> '{}'; fi; done; fi\n",
+            event_log.display()
+        ),
+    ).unwrap();
+    fs::set_permissions(&publication, fs::Permissions::from_mode(0o755)).unwrap();
+    fixture.run_git(
+        &checkout,
+        &["config", "core.fsmonitor", monitor.to_str().unwrap()],
+    );
+    fixture.run_git(
+        &checkout,
+        &["config", "core.hooksPath", hooks.to_str().unwrap()],
+    );
+    let control = fixture.run_git_output(
+        &checkout,
+        &["diff-index", "--cached", "--quiet", "HEAD", "--"],
+    );
+    assert!(control.status.success());
+    assert!(
+        fs::read_to_string(&event_log)
+            .unwrap_or_default()
+            .contains("fsmonitor-unlocked"),
+        "control read did not prove the configured FSMonitor hook ran"
+    );
+    fs::write(checkout.join(".git/index.lock"), b"manual test lock").unwrap();
+    let locked_control = fixture.run_git_output(
+        &checkout,
+        &["diff-index", "--cached", "--quiet", "HEAD", "--"],
+    );
+    assert!(locked_control.status.success());
+    fs::remove_file(checkout.join(".git/index.lock")).unwrap();
+    assert!(
+        fs::read_to_string(&event_log)
+            .unwrap()
+            .contains("fsmonitor-locked")
+    );
+
+    fs::write(checkout.join("tracked.txt"), "staged edit\n").unwrap();
+    fixture.run_git(&checkout, &["add", "tracked.txt"]);
+    fs::write(checkout.join("tracked.txt"), "base\n").unwrap();
+    assert_eq!(
+        fixture
+            .run_git_output(
+                &checkout,
+                &["diff-index", "--cached", "--quiet", "HEAD", "--"]
+            )
+            .status
+            .code(),
+        Some(1),
+        "control must begin with an actual staged difference"
+    );
+    fs::write(&event_log, "").unwrap();
+
+    let output = fixture.run_butter(
+        &checkout,
+        &["create", "preview", "--no-interactive", "--update"],
+    );
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let events = fs::read_to_string(&event_log).unwrap();
+    let expected_marker = format!(
+        "child-prepared:{}:{}:refs/heads/preview\n",
+        "0".repeat(parent_oid.len()),
+        parent_oid
+    );
+    let prepared = events.find("child-prepared:").expect("publication marker");
+    assert_eq!(events.matches("child-prepared:").count(), 1);
+    assert_eq!(
+        events[prepared..]
+            .split('\n')
+            .next()
+            .map(|line| format!("{line}\n"))
+            .unwrap(),
+        expected_marker
+    );
+    assert!(
+        !events[..prepared].contains("fsmonitor-locked"),
+        "FSMonitor observed Butter's live index lock before ref publication: {events}"
+    );
+    assert_eq!(
+        fixture
+            .run_git_output(
+                &checkout,
+                &[
+                    "diff-index",
+                    "--cached",
+                    "--ita-invisible-in-index",
+                    "--quiet",
+                    "HEAD",
+                    "--"
+                ]
+            )
+            .status
+            .code(),
+        Some(0)
+    );
+    assert_eq!(
+        fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout,
+        format!("{parent_oid}\n").as_bytes()
+    );
+    assert_eq!(
+        fixture
+            .run_git(
+                &checkout,
+                &["symbolic-ref", "--quiet", "--no-recurse", "HEAD"]
+            )
+            .stdout,
+        b"refs/heads/preview\n"
+    );
+    assert_eq!(
+        fixture
+            .run_git(&checkout, &["rev-parse", "refs/heads/preview"])
+            .stdout,
+        format!("{parent_oid}\n").as_bytes()
+    );
+    assert!(!checkout.join(".git/index.lock").exists());
+}
+
+#[test]
+fn create_empty_update_keeps_a_preexisting_index_lock_and_winner_bytes() {
+    let fixture = Fixture::new();
+    let checkout = fixture.root.join("create-existing-index-lock");
+    fixture.create_checkout(&checkout);
+    fixture.run_butter(&checkout, &["init", "trunk"]);
+    fs::write(checkout.join("tracked.txt"), "base\n").unwrap();
+    fixture.run_git(&checkout, &["add", "tracked.txt"]);
+    commit_empty(&fixture, &checkout, "base");
+    fs::write(checkout.join("tracked.txt"), "staged\n").unwrap();
+    fixture.run_git(&checkout, &["add", "tracked.txt"]);
+    fs::write(checkout.join("tracked.txt"), "base\n").unwrap();
+    let index_before = fs::read(checkout.join(".git/index")).unwrap();
+    let metadata_before = fs::read(checkout.join(".git/butter-stacks")).unwrap();
+    let lock_path = checkout.join(".git/index.lock");
+    fs::write(&lock_path, b"lock owner bytes").unwrap();
+
+    let output = fixture.run_butter(
+        &checkout,
+        &["create", "preview", "--no-interactive", "--update"],
+    );
+
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("index lock"));
+    assert_eq!(fs::read(&lock_path).unwrap(), b"lock owner bytes");
+    assert_eq!(fs::read(checkout.join(".git/index")).unwrap(), index_before);
+    assert_eq!(
+        fs::read(checkout.join(".git/butter-stacks")).unwrap(),
+        metadata_before
+    );
+    assert!(
+        !fixture
+            .run_git_output(
+                &checkout,
+                &["show-ref", "--verify", "--quiet", "refs/heads/preview"]
+            )
+            .status
+            .success()
+    );
+}
+
+#[test]
+fn create_empty_update_in_linked_worktree_only_replaces_that_worktrees_index() {
+    let fixture = Fixture::new();
+    let checkout = fixture.root.join("create-linked-primary");
+    fixture.create_checkout(&checkout);
+    fixture.run_butter(&checkout, &["init", "trunk"]);
+    fixture.run_git(&checkout, &["checkout", "--quiet", "-b", "other"]);
+    let linked = fixture.root.join("create-linked-child");
+    fixture.run_git(
+        &checkout,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            linked.to_str().unwrap(),
+            "trunk",
+        ],
+    );
+    fs::write(linked.join("tracked.txt"), "base\n").unwrap();
+    fixture.run_git(&linked, &["add", "tracked.txt"]);
+    commit_empty(&fixture, &linked, "linked base");
+    let primary_index_path = checkout.join(".git/index");
+    let primary_before = fs::read(&primary_index_path).unwrap();
+    fs::write(linked.join("tracked.txt"), "staged edit\n").unwrap();
+    fixture.run_git(&linked, &["add", "tracked.txt"]);
+    fs::write(linked.join("tracked.txt"), "base\n").unwrap();
+
+    let output = fixture.run_butter(
+        &linked,
+        &["create", "preview", "--no-interactive", "--update"],
+    );
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(fs::read(&primary_index_path).unwrap(), primary_before);
+    assert_eq!(
+        fixture
+            .run_git_output(
+                &linked,
+                &["diff-index", "--cached", "--quiet", "HEAD", "--"]
+            )
+            .status
+            .code(),
+        Some(0)
+    );
+    assert_eq!(
+        fixture
+            .run_git(
+                &linked,
+                &["symbolic-ref", "--quiet", "--no-recurse", "HEAD"]
+            )
+            .stdout,
+        b"refs/heads/preview\n"
+    );
+    let primary_list = fixture.run_butter(&checkout, &["ls"]);
+    assert!(primary_list.status.success());
+    assert!(String::from_utf8_lossy(&primary_list.stdout).contains("preview"));
+}
+
+#[test]
+fn create_empty_update_with_absent_index_keeps_it_absent_until_checkout() {
+    let fixture = Fixture::new();
+    let checkout = fixture.root.join("create-absent-index");
+    fixture.create_checkout(&checkout);
+    fixture.run_butter(&checkout, &["init", "trunk"]);
+    commit_empty(&fixture, &checkout, "empty parent");
+    fs::remove_file(checkout.join(".git/index")).unwrap();
+    let metadata = checkout.join(".git/butter-stacks");
+    let events = fixture.root.join("index-presence");
+    let hooks = fixture.root.join("hooks");
+    fs::create_dir(&hooks).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let hook = hooks.join("reference-transaction");
+        fs::write(
+            &hook,
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = prepared ]; then while read old new ref; do if [ \"$ref\" = refs/heads/preview ]; then test -e '{}/.git/index' && echo present > '{}' || echo absent > '{}'; fi; done; fi\n",
+                checkout.display(), events.display(), events.display()
+            ),
+        ).unwrap();
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        fixture.run_git(
+            &checkout,
+            &["config", "core.hooksPath", hooks.to_str().unwrap()],
+        );
+    }
+    fs::write(checkout.join("untracked.txt"), "not staged\n").unwrap();
+
+    let output = fixture.run_butter(
+        &checkout,
+        &["create", "preview", "--no-interactive", "--update"],
+    );
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    #[cfg(unix)]
+    assert_eq!(fs::read(&events).unwrap(), b"absent\n");
+    assert!(metadata.exists());
+    assert_eq!(
+        fixture
+            .run_git_output(
+                &checkout,
+                &[
+                    "diff-index",
+                    "--cached",
+                    "--ita-invisible-in-index",
+                    "--quiet",
+                    "HEAD",
+                    "--"
+                ]
+            )
+            .status
+            .code(),
+        Some(0)
+    );
+    assert_eq!(
+        fs::read(checkout.join("untracked.txt")).unwrap(),
+        b"not staged\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn create_drains_noisy_reference_transaction_hook_and_checks_commit_acknowledgment() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::new();
+    let checkout = fixture.root.join("create-noisy-ref-hook");
+    fixture.create_checkout(&checkout);
+    fixture.run_butter(&checkout, &["init", "trunk"]);
+    let parent = fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout;
+    let parent_oid = String::from_utf8_lossy(&parent).trim().to_owned();
+    let hooks = fixture.root.join("noisy-ref-hooks");
+    fs::create_dir(&hooks).unwrap();
+    let hook = hooks.join("reference-transaction");
+    fs::write(
+        &hook,
+        "#!/bin/sh\n\
+         if [ \"$1\" = prepared ]; then\n\
+           head -c 262144 /dev/zero | tr '\\000' x\n\
+           head -c 262144 /dev/zero | tr '\\000' y >&2\n\
+         fi\n",
+    )
+    .unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    fixture.run_git(
+        &checkout,
+        &["config", "core.hooksPath", hooks.to_str().unwrap()],
+    );
+
+    let output = fixture.run_butter_bounded(&checkout, &["create", "preview", "--no-interactive"]);
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        fixture
+            .run_git(
+                &checkout,
+                &["symbolic-ref", "--quiet", "--no-recurse", "HEAD"]
+            )
+            .stdout,
+        b"refs/heads/preview\n"
+    );
+    assert_eq!(
+        fixture
+            .run_git(&checkout, &["rev-parse", "refs/heads/trunk"])
+            .stdout,
+        parent
+    );
+    assert_eq!(
+        fixture
+            .run_git(&checkout, &["rev-parse", "refs/heads/preview"])
+            .stdout,
+        parent
+    );
+    assert_eq!(
+        fs::read(checkout.join(".git/butter-stacks")).unwrap(),
+        format!(
+            "butter-stacks-v0\nrefs/heads/trunk\n\
+             refs/heads/preview\trefs/heads/trunk\t{parent_oid}\n"
+        )
+        .as_bytes()
+    );
+    assert!(!checkout.join(".git/refs/heads/preview.lock").exists());
+    assert!(!checkout.join(".git/butter-stacks.lock").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn create_reports_aborted_ref_transaction_without_publishing_or_saving_metadata() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::new();
+    let checkout = fixture.root.join("create-aborted-ref-transaction");
+    fixture.create_checkout(&checkout);
+    fixture.run_butter(&checkout, &["init", "trunk"]);
+    let parent = fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout;
+    let metadata = fs::read(checkout.join(".git/butter-stacks")).unwrap();
+    let hooks = fixture.root.join("abort-ref-hooks");
+    fs::create_dir(&hooks).unwrap();
+    let hook = hooks.join("reference-transaction");
+    fs::write(
+        &hook,
+        "#!/bin/sh\nif [ \"$1\" = prepared ]; then exit 1; fi\n",
+    )
+    .unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    fixture.run_git(
+        &checkout,
+        &["config", "core.hooksPath", hooks.to_str().unwrap()],
+    );
+
+    let output = fixture.run_butter(&checkout, &["create", "preview", "--no-interactive"]);
+    let error = String::from_utf8_lossy(&output.stderr);
+
+    assert!(!output.status.success());
+    assert!(error.contains("prepare acknowledgment") || error.contains("prepare:"));
+    assert!(error.contains("metadata_saved=false"));
+    assert!(error.contains("HEAD attached to refs/heads/trunk"));
+    assert_eq!(
+        fixture
+            .run_git(&checkout, &["rev-parse", "refs/heads/trunk"])
+            .stdout,
+        parent
+    );
+    assert!(
+        !fixture
+            .run_git_output(
+                &checkout,
+                &["show-ref", "--verify", "--quiet", "refs/heads/preview"]
+            )
+            .status
+            .success()
+    );
+    assert_eq!(
+        fs::read(checkout.join(".git/butter-stacks")).unwrap(),
+        metadata
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn create_aborts_unexpected_prepare_acknowledgment_with_bounded_ref_cleanup() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut fixture = Fixture::new();
+    let checkout = fixture.root.join("create-unexpected-prepare-ack");
+    fixture.create_checkout(&checkout);
+    fixture.run_butter(&checkout, &["init", "trunk"]);
+    let parent = fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout;
+    let refs_before = fixture.run_git(&checkout, &["show-ref"]).stdout;
+    let index_before = fs::read(checkout.join(".git/index")).unwrap();
+    let metadata_before = fs::read(checkout.join(".git/butter-stacks")).unwrap();
+    let real_git = std::env::split_paths(&fixture.path)
+        .map(|directory| directory.join("git"))
+        .find(|path| path.is_file())
+        .expect("find real fixture Git executable");
+    let wrapper_dir = fixture.root.join("protocol-wrapper");
+    fs::create_dir(&wrapper_dir).unwrap();
+    let wrapper = wrapper_dir.join("git");
+    fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\n\
+             if [ \"$1\" = update-ref ] && [ \"$2\" = --stdin ]; then\n\
+               '{}' \"$@\" | sed -u 's/^prepare: ok$/prepare: unexpected/'\n\
+               exit $?\n\
+             fi\n\
+             exec '{}' \"$@\"\n",
+            real_git.display(),
+            real_git.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    fixture.path = std::env::join_paths(
+        std::iter::once(wrapper_dir).chain(std::env::split_paths(&fixture.path)),
+    )
+    .unwrap();
+
+    let output = fixture.run_butter_bounded(&checkout, &["create", "preview", "--no-interactive"]);
+    let error = String::from_utf8_lossy(&output.stderr);
+
+    assert!(!output.status.success(), "{output:?}");
+    assert_ne!(
+        output.status.code(),
+        Some(124),
+        "bounded command timed out: {error}"
+    );
+    assert!(
+        error.contains("unexpected prepare acknowledgment"),
+        "{error}"
+    );
+    assert!(error.contains("metadata_saved=false"), "{error}");
+    assert!(
+        error.contains("HEAD attached to refs/heads/trunk"),
+        "{error}"
+    );
+    assert_eq!(
+        fixture.run_git(&checkout, &["show-ref"]).stdout,
+        refs_before
+    );
+    assert_eq!(
+        fixture
+            .run_git(&checkout, &["rev-parse", "refs/heads/trunk"])
+            .stdout,
+        parent
+    );
+    assert_eq!(fs::read(checkout.join(".git/index")).unwrap(), index_before);
+    assert_eq!(
+        fs::read(checkout.join(".git/butter-stacks")).unwrap(),
+        metadata_before
+    );
+    assert!(!checkout.join(".git/index.lock").exists());
+    assert!(!checkout.join(".git/refs/heads/preview.lock").exists());
+    assert!(!checkout.join(".git/butter-stacks.lock").exists());
+    assert!(
+        !fixture
+            .run_git_output(
+                &checkout,
+                &["show-ref", "--verify", "--quiet", "refs/heads/preview"]
+            )
+            .status
+            .success()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn create_all_installs_an_empty_candidate_from_an_absent_live_index_before_publish() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::new();
+    let checkout = fixture.root.join("create-absent-index-present-candidate");
+    fixture.create_checkout(&checkout);
+    fixture.run_butter(&checkout, &["init", "trunk"]);
+    fs::write(checkout.join("tracked.txt"), b"tracked parent\n").unwrap();
+    fixture.run_git(&checkout, &["add", "--", "tracked.txt"]);
+    commit_empty(&fixture, &checkout, "tracked parent");
+    let parent = fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout;
+    fs::remove_file(checkout.join(".git/index")).unwrap();
+    let hook_dir = fixture.root.join("absent-index-hooks");
+    fs::create_dir(&hook_dir).unwrap();
+    let event = fixture.root.join("absent-index-event");
+    let index = checkout.join(".git/index");
+    let hook = hook_dir.join("reference-transaction");
+    fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\n\
+             if [ \"$1\" = prepared ]; then\n\
+               while read old new ref; do\n\
+                 if [ \"$ref\" = refs/heads/preview ]; then\n\
+                   if [ -f '{}' ] && git diff-index --cached --quiet '{}' -- && git ls-files --error-unmatch -- tracked.txt >/dev/null 2>&1; then echo present-empty > '{}'; else echo absent-or-dirty > '{}'; fi\n\
+                 fi\n\
+               done\n\
+             fi\n",
+            index.display(),
+            String::from_utf8_lossy(&parent).trim(),
+            event.display(),
+            event.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    fixture.run_git(
+        &checkout,
+        &["config", "core.hooksPath", hook_dir.to_str().unwrap()],
+    );
+
+    let output = fixture.run_butter(
+        &checkout,
+        &["create", "preview", "--no-interactive", "--all"],
+    );
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(fs::read(&event).unwrap(), b"present-empty\n");
+    assert_eq!(
+        fixture
+            .run_git(&checkout, &["rev-parse", "refs/heads/preview"])
+            .stdout,
+        parent
+    );
+    assert_eq!(
+        fixture
+            .run_git(&checkout, &["rev-parse", "refs/heads/trunk"])
+            .stdout,
+        parent
+    );
+    assert_eq!(
+        fixture
+            .run_git_output(
+                &checkout,
+                &["diff-index", "--cached", "--quiet", "HEAD", "--"]
+            )
+            .status
+            .code(),
+        Some(0)
+    );
+}
+
+#[test]
+fn create_no_message_all_uses_exact_staged_result_when_worktree_matches_head() {
+    let fixture = Fixture::new();
+    let checkout = fixture.root.join("create-all-empty-preview");
+    fixture.create_checkout(&checkout);
+    fixture.run_butter(&checkout, &["init", "trunk"]);
+    fs::write(checkout.join("tracked.txt"), "base\n").unwrap();
+    fixture.run_git(&checkout, &["add", "tracked.txt"]);
+    commit_empty(&fixture, &checkout, "tracked base");
+    let parent = fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout;
+    fs::write(checkout.join("tracked.txt"), "staged edit\n").unwrap();
+    fixture.run_git(&checkout, &["add", "tracked.txt"]);
+    fs::write(checkout.join("tracked.txt"), "base\n").unwrap();
+
+    let output = fixture.run_butter(
+        &checkout,
+        &["create", "preview", "--no-interactive", "--all"],
+    );
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout,
+        parent
+    );
+    assert_eq!(
+        fixture
+            .run_git_output(
+                &checkout,
+                &["diff-index", "--cached", "--quiet", "HEAD", "--"]
+            )
+            .status
+            .code(),
+        Some(0)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn create_preserves_detached_commit_when_child_ref_is_won_late() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::new();
+    let checkout = fixture.root.join("create-late-ref-winner");
+    fixture.create_checkout(&checkout);
+    fixture.run_git(&checkout, &["config", "user.name", "Butter Tests"]);
+    fixture.run_git(
+        &checkout,
+        &["config", "user.email", "butter-tests@example.invalid"],
+    );
+    fixture.run_butter(&checkout, &["init", "trunk"]);
+    let parent = fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout;
+    fs::write(checkout.join("feature.txt"), "feature\n").unwrap();
+    fixture.run_git(&checkout, &["add", "feature.txt"]);
+    let hooks = fixture.root.join("late-hooks");
+    fs::create_dir(&hooks).unwrap();
+    let post_commit = hooks.join("post-commit");
+    fs::write(
+        &post_commit,
+        format!(
+            "#!/bin/sh\ngit branch feature '{}'\n",
+            String::from_utf8_lossy(&parent).trim()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&post_commit, fs::Permissions::from_mode(0o755)).unwrap();
+    fixture.run_git(
+        &checkout,
+        &["config", "core.hooksPath", hooks.to_str().unwrap()],
+    );
+
+    let output = fixture.run_butter(&checkout, &["create", "feature", "-m", "feature"]);
+
+    assert!(!output.status.success());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("HEAD detached at "));
+    assert!(error.contains("metadata_saved=false"));
+    let detached = fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout;
+    assert_ne!(detached, parent);
+    assert_eq!(
+        fixture
+            .run_git(&checkout, &["show", "-s", "--format=%P", "HEAD"])
+            .stdout,
+        parent
+    );
+    assert_eq!(
+        fixture
+            .run_git(&checkout, &["rev-parse", "refs/heads/feature"])
+            .stdout,
+        parent
+    );
+    assert_eq!(
+        fixture
+            .run_git_output(
+                &checkout,
+                &["symbolic-ref", "--quiet", "--no-recurse", "HEAD"]
+            )
+            .status
+            .code(),
+        Some(1)
+    );
+    assert_eq!(
+        fixture
+            .run_git_output(
+                &checkout,
+                &["diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"]
+            )
+            .stdout,
+        b"feature.txt\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn create_preserves_late_dangling_child_and_same_oid_symbolic_source_winners() {
+    use std::os::unix::fs::PermissionsExt;
+
+    for mutation in ["dangling-child", "symbolic-source"] {
+        let fixture = Fixture::new();
+        let checkout = fixture.root.join(format!("create-late-{mutation}"));
+        fixture.create_checkout(&checkout);
+        fixture.run_git(&checkout, &["config", "user.name", "Butter Tests"]);
+        fixture.run_git(
+            &checkout,
+            &["config", "user.email", "butter-tests@example.invalid"],
+        );
+        fixture.run_butter(&checkout, &["init", "trunk"]);
+        let parent = fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout;
+        fs::write(checkout.join("commit.txt"), b"will remain detached\n").unwrap();
+        fixture.run_git(&checkout, &["add", "commit.txt"]);
+        let hooks = fixture.root.join(format!("late-{mutation}-hooks"));
+        fs::create_dir(&hooks).unwrap();
+        let hook = hooks.join("post-commit");
+        let script = if mutation == "dangling-child" {
+            "#!/bin/sh\ngit symbolic-ref refs/heads/feature refs/heads/missing\n"
+        } else {
+            "#!/bin/sh\n\
+             git branch alternate \"$(git rev-parse HEAD^)\" || exit 1\n\
+             git update-ref -d refs/heads/trunk || exit 1\n\
+             git symbolic-ref refs/heads/trunk refs/heads/alternate\n"
+        };
+        fs::write(&hook, script).unwrap();
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        fixture.run_git(
+            &checkout,
+            &["config", "core.hooksPath", hooks.to_str().unwrap()],
+        );
+        let metadata_before = fs::read(checkout.join(".git/butter-stacks")).unwrap();
+
+        let output = fixture.run_butter(&checkout, &["create", "feature", "-m", "late race"]);
+        let error = String::from_utf8_lossy(&output.stderr);
+        let detached = fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout;
+
+        assert!(!output.status.success(), "{mutation}: {error}");
+        assert_ne!(detached, parent);
+        assert_eq!(
+            fixture
+                .run_git(&checkout, &["show", "-s", "--format=%P", "HEAD"])
+                .stdout,
+            parent
+        );
+        assert_eq!(
+            fixture
+                .run_git_output(
+                    &checkout,
+                    &["symbolic-ref", "--quiet", "--no-recurse", "HEAD"]
+                )
+                .status
+                .code(),
+            Some(1)
+        );
+        assert!(error.contains("HEAD detached at "));
+        assert!(error.contains("metadata_saved=false"));
+        assert_eq!(
+            fs::read(checkout.join(".git/butter-stacks")).unwrap(),
+            metadata_before
+        );
+        if mutation == "dangling-child" {
+            assert_eq!(
+                fixture
+                    .run_git(
+                        &checkout,
+                        &[
+                            "symbolic-ref",
+                            "--quiet",
+                            "--no-recurse",
+                            "refs/heads/feature"
+                        ]
+                    )
+                    .stdout,
+                b"refs/heads/missing\n"
+            );
+            assert!(
+                !fixture
+                    .run_git_output(&checkout, &["rev-parse", "--verify", "refs/heads/feature"])
+                    .status
+                    .success()
+            );
+            assert_eq!(
+                fixture
+                    .run_git(&checkout, &["rev-parse", "refs/heads/trunk"])
+                    .stdout,
+                parent
+            );
+        } else {
+            assert_eq!(
+                fixture
+                    .run_git(
+                        &checkout,
+                        &[
+                            "symbolic-ref",
+                            "--quiet",
+                            "--no-recurse",
+                            "refs/heads/trunk"
+                        ]
+                    )
+                    .stdout,
+                b"refs/heads/alternate\n"
+            );
+            assert_eq!(
+                fixture
+                    .run_git(&checkout, &["rev-parse", "refs/heads/alternate"])
+                    .stdout,
+                parent
+            );
+            assert_eq!(
+                fixture
+                    .run_git(&checkout, &["rev-parse", "refs/heads/trunk"])
+                    .stdout,
+                parent
+            );
+            assert!(error.contains("source ref `refs/heads/trunk` became symbolic"));
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn create_keeps_published_branch_and_metadata_winner_after_post_checkout_race() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::new();
+    let checkout = fixture.root.join("create-metadata-winner");
+    fixture.create_checkout(&checkout);
+    fixture.run_butter(&checkout, &["init", "trunk"]);
+    let metadata = checkout.join(".git/butter-stacks");
+    let hooks = fixture.root.join("metadata-hooks");
+    fs::create_dir(&hooks).unwrap();
+    let hook = hooks.join("post-checkout");
+    let winner = b"metadata winner bytes\n";
+    fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\n\
+             ref=$(git symbolic-ref --quiet --no-recurse HEAD 2>/dev/null || true)\n\
+             if [ \"$ref\" = refs/heads/feature ]; then printf 'metadata winner bytes\\n' > '{}'; fi\n",
+            metadata.display()
+        ),
+    ).unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    fixture.run_git(
+        &checkout,
+        &["config", "core.hooksPath", hooks.to_str().unwrap()],
+    );
+
+    let output = fixture.run_butter(&checkout, &["create", "feature", "--no-interactive"]);
+
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("metadata was not saved"));
+    assert_eq!(fs::read(&metadata).unwrap(), winner);
+    assert_eq!(
+        fixture
+            .run_git(
+                &checkout,
+                &["symbolic-ref", "--quiet", "--no-recurse", "HEAD"]
+            )
+            .stdout,
+        b"refs/heads/feature\n"
+    );
+    assert_eq!(
+        fixture.run_git(&checkout, &["rev-parse", "feature"]).stdout,
+        fixture.run_git(&checkout, &["rev-parse", "trunk"]).stdout
+    );
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        error.contains("HEAD attached to refs/heads/feature"),
+        "{error}"
+    );
+    assert!(error.contains("metadata_saved=false"));
+}
+
+#[cfg(unix)]
+#[test]
+fn create_preserves_metadata_winner_after_real_commit_and_checkout() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::new();
+    let checkout = fixture.root.join("create-committed-metadata-winner");
+    fixture.create_checkout(&checkout);
+    fixture.run_git(&checkout, &["config", "user.name", "Butter Tests"]);
+    fixture.run_git(
+        &checkout,
+        &["config", "user.email", "butter-tests@example.invalid"],
+    );
+    fixture.run_butter(&checkout, &["init", "trunk"]);
+    let parent = fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout;
+    fs::write(checkout.join("committed.txt"), b"committed content\n").unwrap();
+    fixture.run_git(&checkout, &["add", "committed.txt"]);
+    let metadata = checkout.join(".git/butter-stacks");
+    let winner = b"external metadata winner\n";
+    let hooks = fixture.root.join("committed-metadata-hooks");
+    fs::create_dir(&hooks).unwrap();
+    let hook = hooks.join("post-checkout");
+    fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\n\
+             if [ \"$(git symbolic-ref --quiet --no-recurse HEAD 2>/dev/null || true)\" = refs/heads/feature ]; then printf 'external metadata winner\\n' > '{}'; fi\n",
+            metadata.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    fixture.run_git(
+        &checkout,
+        &["config", "core.hooksPath", hooks.to_str().unwrap()],
+    );
+
+    let output = fixture.run_butter(&checkout, &["create", "feature", "-m", "saved commit"]);
+    let error = String::from_utf8_lossy(&output.stderr);
+    let child = fixture
+        .run_git(&checkout, &["rev-parse", "refs/heads/feature"])
+        .stdout;
+
+    assert!(!output.status.success());
+    assert!(error.contains("metadata_saved=false"));
+    assert!(error.contains("HEAD attached to refs/heads/feature"));
+    assert_eq!(fs::read(&metadata).unwrap(), winner);
+    assert_eq!(
+        fixture
+            .run_git(
+                &checkout,
+                &["symbolic-ref", "--quiet", "--no-recurse", "HEAD"]
+            )
+            .stdout,
+        b"refs/heads/feature\n"
+    );
+    assert_ne!(child, parent);
+    assert_eq!(
+        fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout,
+        child
+    );
+    assert_eq!(
+        fixture
+            .run_git(&checkout, &["rev-parse", "refs/heads/trunk"])
+            .stdout,
+        parent
+    );
+    assert_eq!(
+        fixture
+            .run_git(&checkout, &["show", "-s", "--format=%P", "HEAD"])
+            .stdout,
+        parent
+    );
+    assert_eq!(
+        fixture
+            .run_git(&checkout, &["show", "-s", "--format=%s", "HEAD"])
+            .stdout,
+        b"saved commit\n"
+    );
+    assert_eq!(
+        fixture
+            .run_git(&checkout, &["show", "HEAD:committed.txt"])
+            .stdout,
+        b"committed content\n"
+    );
+    assert_eq!(
+        fixture
+            .run_git_output(
+                &checkout,
+                &["diff-index", "--cached", "--quiet", "HEAD", "--"]
+            )
+            .status
+            .code(),
+        Some(0)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn create_revalidates_existing_metadata_graph_after_lock_acquisition() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::new();
+    let checkout = fixture.root.join("create-stale-metadata-graph");
+    fixture.create_checkout(&checkout);
+    fixture.run_git(&checkout, &["config", "user.name", "Butter Tests"]);
+    fixture.run_git(
+        &checkout,
+        &["config", "user.email", "butter-tests@example.invalid"],
+    );
+    fixture.run_butter(&checkout, &["init", "trunk"]);
+    let trunk = fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout;
+    fixture.run_git(&checkout, &["branch", "prior"]);
+    fixture.run_git(&checkout, &["switch", "--quiet", "prior"]);
+    fixture.run_git(
+        &checkout,
+        &[
+            "-c",
+            "user.name=Butter Tests",
+            "-c",
+            "user.email=butter-tests@example.invalid",
+            "commit",
+            "--allow-empty",
+            "--quiet",
+            "-m",
+            "prior child",
+        ],
+    );
+    fixture.run_git(&checkout, &["switch", "--quiet", "trunk"]);
+    let tracked = fixture.run_butter(&checkout, &["track", "prior", "--parent", "trunk"]);
+    assert!(
+        tracked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&tracked.stderr)
+    );
+    let metadata_path = checkout.join(".git/butter-stacks");
+    let metadata_before = fs::read(&metadata_path).unwrap();
+    let wrapper_dir = fixture.root.join("git-wrapper");
+    fs::create_dir(&wrapper_dir).unwrap();
+    let wrapper = wrapper_dir.join("git");
+    let winner = fixture.root.join("unrelated-commit");
+    let event = fixture.root.join("metadata-lock-seen");
+    let real_git = std::env::split_paths(&fixture.path)
+        .map(|directory| directory.join("git"))
+        .find(|candidate| candidate.is_file())
+        .expect("fixture PATH contains real Git");
+    fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\n\
+             if [ -d '{}/.git/butter-stacks.lock' ] && [ \"$1\" = rev-parse ] && [ \"$2\" = --show-object-format=storage ] && [ ! -e '{}' ]; then\n\
+               : > '{}'\n\
+               tree=$('{}' rev-parse HEAD^{{tree}}) || exit 1\n\
+               commit=$(printf 'unrelated\\n' | '{}' commit-tree \"$tree\") || exit 1\n\
+               printf '%s\\n' \"$commit\" > '{}'\n\
+               '{}' update-ref refs/heads/prior \"$commit\" || exit 1\n\
+             fi\n\
+             exec '{}' \"$@\"\n",
+            checkout.display(),
+            event.display(),
+            event.display(),
+            real_git.display(),
+            real_git.display(),
+            winner.display(),
+            real_git.display(),
+            real_git.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut path = wrapper_dir.as_os_str().to_owned();
+    path.push(":");
+    path.push(&fixture.path);
+
+    let output =
+        fixture.run_butter_with_path(&checkout, &["create", "feature", "--no-interactive"], &path);
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        event.exists(),
+        "mutation wrapper did not observe metadata lock: {error}"
+    );
+    let winner_oid = fs::read_to_string(&winner).unwrap();
+
+    assert!(!output.status.success());
+    assert!(error.contains("stale tracked stacks metadata"));
+    assert!(
+        error.contains("HEAD attached to refs/heads/feature"),
+        "stderr: {error}"
+    );
+    assert!(error.contains("metadata_saved=false"));
+    assert_eq!(fs::read(&metadata_path).unwrap(), metadata_before);
+    assert_eq!(
+        fixture
+            .run_git(&checkout, &["rev-parse", "refs/heads/trunk"])
+            .stdout,
+        trunk
+    );
+    assert_eq!(
+        fixture
+            .run_git(&checkout, &["rev-parse", "refs/heads/prior"])
+            .stdout,
+        winner_oid.as_bytes()
+    );
+    assert_eq!(
+        fixture
+            .run_git(&checkout, &["rev-parse", "refs/heads/feature"])
+            .stdout,
+        trunk
+    );
+    assert_eq!(
+        fixture
+            .run_git(
+                &checkout,
+                &["symbolic-ref", "--quiet", "--no-recurse", "HEAD"]
+            )
+            .stdout,
+        b"refs/heads/feature\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn create_failed_detach_post_checkout_hook_safely_reattaches() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::new();
+    let checkout = fixture.root.join("create-failed-detach");
+    fixture.create_checkout(&checkout);
+    fixture.run_git(&checkout, &["config", "user.name", "Butter Tests"]);
+    fixture.run_git(
+        &checkout,
+        &["config", "user.email", "butter-tests@example.invalid"],
+    );
+    fixture.run_butter(&checkout, &["init", "trunk"]);
+    fs::write(checkout.join("staged.txt"), "staged\n").unwrap();
+    fixture.run_git(&checkout, &["add", "staged.txt"]);
+    let index_before = fs::read(checkout.join(".git/index")).unwrap();
+    let hooks = fixture.root.join("detach-hooks");
+    fs::create_dir(&hooks).unwrap();
+    let hook = hooks.join("post-checkout");
+    fs::write(
+        &hook,
+        "#!/bin/sh\ngit symbolic-ref --quiet HEAD >/dev/null 2>&1 || exit 1\n",
+    )
+    .unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    fixture.run_git(
+        &checkout,
+        &["config", "core.hooksPath", hooks.to_str().unwrap()],
+    );
+
+    let output = fixture.run_butter(&checkout, &["create", "feature", "-m", "feature"]);
+
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("non-forcing switch back to the source branch exited successfully")
+    );
+    assert_eq!(
+        fixture
+            .run_git(
+                &checkout,
+                &["symbolic-ref", "--quiet", "--no-recurse", "HEAD"]
+            )
+            .stdout,
+        b"refs/heads/trunk\n"
+    );
+    assert!(
+        !fixture
+            .run_git_output(
+                &checkout,
+                &["show-ref", "--verify", "--quiet", "refs/heads/feature"]
+            )
+            .status
+            .success()
+    );
+    assert_eq!(fs::read(checkout.join(".git/index")).unwrap(), index_before);
+}
+
+#[test]
+fn create_all_commits_untracked_nonignored_files_but_not_ignored_files() {
+    let fixture = Fixture::new();
+    let checkout = fixture.root.join("create-all-files");
+    fixture.create_checkout(&checkout);
+    fixture.run_git(&checkout, &["config", "user.name", "Butter Tests"]);
+    fixture.run_git(
+        &checkout,
+        &["config", "user.email", "butter-tests@example.invalid"],
+    );
+    fixture.run_butter(&checkout, &["init", "trunk"]);
+    fs::write(checkout.join(".gitignore"), "ignored.txt\n").unwrap();
+    fs::write(checkout.join("new.txt"), "included\n").unwrap();
+    fs::write(checkout.join("ignored.txt"), "ignored\n").unwrap();
+
+    let output = fixture.run_butter(
+        &checkout,
+        &["create", "all-files", "--all", "-m", "all files"],
+    );
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        fixture
+            .run_git(&checkout, &["show", "--format=", "--name-only", "HEAD"])
+            .stdout,
+        b".gitignore\nnew.txt\n"
+    );
+    assert_eq!(
+        fs::read(checkout.join("ignored.txt")).unwrap(),
+        b"ignored\n"
+    );
+}
+
+#[test]
+fn create_update_ignores_untracked_without_message_but_all_refuses_without_mutation() {
+    let fixture = Fixture::new();
+    let checkout = fixture.root.join("create-untracked-preview");
+    fixture.create_checkout(&checkout);
+    fixture.run_butter(&checkout, &["init", "trunk"]);
+    fs::create_dir(checkout.join("nested")).unwrap();
+    fs::write(checkout.join("tracked.txt"), b"tracked base\n").unwrap();
+    fixture.run_git(&checkout, &["add", "tracked.txt"]);
+    commit_empty(&fixture, &checkout, "tracked base");
+    let parent = fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout;
+    fs::write(checkout.join("outside.txt"), b"untracked root\n").unwrap();
+    fs::write(checkout.join("nested/inside.txt"), b"untracked nested\n").unwrap();
+
+    let keep = fixture.run_butter(&checkout, &["create", "keep", "--no-interactive"]);
+    assert!(
+        keep.status.success(),
+        "{}",
+        String::from_utf8_lossy(&keep.stderr)
+    );
+    assert_eq!(
+        fixture
+            .run_git(&checkout, &["rev-parse", "refs/heads/keep"])
+            .stdout,
+        parent
+    );
+    fixture.run_git(&checkout, &["switch", "--quiet", "trunk"]);
+    let update = fixture.run_butter(
+        &checkout,
+        &["create", "update-only", "--no-interactive", "--update"],
+    );
+    assert!(
+        update.status.success(),
+        "{}",
+        String::from_utf8_lossy(&update.stderr)
+    );
+    assert_eq!(
+        fixture
+            .run_git(&checkout, &["rev-parse", "refs/heads/update-only"])
+            .stdout,
+        parent
+    );
+    assert_eq!(
+        fixture
+            .run_git_output(
+                &checkout,
+                &["diff-index", "--cached", "--quiet", "HEAD", "--"]
+            )
+            .status
+            .code(),
+        Some(0)
+    );
+    assert_eq!(
+        fs::read(checkout.join("outside.txt")).unwrap(),
+        b"untracked root\n"
+    );
+    fixture.run_git(&checkout, &["switch", "--quiet", "trunk"]);
+
+    let index_before = fs::read(checkout.join(".git/index")).unwrap();
+    let metadata_before = fs::read(checkout.join(".git/butter-stacks")).unwrap();
+    let refs_before = fixture.run_git(&checkout, &["show-ref"]).stdout;
+    let refused = fixture.run_butter(
+        &checkout,
+        &["create", "all-without-message", "--no-interactive", "--all"],
+    );
+
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("require -m"));
+    assert_eq!(fs::read(checkout.join(".git/index")).unwrap(), index_before);
+    assert_eq!(
+        fs::read(checkout.join(".git/butter-stacks")).unwrap(),
+        metadata_before
+    );
+    assert_eq!(
+        fixture.run_git(&checkout, &["show-ref"]).stdout,
+        refs_before
+    );
+    assert_eq!(
+        fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout,
+        parent
+    );
+    assert_eq!(
+        fs::read(checkout.join("outside.txt")).unwrap(),
+        b"untracked root\n"
+    );
+    assert_eq!(
+        fs::read(checkout.join("nested/inside.txt")).unwrap(),
+        b"untracked nested\n"
+    );
+}
+
+#[test]
+fn create_all_stages_repo_wide_when_invoked_from_nested_directory() {
+    let fixture = Fixture::new();
+    let checkout = fixture.root.join("create-nested-all");
+    fixture.create_checkout(&checkout);
+    fixture.run_git(&checkout, &["config", "user.name", "Butter Tests"]);
+    fixture.run_git(
+        &checkout,
+        &["config", "user.email", "butter-tests@example.invalid"],
+    );
+    fixture.run_butter(&checkout, &["init", "trunk"]);
+    fs::create_dir(checkout.join("nested")).unwrap();
+    fs::write(checkout.join("root.txt"), b"repo root\n").unwrap();
+    fs::write(checkout.join("nested/inner.txt"), b"nested caller\n").unwrap();
+
+    let output = fixture.run_butter(
+        &checkout.join("nested"),
+        &[
+            "create",
+            "repo-wide",
+            "--no-interactive",
+            "--all",
+            "-m",
+            "repo wide stage",
+        ],
+    );
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        fixture
+            .run_git(&checkout, &["show", "--format=", "--name-only", "HEAD"])
+            .stdout,
+        b"nested/inner.txt\nroot.txt\n"
+    );
+    assert_eq!(
+        fixture
+            .run_git(&checkout, &["show", "HEAD:root.txt"])
+            .stdout,
+        b"repo root\n"
+    );
+    assert_eq!(
+        fixture
+            .run_git(&checkout, &["show", "HEAD:nested/inner.txt"])
+            .stdout,
+        b"nested caller\n"
+    );
+}
+
+#[test]
+fn create_ignores_intent_to_add_as_a_commit_candidate() {
+    let fixture = Fixture::new();
+    let checkout = fixture.root.join("create-intent-to-add");
+    fixture.create_checkout(&checkout);
+    fixture.run_butter(&checkout, &["init", "trunk"]);
+    let parent = fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout;
+    fs::write(checkout.join("intent.txt"), b"not committable yet\n").unwrap();
+    fixture.run_git(&checkout, &["add", "--intent-to-add", "intent.txt"]);
+
+    let output = fixture.run_butter(&checkout, &["create", "intent", "--no-interactive"]);
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout,
+        parent
+    );
+    assert_eq!(
+        fixture
+            .run_git(&checkout, &["rev-parse", "refs/heads/intent"])
+            .stdout,
+        parent
+    );
+    assert_eq!(
+        fixture
+            .run_git_output(
+                &checkout,
+                &[
+                    "diff-index",
+                    "--cached",
+                    "--ita-invisible-in-index",
+                    "--quiet",
+                    "HEAD",
+                    "--"
+                ]
+            )
+            .status
+            .code(),
+        Some(0)
+    );
+    assert_eq!(
+        fs::read(checkout.join("intent.txt")).unwrap(),
+        b"not committable yet\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn create_requires_message_and_commits_exact_gitlink_change_when_submodule_diff_is_hidden() {
+    let fixture = Fixture::new();
+    let submodule = fixture.root.join("gitlink-source");
+    fixture.create_checkout(&submodule);
+    fixture.run_git(&submodule, &["config", "user.name", "Butter Tests"]);
+    fixture.run_git(
+        &submodule,
+        &["config", "user.email", "butter-tests@example.invalid"],
+    );
+    fs::write(submodule.join("payload.txt"), b"first\n").unwrap();
+    fixture.run_git(&submodule, &["add", "payload.txt"]);
+    commit_empty(&fixture, &submodule, "first submodule commit");
+    let first =
+        String::from_utf8_lossy(&fixture.run_git(&submodule, &["rev-parse", "HEAD"]).stdout)
+            .trim()
+            .to_owned();
+    fs::write(submodule.join("payload.txt"), b"second\n").unwrap();
+    fixture.run_git(&submodule, &["add", "payload.txt"]);
+    commit_empty(&fixture, &submodule, "second submodule commit");
+    let second =
+        String::from_utf8_lossy(&fixture.run_git(&submodule, &["rev-parse", "HEAD"]).stdout)
+            .trim()
+            .to_owned();
+
+    let checkout = fixture.root.join("create-gitlink");
+    fixture.create_checkout(&checkout);
+    fixture.run_git(&checkout, &["config", "user.name", "Butter Tests"]);
+    fixture.run_git(
+        &checkout,
+        &["config", "user.email", "butter-tests@example.invalid"],
+    );
+    fixture.run_butter(&checkout, &["init", "trunk"]);
+    fixture.run_git(
+        &checkout,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "--quiet",
+            submodule.to_str().unwrap(),
+            "module",
+        ],
+    );
+    fixture.run_git(&checkout, &["config", "submodule.module.ignore", "all"]);
+    fixture.run_git(
+        &checkout,
+        &["-C", "module", "checkout", "--quiet", "--detach", &first],
+    );
+    let base_gitlink_entry = format!("160000,{first},module");
+    fixture.run_git(
+        &checkout,
+        &["update-index", "--add", "--cacheinfo", &base_gitlink_entry],
+    );
+    commit_empty(&fixture, &checkout, "submodule at first");
+    fixture.run_git(
+        &checkout,
+        &["-C", "module", "checkout", "--quiet", "--detach", &second],
+    );
+    let gitlink_entry = format!("160000,{second},module");
+    fixture.run_git(
+        &checkout,
+        &["update-index", "--add", "--cacheinfo", &gitlink_entry],
+    );
+    let index_before = fs::read(checkout.join(".git/index")).unwrap();
+    let refs_before = fixture.run_git(&checkout, &["show-ref"]).stdout;
+    let metadata_before = fs::read(checkout.join(".git/butter-stacks")).unwrap();
+    assert_eq!(
+        fixture
+            .run_git_output(
+                &checkout,
+                &[
+                    "diff-index",
+                    "--cached",
+                    "--quiet",
+                    "--ignore-submodules=all",
+                    "HEAD",
+                    "--"
+                ]
+            )
+            .status
+            .code(),
+        Some(0)
+    );
+    assert_eq!(
+        fixture
+            .run_git_output(
+                &checkout,
+                &[
+                    "diff-index",
+                    "--cached",
+                    "--quiet",
+                    "--ignore-submodules=none",
+                    "HEAD",
+                    "--"
+                ]
+            )
+            .status
+            .code(),
+        Some(1),
+        "fixture must have an actual staged gitlink change: index={} tree={}",
+        String::from_utf8_lossy(
+            &fixture
+                .run_git(&checkout, &["ls-files", "--stage", "--", "module"])
+                .stdout
+        ),
+        String::from_utf8_lossy(
+            &fixture
+                .run_git(&checkout, &["ls-tree", "HEAD", "module"])
+                .stdout
+        )
+    );
+
+    let refused = fixture.run_butter(
+        &checkout,
+        &["create", "without-message", "--no-interactive", "--update"],
+    );
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("require -m"));
+    assert_eq!(fs::read(checkout.join(".git/index")).unwrap(), index_before);
+    assert_eq!(
+        fixture.run_git(&checkout, &["show-ref"]).stdout,
+        refs_before
+    );
+    assert_eq!(
+        fs::read(checkout.join(".git/butter-stacks")).unwrap(),
+        metadata_before
+    );
+
+    let committed = fixture.run_butter(
+        &checkout,
+        &[
+            "create",
+            "with-message",
+            "--no-interactive",
+            "--update",
+            "-m",
+            "gitlink update",
+        ],
+    );
+    assert!(
+        committed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&committed.stderr)
+    );
+    assert_eq!(
+        fixture
+            .run_git(&checkout, &["ls-tree", "HEAD", "module"])
+            .stdout,
+        format!("160000 commit {second}\tmodule\n").as_bytes()
+    );
+    assert_eq!(
+        fixture
+            .run_git(&checkout, &["show", "-s", "--format=%s", "HEAD"])
+            .stdout,
+        b"gitlink update\n"
+    );
+    assert_ne!(first, second);
+}
+
+#[test]
+fn create_split_index_preview_keeps_live_shared_bases_readable() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut fixture = Fixture::new();
+    let checkout = fixture.root.join("create-split-index");
+    fixture.create_checkout(&checkout);
+    fixture.run_butter(&checkout, &["init", "trunk"]);
+    fs::write(checkout.join("tracked.txt"), "base\n").unwrap();
+    fixture.run_git(&checkout, &["add", "tracked.txt"]);
+    commit_empty(&fixture, &checkout, "split-index base");
+    let parent = fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout;
+    fixture.run_git(&checkout, &["config", "core.splitIndex", "true"]);
+    fixture.run_git(&checkout, &["update-index", "--split-index"]);
+    fixture.run_git(&checkout, &["config", "splitIndex.maxPercentChange", "0"]);
+    fixture.run_git(
+        &checkout,
+        &["config", "splitIndex.sharedIndexExpire", "now"],
+    );
+    let get_shared_index_path = |fixture: &Fixture| {
+        let output = fixture.run_git(&checkout, &["rev-parse", "--shared-index-path"]);
+        let path = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
+        if path.is_absolute() {
+            path
+        } else {
+            checkout.join(path)
+        }
+    };
+    let initial_live_base = get_shared_index_path(&fixture);
+    assert!(
+        initial_live_base.is_file(),
+        "no real live shared-index base"
+    );
+    let original_path = std::env::split_paths(&fixture.path)
+        .map(|directory| directory.join("git"))
+        .find(|path| path.is_file())
+        .expect("find real fixture Git executable");
+    let wrapper_dir = fixture.root.join("split-index-git-wrapper");
+    let captured_bases = fixture.root.join("captured-shared-bases");
+    fs::create_dir(&wrapper_dir).unwrap();
+    fs::create_dir(&captured_bases).unwrap();
+    let shared_log = fixture.root.join("alternate-shared-index-paths");
+    fs::write(&shared_log, "").unwrap();
+    let wrapper = wrapper_dir.join("git");
+    fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\n\
+             case \"${{GIT_INDEX_FILE-}}\" in *'.butter-create-'*)\n\
+               for arg do\n\
+                 if [ \"$arg\" = add ]; then\n\
+                   '{}' \"$@\"\n\
+                   status=$?\n\
+                   shared=$('{}' rev-parse --shared-index-path 2>/dev/null || true)\n\
+                   if [ -n \"$shared\" ] && [ -f \"$shared\" ]; then\n\
+                     count=$(wc -l < '{}')\n\
+                     count=$((count + 1))\n\
+                     cp \"$shared\" '{}/base-'\"$count\"\n\
+                     printf '%s\\n' \"$shared\" >> '{}'\n\
+                   fi\n\
+                   exit \"$status\"\n\
+                 fi\n\
+               done;;\n\
+             esac\n\
+             exec '{}' \"$@\"\n",
+            original_path.display(),
+            original_path.display(),
+            shared_log.display(),
+            captured_bases.display(),
+            shared_log.display(),
+            original_path.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    fixture.path = std::env::join_paths(
+        std::iter::once(wrapper_dir).chain(std::env::split_paths(&fixture.path)),
+    )
+    .unwrap();
+
+    let live_index_before_refusal = fs::read(checkout.join(".git/index")).unwrap();
+    let live_base_before_refusal = fs::read(&initial_live_base).unwrap();
+    let refs_before_refusal = fixture.run_git(&checkout, &["show-ref"]).stdout;
+    let metadata_before_refusal = fs::read(checkout.join(".git/butter-stacks")).unwrap();
+    fs::write(checkout.join("tracked.txt"), "refusal candidate\n").unwrap();
+
+    let refused = fixture.run_butter(
+        &checkout,
+        &["create", "preview", "--no-interactive", "--update"],
+    );
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("require -m"));
+    assert_eq!(
+        fs::read(checkout.join(".git/index")).unwrap(),
+        live_index_before_refusal
+    );
+    assert!(
+        fixture.run_git(&checkout, &["show", ":tracked.txt"]).stdout == b"base\n",
+        "refusal changed live staged blob"
+    );
+    assert_eq!(
+        fs::read(&initial_live_base).unwrap(),
+        live_base_before_refusal
+    );
+    assert_eq!(get_shared_index_path(&fixture), initial_live_base);
+    assert_eq!(
+        fixture.run_git(&checkout, &["show-ref"]).stdout,
+        refs_before_refusal
+    );
+    assert_eq!(
+        fs::read(checkout.join(".git/butter-stacks")).unwrap(),
+        metadata_before_refusal
+    );
+    assert_eq!(
+        fixture
+            .run_git_output(
+                &checkout,
+                &["diff-index", "--cached", "--quiet", "HEAD", "--"]
+            )
+            .status
+            .code(),
+        Some(0)
+    );
+    let first_alt_path = fs::read_to_string(&shared_log).unwrap();
+    let first_alt_path = PathBuf::from(first_alt_path.trim());
+    assert_ne!(
+        first_alt_path.file_name(),
+        initial_live_base.file_name(),
+        "alternate staging did not reference a new shared base"
+    );
+    let first_captured_base = captured_bases.join("base-1");
+    assert!(
+        first_captured_base.is_file(),
+        "alternate shared base was not captured"
+    );
+    assert_ne!(
+        fs::read(&first_captured_base).unwrap(),
+        live_base_before_refusal,
+        "alternate add did not write a different shared-index base"
+    );
+
+    fixture.run_git(&checkout, &["update-index", "--no-split-index"]);
+    fs::write(checkout.join("tracked.txt"), "staged source base\n").unwrap();
+    fixture.run_git(&checkout, &["add", "tracked.txt"]);
+    fixture.run_git(
+        &checkout,
+        &["config", "splitIndex.sharedIndexExpire", "never"],
+    );
+    fixture.run_git(&checkout, &["update-index", "--split-index"]);
+    fixture.run_git(
+        &checkout,
+        &["config", "splitIndex.sharedIndexExpire", "now"],
+    );
+    let live_base_before_success = get_shared_index_path(&fixture);
+    assert!(live_base_before_success.is_file());
+    let live_base_bytes_before_success = fs::read(&live_base_before_success).unwrap();
+    fs::write(checkout.join("tracked.txt"), "base\n").unwrap();
+    assert_eq!(
+        fixture
+            .run_git_output(
+                &checkout,
+                &["diff-index", "--cached", "--quiet", "HEAD", "--"]
+            )
+            .status
+            .code(),
+        Some(1),
+        "success fixture must start with a staged difference"
+    );
+    let refs_before_success = fixture.run_git(&checkout, &["show-ref"]).stdout;
+    let metadata_before_success = fs::read(checkout.join(".git/butter-stacks")).unwrap();
+    assert_eq!(
+        refs_before_success,
+        format!(
+            "{} refs/heads/trunk\n",
+            String::from_utf8_lossy(&parent).trim()
+        )
+        .as_bytes()
+    );
+
+    let output = fixture.run_butter(
+        &checkout,
+        &["create", "preview", "--no-interactive", "--update"],
+    );
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let captured_paths = fs::read_to_string(&shared_log).unwrap();
+    assert_eq!(captured_paths.lines().count(), 2);
+    let second_alt_path = PathBuf::from(captured_paths.lines().nth(1).unwrap());
+    assert_ne!(
+        second_alt_path.file_name(),
+        live_base_before_success.file_name()
+    );
+    let second_captured_base = captured_bases.join("base-2");
+    assert!(second_captured_base.is_file());
+    assert_ne!(
+        fs::read(&second_captured_base).unwrap(),
+        live_base_bytes_before_success
+    );
+    assert_eq!(
+        fixture.run_git(&checkout, &["show-ref"]).stdout,
+        format!(
+            "{} refs/heads/preview\n{} refs/heads/trunk\n",
+            String::from_utf8_lossy(&parent).trim(),
+            String::from_utf8_lossy(&parent).trim()
+        )
+        .as_bytes()
+    );
+    assert_eq!(
+        fixture
+            .run_git(
+                &checkout,
+                &["symbolic-ref", "--quiet", "--no-recurse", "HEAD"]
+            )
+            .stdout,
+        b"refs/heads/preview\n"
+    );
+    assert_eq!(
+        fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout,
+        parent
+    );
+    assert_eq!(
+        fixture
+            .run_git(&checkout, &["rev-parse", "refs/heads/trunk"])
+            .stdout,
+        parent
+    );
+    assert_eq!(
+        fixture
+            .run_git_output(
+                &checkout,
+                &["diff-index", "--cached", "--quiet", "HEAD", "--"]
+            )
+            .status
+            .code(),
+        Some(0)
+    );
+    let resulting_base = get_shared_index_path(&fixture);
+    assert!(
+        resulting_base.is_file(),
+        "installed live index references no readable shared base"
+    );
+    assert_eq!(
+        fixture.run_git(&checkout, &["show", ":tracked.txt"]).stdout,
+        b"base\n"
+    );
+    assert_eq!(
+        fs::read(checkout.join(".git/butter-stacks")).unwrap(),
+        format!(
+            "butter-stacks-v0\nrefs/heads/trunk\n\
+             refs/heads/preview\trefs/heads/trunk\t{}\n",
+            String::from_utf8_lossy(&parent).trim()
+        )
+        .as_bytes()
+    );
+    assert_ne!(
+        fs::read(checkout.join(".git/butter-stacks")).unwrap(),
+        metadata_before_success
+    );
+    assert!(
+        fixture
+            .run_git(&checkout, &["ls-files", "--stage"])
+            .stdout
+            .windows(b"tracked.txt".len())
+            .any(|part| part == b"tracked.txt")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn create_update_preview_preserves_index_timestamp_for_racy_cache_detection() {
+    use std::{
+        fs::OpenOptions,
+        time::{Duration, UNIX_EPOCH},
+    };
+
+    let fixture = Fixture::new();
+    let checkout = fixture.root.join("create-racy-index");
+    fixture.create_checkout(&checkout);
+    fixture.run_butter(&checkout, &["init", "trunk"]);
+    fixture.run_git(&checkout, &["config", "core.trustctime", "false"]);
+    fs::write(checkout.join("tracked.txt"), "baseline\n").unwrap();
+    fixture.run_git(&checkout, &["add", "tracked.txt"]);
+    commit_empty(&fixture, &checkout, "base");
+    let parent = fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout;
+    let common_time = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    fs::write(checkout.join("tracked.txt"), "staged!!\n").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(checkout.join("tracked.txt"))
+        .unwrap()
+        .set_modified(common_time)
+        .unwrap();
+    fixture.run_git(&checkout, &["add", "tracked.txt"]);
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(checkout.join(".git/index"))
+        .unwrap()
+        .set_modified(common_time)
+        .unwrap();
+    fs::write(checkout.join("tracked.txt"), "baseline\n").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(checkout.join("tracked.txt"))
+        .unwrap()
+        .set_modified(common_time)
+        .unwrap();
+
+    let fresh_index = fixture.root.join("fresh-index");
+    fs::copy(checkout.join(".git/index"), &fresh_index).unwrap();
+    let git = |args: &[&str]| {
+        Command::new("git")
+            .args(args)
+            .current_dir(&checkout)
+            .env_clear()
+            .env("PATH", &fixture.path)
+            .env("HOME", &fixture.home)
+            .env("TMPDIR", &fixture.root)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_INDEX_FILE", &fresh_index)
+            .output()
+            .unwrap()
+    };
+    let add = git(&["-c", "splitIndex.sharedIndexExpire=never", "add", "-u"]);
+    assert!(
+        add.status.success(),
+        "{}",
+        String::from_utf8_lossy(&add.stderr)
+    );
+    let fresh_diff = git(&[
+        "diff-index",
+        "--cached",
+        "--quiet",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--ignore-submodules=none",
+        "--ita-invisible-in-index",
+        String::from_utf8_lossy(&parent).trim(),
+        "--",
+    ]);
+    assert_eq!(
+        fresh_diff.status.code(),
+        Some(1),
+        "fresh timestamp should expose the racy cache miss"
+    );
+
+    let output = fixture.run_butter(
+        &checkout,
+        &["create", "preview", "--no-interactive", "--update"],
+    );
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        fixture
+            .run_git_output(
+                &checkout,
+                &["diff-index", "--cached", "--quiet", "HEAD", "--"]
+            )
+            .status
+            .code(),
+        Some(0)
+    );
+    assert_eq!(
+        fs::read(checkout.join("tracked.txt")).unwrap(),
+        b"baseline\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn create_refuses_symlinked_or_dangling_live_index_without_touching_target() {
+    use std::os::unix::fs::symlink;
+
+    for dangling in [false, true] {
+        let fixture = Fixture::new();
+        let checkout = fixture.root.join(if dangling {
+            "create-dangling-index"
+        } else {
+            "create-symlink-index"
+        });
+        fixture.create_checkout(&checkout);
+        fixture.run_butter(&checkout, &["init", "trunk"]);
+        let index = checkout.join(".git/index");
+        let target = checkout.join(".git/index-target");
+        let original = fs::read(&index).unwrap();
+        fs::rename(&index, &target).unwrap();
+        if dangling {
+            symlink(checkout.join(".git/missing-index"), &index).unwrap();
+        } else {
+            symlink(&target, &index).unwrap();
+        }
+        let refs_before = fixture.run_git(&checkout, &["show-ref"]).stdout;
+        let metadata_before = fs::read(checkout.join(".git/butter-stacks")).unwrap();
+
+        let output = fixture.run_butter(
+            &checkout,
+            &["create", "feature", "--no-interactive", "--update"],
+        );
+
+        assert!(
+            !output.status.success(),
+            "dangling={dangling}: stdout={} stderr={}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            fs::symlink_metadata(&index)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(fs::read(&target).unwrap(), original);
+        assert_eq!(
+            fixture.run_git(&checkout, &["show-ref"]).stdout,
+            refs_before
+        );
+        assert_eq!(
+            fs::read(checkout.join(".git/butter-stacks")).unwrap(),
+            metadata_before
+        );
+    }
+}
+
+#[test]
+fn create_refuses_direct_symbolic_dangling_and_namespace_ref_collisions() {
+    let fixture = Fixture::new();
+    let checkout = fixture.root.join("create-ref-collisions");
+    fixture.create_checkout(&checkout);
+    fixture.run_butter(&checkout, &["init", "trunk"]);
+    fixture.run_git(&checkout, &["branch", "packed-target"]);
+    fixture.run_git(&checkout, &["pack-refs", "--all", "--prune"]);
+    fixture.run_git(
+        &checkout,
+        &[
+            "symbolic-ref",
+            "refs/heads/alias",
+            "refs/heads/packed-target",
+        ],
+    );
+    fixture.run_git(
+        &checkout,
+        &["symbolic-ref", "refs/heads/dangling", "refs/heads/missing"],
+    );
+    fixture.run_git(&checkout, &["branch", "namespace/child"]);
+    let metadata = fs::read(checkout.join(".git/butter-stacks")).unwrap();
+    let refs = fixture.run_git(&checkout, &["show-ref"]).stdout;
+    let index = fs::read(checkout.join(".git/index")).unwrap();
+    let head = fixture
+        .run_git(
+            &checkout,
+            &["symbolic-ref", "--quiet", "--no-recurse", "HEAD"],
+        )
+        .stdout;
+
+    for name in ["packed-target", "alias", "dangling", "namespace"] {
+        let output = fixture.run_butter(&checkout, &["create", name, "--no-interactive"]);
+        assert!(!output.status.success(), "{name}");
+        assert_eq!(
+            fixture.run_git(&checkout, &["show-ref"]).stdout,
+            refs,
+            "{name}"
+        );
+        assert_eq!(
+            fs::read(checkout.join(".git/index")).unwrap(),
+            index,
+            "{name}"
+        );
+        assert_eq!(
+            fs::read(checkout.join(".git/butter-stacks")).unwrap(),
+            metadata,
+            "{name}"
+        );
+        assert_eq!(
+            fixture
+                .run_git(
+                    &checkout,
+                    &["symbolic-ref", "--quiet", "--no-recurse", "HEAD"]
+                )
+                .stdout,
+            head,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn create_rejects_malformed_duplicate_and_conflicting_arguments_without_mutation() {
+    let fixture = Fixture::new();
+    let checkout = fixture.root.join("create-invalid-arguments");
+    fixture.create_checkout(&checkout);
+    fixture.run_butter(&checkout, &["init", "trunk"]);
+    fs::write(checkout.join("tracked.txt"), b"staged bytes\n").unwrap();
+    fixture.run_git(&checkout, &["add", "tracked.txt"]);
+    fs::write(checkout.join("tracked.txt"), b"worktree bytes\n").unwrap();
+    fs::write(checkout.join("untracked.txt"), b"untouched untracked\n").unwrap();
+    let head_before = fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout;
+    let refs_before = fixture.run_git(&checkout, &["show-ref"]).stdout;
+    let index_before = fs::read(checkout.join(".git/index")).unwrap();
+    let metadata_before = fs::read(checkout.join(".git/butter-stacks")).unwrap();
+    let tracked_before = fs::read(checkout.join("tracked.txt")).unwrap();
+    let untracked_before = fs::read(checkout.join("untracked.txt")).unwrap();
+    let cases: [(&[&str], &str); 5] = [
+        (
+            &["create", "bad..name", "--no-interactive"],
+            "not a valid local branch name",
+        ),
+        (
+            &[
+                "create",
+                "duplicate",
+                "--no-interactive",
+                "--no-interactive",
+            ],
+            "duplicate --no-interactive",
+        ),
+        (
+            &[
+                "create",
+                "conflicting",
+                "--all",
+                "--update",
+                "--no-interactive",
+            ],
+            "mutually exclusive",
+        ),
+        (
+            &["create", "first", "second", "--no-interactive"],
+            "only one branch",
+        ),
+        (
+            &["create", "duplicate-message", "-m", "first", "-m", "second"],
+            "only one -m",
+        ),
+    ];
+
+    for (args, diagnostic) in cases {
+        let output = fixture.run_butter(&checkout, args);
+        let error = String::from_utf8_lossy(&output.stderr);
+
+        assert!(!output.status.success(), "{args:?}: {output:?}");
+        assert!(error.contains(diagnostic), "{args:?}: {error}");
+        assert_eq!(
+            fixture.run_git(&checkout, &["show-ref"]).stdout,
+            refs_before
+        );
+        assert_eq!(
+            fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout,
+            head_before
+        );
+        assert_eq!(fs::read(checkout.join(".git/index")).unwrap(), index_before);
+        assert_eq!(
+            fs::read(checkout.join(".git/butter-stacks")).unwrap(),
+            metadata_before
+        );
+        assert_eq!(
+            fs::read(checkout.join("tracked.txt")).unwrap(),
+            tracked_before
+        );
+        assert_eq!(
+            fs::read(checkout.join("untracked.txt")).unwrap(),
+            untracked_before
+        );
+    }
+}
+
+#[test]
+fn create_refuses_detached_untracked_non_tip_and_active_operation_sources() {
+    let fixture = Fixture::new();
+    let checkout = fixture.root.join("create-invalid-sources");
+    fixture.create_checkout(&checkout);
+    fixture.run_git(&checkout, &["config", "user.name", "Butter Tests"]);
+    fixture.run_git(
+        &checkout,
+        &["config", "user.email", "butter-tests@example.invalid"],
+    );
+    fixture.run_butter(&checkout, &["init", "trunk"]);
+    let root = fixture.run_butter(&checkout, &["create", "root", "--no-interactive"]);
+    assert!(
+        root.status.success(),
+        "{}",
+        String::from_utf8_lossy(&root.stderr)
+    );
+    let child = fixture.run_butter(&checkout, &["create", "child", "--no-interactive"]);
+    assert!(
+        child.status.success(),
+        "{}",
+        String::from_utf8_lossy(&child.stderr)
+    );
+
+    fixture.run_git(&checkout, &["switch", "--quiet", "root"]);
+    let non_tip = fixture.run_butter(&checkout, &["create", "blocked", "--no-interactive"]);
+    assert!(!non_tip.status.success());
+    assert!(String::from_utf8_lossy(&non_tip.stderr).contains("not the tip"));
+
+    fixture.run_git(&checkout, &["switch", "--quiet", "-c", "untracked"]);
+    let untracked = fixture.run_butter(&checkout, &["create", "blocked", "--no-interactive"]);
+    assert!(!untracked.status.success());
+    assert!(String::from_utf8_lossy(&untracked.stderr).contains("not tracked"));
+
+    fixture.run_git(&checkout, &["switch", "--quiet", "--detach", "trunk"]);
+    let detached = fixture.run_butter(&checkout, &["create", "blocked", "--no-interactive"]);
+    assert!(!detached.status.success());
+    assert!(String::from_utf8_lossy(&detached.stderr).contains("detached HEAD"));
+    fixture.run_git(&checkout, &["switch", "--quiet", "trunk"]);
+
+    let metadata_before = fs::read(checkout.join(".git/butter-stacks")).unwrap();
+    fs::write(checkout.join("conflict.txt"), b"base\n").unwrap();
+    fixture.run_git(&checkout, &["add", "conflict.txt"]);
+    commit_empty(&fixture, &checkout, "base conflict file");
+    fixture.run_git(&checkout, &["switch", "--quiet", "-c", "side"]);
+    fs::write(checkout.join("conflict.txt"), b"side\n").unwrap();
+    fixture.run_git(&checkout, &["add", "conflict.txt"]);
+    commit_empty(&fixture, &checkout, "side conflict");
+    fixture.run_git(&checkout, &["switch", "--quiet", "trunk"]);
+    fs::write(checkout.join("conflict.txt"), b"trunk\n").unwrap();
+    fixture.run_git(&checkout, &["add", "conflict.txt"]);
+    commit_empty(&fixture, &checkout, "trunk conflict");
+    let merge = fixture.run_git_output(&checkout, &["merge", "--no-commit", "side"]);
+    assert!(
+        !merge.status.success(),
+        "merge unexpectedly succeeded: {}",
+        String::from_utf8_lossy(&merge.stderr)
+    );
+    assert!(
+        checkout.join(".git/MERGE_HEAD").exists(),
+        "no merge marker; merge stderr={}",
+        String::from_utf8_lossy(&merge.stderr)
+    );
+    let operation_index = fs::read(checkout.join(".git/index")).unwrap();
+    let operation_refs = fixture.run_git(&checkout, &["show-ref"]).stdout;
+
+    let during_operation =
+        fixture.run_butter(&checkout, &["create", "blocked", "--no-interactive"]);
+
+    assert!(!during_operation.status.success());
+    assert!(String::from_utf8_lossy(&during_operation.stderr).contains("operation is in progress"));
+    assert_eq!(
+        fs::read(checkout.join(".git/index")).unwrap(),
+        operation_index
+    );
+    assert_eq!(
+        fixture.run_git(&checkout, &["show-ref"]).stdout,
+        operation_refs
+    );
+    assert_eq!(
+        fs::read(checkout.join(".git/butter-stacks")).unwrap(),
+        metadata_before
+    );
+    assert!(
+        !fixture
+            .run_git_output(
+                &checkout,
+                &["show-ref", "--verify", "--quiet", "refs/heads/blocked"]
+            )
+            .status
+            .success()
+    );
+}
+
+#[test]
+fn create_refuses_existing_metadata_lock_before_branch_or_index_changes() {
+    let fixture = Fixture::new();
+    let checkout = fixture.root.join("create-metadata-lock");
+    fixture.create_checkout(&checkout);
+    fixture.run_butter(&checkout, &["init", "trunk"]);
+    let index = fs::read(checkout.join(".git/index")).unwrap();
+    let metadata = fs::read(checkout.join(".git/butter-stacks")).unwrap();
+    let lock = checkout.join(".git/butter-stacks.lock");
+    fs::create_dir(&lock).unwrap();
+    fs::write(lock.join("owner"), b"untouched").unwrap();
+
+    let output = fixture.run_butter(&checkout, &["create", "feature", "--no-interactive"]);
+
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("metadata update is in progress"));
+    assert_eq!(fs::read(lock.join("owner")).unwrap(), b"untouched");
+    assert_eq!(fs::read(checkout.join(".git/index")).unwrap(), index);
+    assert_eq!(
+        fs::read(checkout.join(".git/butter-stacks")).unwrap(),
+        metadata
+    );
+    assert!(
+        !fixture
+            .run_git_output(
+                &checkout,
+                &["show-ref", "--verify", "--quiet", "refs/heads/feature"]
+            )
+            .status
+            .success()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn create_no_message_preview_runs_one_staging_add_process() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut fixture = Fixture::new();
+    let checkout = fixture.root.join("create-one-add");
+    fixture.create_checkout(&checkout);
+    fixture.run_butter(&checkout, &["init", "trunk"]);
+    fs::write(checkout.join("tracked.txt"), "base\n").unwrap();
+    fixture.run_git(&checkout, &["add", "tracked.txt"]);
+    commit_empty(&fixture, &checkout, "base");
+    fs::write(checkout.join("tracked.txt"), "staged\n").unwrap();
+    fixture.run_git(&checkout, &["add", "tracked.txt"]);
+    fs::write(checkout.join("tracked.txt"), "base\n").unwrap();
+    let original_path = std::env::split_paths(&fixture.path)
+        .map(|directory| directory.join("git"))
+        .find(|path| path.is_file())
+        .expect("find fixture Git executable");
+    let wrapper_dir = fixture.root.join("git-wrapper");
+    fs::create_dir(&wrapper_dir).unwrap();
+    let add_log = fixture.root.join("add-count");
+    let wrapper = wrapper_dir.join("git");
+    fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\n\
+             case \"$GIT_INDEX_FILE\" in *'.butter-create-'*) for arg do if [ \"$arg\" = add ]; then echo add >> '{}'; break; fi; done;; esac\n\
+             exec '{}' \"$@\"\n",
+            add_log.display(), original_path.display()
+        ),
+    ).unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    fixture.path = std::env::join_paths(
+        std::iter::once(wrapper_dir).chain(std::env::split_paths(&fixture.path)),
+    )
+    .unwrap();
+
+    let output = fixture.run_butter(
+        &checkout,
+        &["create", "preview", "--no-interactive", "--update"],
+    );
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(fs::read_to_string(add_log).unwrap().lines().count(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn create_preserves_independent_live_index_winner_during_alternate_preview() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut fixture = Fixture::new();
+    let checkout = fixture.root.join("create-live-index-winner");
+    fixture.create_checkout(&checkout);
+    fixture.run_butter(&checkout, &["init", "trunk"]);
+    fixture.run_git(&checkout, &["config", "user.name", "Butter Tests"]);
+    fixture.run_git(
+        &checkout,
+        &["config", "user.email", "butter-tests@example.invalid"],
+    );
+    fs::write(checkout.join("tracked.txt"), b"base\n").unwrap();
+    fixture.run_git(&checkout, &["add", "tracked.txt"]);
+    commit_empty(&fixture, &checkout, "live-index winner base");
+    let parent = fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout;
+    fs::write(checkout.join("tracked.txt"), b"staged source bytes\n").unwrap();
+    fixture.run_git(&checkout, &["add", "tracked.txt"]);
+    fs::write(checkout.join("tracked.txt"), b"base\n").unwrap();
+    let original_index = fs::read(checkout.join(".git/index")).unwrap();
+    let metadata_before = fs::read(checkout.join(".git/butter-stacks")).unwrap();
+    let refs_before = fixture.run_git(&checkout, &["show-ref"]).stdout;
+    let winner_index = fixture.root.join("winner-index-bytes");
+    let candidate_blob = fixture.root.join("alternate-candidate-blob");
+    let winner_blob = fixture.root.join("live-winner-blob");
+    let winner_event = fixture.root.join("live-winner-event");
+    let real_git = std::env::split_paths(&fixture.path)
+        .map(|directory| directory.join("git"))
+        .find(|path| path.is_file())
+        .expect("find real fixture Git executable");
+    let wrapper_dir = fixture.root.join("live-winner-wrapper");
+    fs::create_dir(&wrapper_dir).unwrap();
+    let wrapper = wrapper_dir.join("git");
+    fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\n\
+             case \"${{GIT_INDEX_FILE-}}\" in *'.butter-create-'*)\n\
+               for arg do\n\
+                 if [ \"$arg\" = add ]; then\n\
+                   '{}' \"$@\"\n\
+                   status=$?\n\
+                   '{}' rev-parse :tracked.txt > '{}'\n\
+                   printf 'independent index winner\\n' > '{}/tracked.txt'\n\
+                   env -u GIT_INDEX_FILE '{}' add -- tracked.txt\n\
+                   winner_status=$?\n\
+                   '{}' show :tracked.txt > '{}'\n\
+                   cp '{}/.git/index' '{}'\n\
+                   printf '%s\\n' \"$winner_status\" > '{}'\n\
+                   printf 'candidate=%s winner=' \"$(cat '{}')\" >> '{}'\n\
+                   '{}' rev-parse :tracked.txt >> '{}'\n\
+                   printf 'base\\n' > '{}/tracked.txt'\n\
+                   exit \"$status\"\n\
+                 fi\n\
+               done;;\n\
+             esac\n\
+             exec '{}' \"$@\"\n",
+            real_git.display(),
+            real_git.display(),
+            candidate_blob.display(),
+            checkout.display(),
+            real_git.display(),
+            real_git.display(),
+            winner_blob.display(),
+            checkout.display(),
+            winner_index.display(),
+            winner_event.display(),
+            candidate_blob.display(),
+            winner_event.display(),
+            real_git.display(),
+            winner_event.display(),
+            checkout.display(),
+            real_git.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    fixture.path = std::env::join_paths(
+        std::iter::once(wrapper_dir).chain(std::env::split_paths(&fixture.path)),
+    )
+    .unwrap();
+
+    let output = fixture.run_butter(
+        &checkout,
+        &["create", "preview", "--no-interactive", "--update"],
+    );
+
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("index changed during staging preview"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let winner_event_contents = fs::read_to_string(&winner_event).unwrap();
+    assert!(winner_event_contents.starts_with("0\ncandidate="));
+    let alternate_oid = String::from_utf8_lossy(&fs::read(&candidate_blob).unwrap())
+        .trim()
+        .to_owned();
+    let winning_oid = String::from_utf8_lossy(&fs::read(&winner_blob).unwrap())
+        .trim()
+        .to_owned();
+    assert_ne!(alternate_oid, winning_oid);
+    assert_eq!(
+        fs::read(checkout.join(".git/index")).unwrap(),
+        fs::read(winner_index).unwrap()
+    );
+    assert_ne!(
+        fs::read(checkout.join(".git/index")).unwrap(),
+        original_index
+    );
+    assert_eq!(
+        fixture.run_git(&checkout, &["show", ":tracked.txt"]).stdout,
+        b"independent index winner\n"
+    );
+    assert_eq!(fs::read(checkout.join("tracked.txt")).unwrap(), b"base\n");
+    assert_eq!(
+        fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout,
+        parent
+    );
+    assert_eq!(
+        fixture.run_git(&checkout, &["show-ref"]).stdout,
+        refs_before
+    );
+    assert_eq!(
+        fs::read(checkout.join(".git/butter-stacks")).unwrap(),
+        metadata_before
+    );
+    assert_eq!(
+        fixture
+            .run_git_output(
+                &checkout,
+                &["diff-index", "--cached", "--quiet", "HEAD", "--"]
+            )
+            .status
+            .code(),
+        Some(1)
+    );
+    assert!(!checkout.join(".git/index.lock").exists());
+    assert!(!checkout.join(".git/butter-stacks.lock").exists());
+    assert!(
+        !fixture
+            .run_git_output(
+                &checkout,
+                &["show-ref", "--verify", "--quiet", "refs/heads/preview"]
+            )
+            .status
+            .success()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn create_no_message_preview_installs_one_real_clean_filter_result() {
+    use std::{
+        os::unix::fs::PermissionsExt,
+        time::{Duration, UNIX_EPOCH},
+    };
+
+    let mut fixture = Fixture::new();
+    let checkout = fixture.root.join("create-filter-preview");
+    fixture.create_checkout(&checkout);
+    fixture.run_butter(&checkout, &["init", "trunk"]);
+    fs::write(
+        checkout.join(".gitattributes"),
+        "tracked.txt filter=counted\n",
+    )
+    .unwrap();
+    fs::write(checkout.join("tracked.txt"), b"base\n").unwrap();
+    fixture.run_git(&checkout, &["add", ".gitattributes", "tracked.txt"]);
+    commit_empty(&fixture, &checkout, "clean filter base");
+    let parent = fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout;
+
+    let clean_filter = fixture.root.join("clean-filter.sh");
+    let filter_calls = fixture.root.join("clean-filter-calls");
+    let stage_filter_calls = fixture.root.join("stage-clean-filter-calls");
+    let add_count = fixture.root.join("stage-add-count");
+    let add_processes = fixture.root.join("stage-add-processes");
+    let candidate_oid = fixture.root.join("candidate-index-oid");
+    fs::write(&filter_calls, "").unwrap();
+    fs::write(&stage_filter_calls, "").unwrap();
+    fs::write(&add_count, "0\n").unwrap();
+    fs::write(&add_processes, "").unwrap();
+    fs::write(
+        &clean_filter,
+        "#!/bin/sh\n\
+         number=$1\n\
+         log=$2\n\
+         printf '%s\\n' \"$number\" >> \"$log\"\n\
+         if [ \"$number\" = 1 ]; then cat; else cat >/dev/null; printf 'clean-pass-%s\\n' \"$number\"; fi\n",
+    )
+    .unwrap();
+    fs::set_permissions(&clean_filter, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let controls = [
+        fixture.root.join("filter-control-one"),
+        fixture.root.join("filter-control-two"),
+    ];
+    for (index, control) in controls.iter().enumerate() {
+        fixture.run_git(
+            &checkout,
+            &[
+                "clone",
+                "--quiet",
+                "--no-hardlinks",
+                checkout.to_str().unwrap(),
+                control.to_str().unwrap(),
+            ],
+        );
+        fixture.run_git(control, &["config", "core.trustctime", "false"]);
+        fixture.run_git(
+            control,
+            &[
+                "config",
+                "filter.counted.clean",
+                &format!(
+                    "{} {} {}",
+                    clean_filter.display(),
+                    index + 1,
+                    filter_calls.display()
+                ),
+            ],
+        );
+        fixture.run_git(control, &["config", "filter.counted.smudge", "cat"]);
+        fixture.run_git(control, &["config", "filter.counted.required", "true"]);
+        fs::File::options()
+            .write(true)
+            .open(control.join("tracked.txt"))
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_secs(1_700_000_000))
+            .unwrap();
+    }
+    assert_eq!(
+        fs::read(controls[0].join("tracked.txt")).unwrap(),
+        fs::read(controls[1].join("tracked.txt")).unwrap()
+    );
+
+    let real_git = std::env::split_paths(&fixture.path)
+        .map(|directory| directory.join("git"))
+        .find(|path| path.is_file())
+        .expect("find real fixture Git executable");
+    let wrapper_dir = fixture.root.join("filter-git-wrapper");
+    fs::create_dir(&wrapper_dir).unwrap();
+    let wrapper = wrapper_dir.join("git");
+    fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\n\
+             for arg do\n\
+               if [ \"$arg\" = add ]; then\n\
+                 number=$(cat '{}')\n\
+                 number=$((number + 1))\n\
+                 printf '%s\\n' \"$number\" > '{}'\n\
+                 printf '%s %s\\n' \"$number\" \"${{GIT_INDEX_FILE-<live-index>}}\" >> '{}'\n\
+             '{}' -c \"filter.counted.clean={} $number {}\" \"$@\"\n\
+                 status=$?\n\
+                 case \"${{GIT_INDEX_FILE-}}\" in *'.butter-create-'*) '{}' rev-parse :tracked.txt > '{}';; esac\n\
+                 exit \"$status\"\n\
+               fi\n\
+             done\n\
+             exec '{}' \"$@\"\n",
+            add_count.display(),
+            add_count.display(),
+            add_processes.display(),
+            real_git.display(),
+            clean_filter.display(),
+            stage_filter_calls.display(),
+            real_git.display(),
+            candidate_oid.display(),
+            real_git.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    fixture.path = std::env::join_paths(
+        std::iter::once(wrapper_dir).chain(std::env::split_paths(&fixture.path)),
+    )
+    .unwrap();
+
+    for control in &controls {
+        fixture.run_git(control, &["config", "core.trustctime", "false"]);
+        fixture.run_git(control, &["add", "--renormalize", "-u"]);
+    }
+    let first_control_blob = fixture
+        .run_git(&controls[0], &["show", ":tracked.txt"])
+        .stdout;
+    let second_control_blob = fixture
+        .run_git(&controls[1], &["show", ":tracked.txt"])
+        .stdout;
+    assert_eq!(first_control_blob, b"base\n");
+    assert_eq!(second_control_blob, b"clean-pass-2\n");
+    assert_ne!(first_control_blob, second_control_blob);
+    assert_eq!(
+        fs::read_to_string(&add_processes).unwrap().lines().count(),
+        2,
+        "the two real-Git controls must run two distinct add processes"
+    );
+
+    fixture.run_git(
+        &checkout,
+        &[
+            "config",
+            "filter.counted.clean",
+            &format!("{} 0 {}", clean_filter.display(), filter_calls.display()),
+        ],
+    );
+    fixture.run_git(&checkout, &["config", "filter.counted.smudge", "cat"]);
+    fixture.run_git(&checkout, &["config", "filter.counted.required", "true"]);
+    fs::write(checkout.join("tracked.txt"), b"staged source bytes\n").unwrap();
+    fixture.run_git(&checkout, &["add", "tracked.txt"]);
+    assert_eq!(
+        fixture.run_git(&checkout, &["show", ":tracked.txt"]).stdout,
+        b"clean-pass-3\n"
+    );
+    fs::write(checkout.join("tracked.txt"), b"base\n").unwrap();
+    fs::write(&add_count, "0\n").unwrap();
+    fs::write(&add_processes, "").unwrap();
+    fs::write(&filter_calls, "").unwrap();
+    fs::write(&stage_filter_calls, "").unwrap();
+    fs::write(&candidate_oid, "").unwrap();
+
+    let hooks = fixture.root.join("filter-reference-hooks");
+    fs::create_dir(&hooks).unwrap();
+    let prepared_event = fixture.root.join("filter-prepared-result");
+    let reference_hook = hooks.join("reference-transaction");
+    fs::write(
+        &reference_hook,
+        format!(
+            "#!/bin/sh\n\
+             if [ \"$1\" = prepared ]; then\n\
+               while read old new ref; do\n\
+                 if [ \"$ref\" = refs/heads/preview ]; then\n\
+                   expected=$(cat '{}')\n\
+                   actual=$(git rev-parse :tracked.txt)\n\
+                   git diff-index --cached --quiet HEAD --\n\
+                   status=$?\n\
+                   printf '%s %s %s\\n' \"$expected\" \"$actual\" \"$status\" > '{}'\n\
+                 fi\n\
+               done\n\
+             fi\n",
+            candidate_oid.display(),
+            prepared_event.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&reference_hook, fs::Permissions::from_mode(0o755)).unwrap();
+    fixture.run_git(
+        &checkout,
+        &["config", "core.hooksPath", hooks.to_str().unwrap()],
+    );
+
+    let output = fixture.run_butter(
+        &checkout,
+        &["create", "preview", "--no-interactive", "--update"],
+    );
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let add_process = fs::read_to_string(&add_processes).unwrap();
+    let add_fields = add_process.split_whitespace().collect::<Vec<_>>();
+    assert_eq!(
+        add_fields.len(),
+        2,
+        "expected one alternate-index add: {add_process}"
+    );
+    assert_eq!(add_fields[0], "1");
+    assert!(add_fields[1].contains(".butter-create-"), "{add_process}");
+    let candidate_oid = String::from_utf8_lossy(&fs::read(&candidate_oid).unwrap())
+        .trim()
+        .to_owned();
+    let prepared = fs::read_to_string(&prepared_event).unwrap();
+    let prepared_fields = prepared.split_whitespace().collect::<Vec<_>>();
+    assert_eq!(prepared_fields.len(), 3);
+    assert_eq!(prepared_fields[0], candidate_oid);
+    assert_eq!(prepared_fields[1], candidate_oid);
+    assert_eq!(prepared_fields[2], "0");
+    let filter_passes = fs::read_to_string(&stage_filter_calls).unwrap();
+    assert!(
+        !filter_passes.trim().is_empty(),
+        "real configured clean filter was not invoked for the candidate"
+    );
+    assert!(
+        filter_passes.lines().all(|number| number == "1"),
+        "one git add process may invoke the filter multiple times, but every staging invocation must receive that pass number: {filter_passes}"
+    );
+    assert_eq!(
+        fixture
+            .run_git_output(
+                &checkout,
+                &["diff-index", "--cached", "--quiet", "HEAD", "--"]
+            )
+            .status
+            .code(),
+        Some(0)
+    );
+    assert_eq!(
+        fixture
+            .run_git(
+                &checkout,
+                &["symbolic-ref", "--quiet", "--no-recurse", "HEAD"]
+            )
+            .stdout,
+        b"refs/heads/preview\n"
+    );
+    assert_eq!(
+        fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout,
+        parent
+    );
+    assert_eq!(
+        fixture.run_git(&checkout, &["show", ":tracked.txt"]).stdout,
+        b"base\n"
+    );
+    assert_eq!(fs::read(checkout.join("tracked.txt")).unwrap(), b"base\n");
 }
