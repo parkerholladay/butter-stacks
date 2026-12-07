@@ -1,0 +1,543 @@
+use std::{
+    collections::BTreeMap,
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+use crate::{git, stack::StackState};
+
+#[derive(Clone, Copy)]
+enum Direction {
+    Up,
+    Down,
+    Top,
+    Bottom,
+}
+
+enum Target {
+    Branch(String),
+    Unchanged(String),
+    Ambiguous(Vec<String>),
+}
+
+pub(super) fn navigate(command: &str) -> Result<(), String> {
+    let inside = git::run_git_output(&["rev-parse", "--is-inside-work-tree"])?;
+    if !inside.status.success() || inside.stdout != b"true\n" {
+        return Err("not inside a Git working tree".to_owned());
+    }
+    let (_, path) = crate::stack::get_state_paths()?;
+    let bytes = fs::read(&path).map_err(|error| {
+        if error.kind() == io::ErrorKind::NotFound {
+            "no tracked stacks metadata; run `butter init`".to_owned()
+        } else {
+            format!("could not read tracked stacks metadata: {error}")
+        }
+    })?;
+    let state = crate::stack::parse_state(&bytes)?;
+    crate::stack::validate_state(&state)?;
+
+    let head = git::run_git_output(&["symbolic-ref", "--quiet", "--no-recurse", "HEAD"])?;
+    if !head.status.success() {
+        if head.status.code() == Some(1) {
+            return Err("detached HEAD; switch to a tracked branch before navigating".to_owned());
+        }
+        return Err(format!(
+            "could not resolve current branch: {}",
+            escape_bytes(&head.stderr)
+        ));
+    }
+    let current = strip_line_ending(
+        std::str::from_utf8(&head.stdout)
+            .map_err(|error| format!("Git returned invalid HEAD ref: {error}"))?,
+    )
+    .to_owned();
+    if !current.starts_with("refs/heads/") {
+        return Err("HEAD is not attached to a local branch".to_owned());
+    }
+    if is_symbolic_branch(&current)? {
+        return Err(format!(
+            "current branch `{current}` is a symbolic ref; switch to a direct tracked branch"
+        ));
+    }
+    let target = resolve_target(&state, &current, parse_direction(command)?)?;
+    match target {
+        Target::Unchanged(message) => {
+            println!("{message}");
+            Ok(())
+        }
+        Target::Ambiguous(roots) => Err(format!(
+            "multiple stacks start at trunk: {}; use `butter ls` to inspect them, then `git switch` to choose a stack",
+            roots.join(", ")
+        )),
+        Target::Branch(reference) => switch_to_branch(&reference),
+    }
+}
+
+fn parse_direction(command: &str) -> Result<Direction, String> {
+    match command {
+        "up" => Ok(Direction::Up),
+        "down" => Ok(Direction::Down),
+        "top" => Ok(Direction::Top),
+        "bottom" => Ok(Direction::Bottom),
+        _ => Err(format!("unknown navigation command `{command}`")),
+    }
+}
+
+fn resolve_target(
+    state: &StackState,
+    current: &str,
+    direction: Direction,
+) -> Result<Target, String> {
+    let mut parents = BTreeMap::new();
+    let mut children: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for edge in &state.edges {
+        parents.insert(edge.child.as_str(), edge.parent.as_str());
+        children
+            .entry(edge.parent.as_str())
+            .or_default()
+            .push(edge.child.as_str());
+    }
+    let trunk = state.trunk.as_str();
+    let roots = children.get(trunk).cloned().unwrap_or_default();
+    if current == trunk {
+        let target = match direction {
+            Direction::Down => return Ok(Target::Unchanged("already at trunk".to_owned())),
+            Direction::Up | Direction::Bottom if roots.len() == 1 => roots[0],
+            Direction::Top if roots.len() == 1 => get_tip(roots[0], &children),
+            Direction::Up | Direction::Bottom | Direction::Top if roots.len() > 1 => {
+                return Ok(Target::Ambiguous(
+                    roots.iter().map(|root| (*root).to_owned()).collect(),
+                ));
+            }
+            _ => return Ok(Target::Unchanged("no tracked stacks".to_owned())),
+        };
+        return Ok(Target::Branch(target.to_owned()));
+    }
+    if !parents.contains_key(current) {
+        return Err(format!(
+            "current branch `{current}` is not tracked; switch to a tracked branch"
+        ));
+    }
+    let selected = match direction {
+        Direction::Up => match children.get(current).and_then(|branches| branches.first()) {
+            Some(child) => *child,
+            None => {
+                return Ok(Target::Unchanged(
+                    "already at the tip of this stack".to_owned(),
+                ));
+            }
+        },
+        Direction::Down => parents[current],
+        Direction::Top => get_tip(current, &children),
+        Direction::Bottom => {
+            let mut branch = current;
+            while parents[branch] != trunk {
+                branch = parents[branch];
+            }
+            branch
+        }
+    };
+    if selected == current {
+        return Ok(Target::Unchanged(
+            "already at the requested stack position".to_owned(),
+        ));
+    }
+    Ok(Target::Branch(selected.to_owned()))
+}
+
+fn get_tip<'a>(start: &'a str, children: &BTreeMap<&str, Vec<&'a str>>) -> &'a str {
+    let mut branch = start;
+    while let Some(child) = children.get(branch).and_then(|branches| branches.first()) {
+        branch = child;
+    }
+    branch
+}
+
+fn switch_to_branch(reference: &str) -> Result<(), String> {
+    let name = reference.strip_prefix("refs/heads/").unwrap_or(reference);
+    if matches!(name, "-" | "@") {
+        return Err(format!(
+            "cannot switch to branch `{name}` because Git treats it as shorthand"
+        ));
+    }
+    if is_symbolic_branch(reference)? {
+        return Err(format!(
+            "destination branch `{reference}` is a symbolic ref; switch it to a direct branch first"
+        ));
+    }
+    let output = git::run_git_output(&[
+        "switch",
+        "--no-guess",
+        "--no-recurse-submodules",
+        "--no-overwrite-ignore",
+        "--",
+        name,
+    ])?;
+    if output.status.success() {
+        println!("switched to {}", escape_bytes(name.as_bytes()));
+        return Ok(());
+    }
+    let diagnostic = escape_bytes(&output.stderr);
+    let mut message = format!("Git switch failed: {diagnostic}");
+    let current_ref = git::run_git_output(&["symbolic-ref", "--quiet", "--no-recurse", "HEAD"])
+        .ok()
+        .filter(|head| head.status.success())
+        .map(|head| head.stdout);
+    if let Some(current_ref) = &current_ref {
+        let current_ref = current_ref.strip_suffix(b"\n").unwrap_or(current_ref);
+        message.push_str(&format!(
+            "\nHEAD is currently attached to `{}`",
+            escape_bytes(current_ref)
+        ));
+        if current_ref == reference.as_bytes() {
+            message.push_str("; Git reported an error after moving HEAD");
+            return Err(message);
+        }
+    } else {
+        message.push_str("\nCould not verify HEAD after Git reported the switch error");
+    }
+    if let Ok(Some(paths)) = find_occupied_worktrees(reference) {
+        for path in paths {
+            if let Some(path_text) = path
+                .to_str()
+                .filter(|path| path.chars().all(|ch| !ch.is_control()))
+            {
+                message.push_str(&format!(
+                    "\nBranch is already checked out at {path_text}\nBash: cd -- {}",
+                    bash_quote(path_text)
+                ));
+            } else {
+                message.push_str(&format!(
+                    "\nBranch is checked out at {} (path bytes escaped; no shell command provided)",
+                    escape_bytes(path.as_os_str().as_encoded_bytes())
+                ));
+            }
+        }
+    }
+    Err(message)
+}
+
+fn find_occupied_worktrees(reference: &str) -> Result<Option<Vec<std::path::PathBuf>>, String> {
+    let current = git::run_git_output(&["rev-parse", "--path-format=absolute", "--show-toplevel"])
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| canonical_git_path(&output.stdout));
+    let Some(current) = current else {
+        return Ok(None);
+    };
+    let output = git::run_git_output(&["worktree", "list", "--porcelain", "-z"])?;
+    if !output.status.success() {
+        return Ok(None);
+    }
+    let mut path: Option<PathBuf> = None;
+    let mut branch = None;
+    let mut prunable = false;
+    let mut bare = false;
+    let mut is_first = true;
+    let mut matches = BTreeMap::new();
+    let fields = output.stdout.split(|byte| *byte == 0);
+    for field in fields.chain([b"".as_slice()]) {
+        if field.is_empty() {
+            let primary = is_first && !bare;
+            if path.is_some() {
+                is_first = false;
+            }
+            if !prunable
+                && has_exact_branch_ref(branch, reference.as_bytes())
+                && let Some(candidate) = path.take()
+                && let Some(validated) = validate_worktree_candidate(&candidate, reference, primary)
+                && current != validated.root
+            {
+                matches
+                    .entry(validated.root)
+                    .and_modify(|display: &mut PathBuf| {
+                        if candidate < *display {
+                            *display = candidate.clone();
+                        }
+                    })
+                    .or_insert(candidate);
+            }
+            path = None;
+            branch = None;
+            prunable = false;
+            bare = false;
+            continue;
+        }
+        if let Some(value) = field.strip_prefix(b"worktree ") {
+            path = Some(PathBuf::from(std::ffi::OsStr::from_bytes(value)));
+        } else if let Some(value) = field.strip_prefix(b"branch ") {
+            branch = Some(value);
+        } else if field.starts_with(b"prunable ") {
+            prunable = true;
+        } else if field == b"bare" {
+            bare = true;
+        }
+    }
+    let mut matches: Vec<_> = matches.into_values().collect();
+    matches.sort();
+    Ok((!matches.is_empty()).then_some(matches))
+}
+
+struct WorktreeIdentity {
+    root: PathBuf,
+}
+
+fn validate_worktree_candidate(
+    candidate: &Path,
+    reference: &str,
+    primary: bool,
+) -> Option<WorktreeIdentity> {
+    let root = candidate.canonicalize().ok()?;
+    if !root.is_dir() {
+        return None;
+    }
+    let output = run_git_at(&root, &["rev-parse", "--is-inside-work-tree"])?;
+    if !output.status.success()
+        || strip_line_ending(std::str::from_utf8(&output.stdout).ok()?) != "true"
+    {
+        return None;
+    }
+    let reported_root = canonical_git_path(
+        &run_git_at(
+            &root,
+            &["rev-parse", "--path-format=absolute", "--show-toplevel"],
+        )?
+        .stdout,
+    )?;
+    if reported_root != root {
+        return None;
+    }
+    let common = canonical_git_path(
+        &run_git_at(
+            &root,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        )?
+        .stdout,
+    )?;
+    let admin = canonical_git_path(
+        &run_git_at(
+            &root,
+            &["rev-parse", "--path-format=absolute", "--absolute-git-dir"],
+        )?
+        .stdout,
+    )?;
+    let source = std::env::current_dir().ok()?.canonicalize().ok()?;
+    let source_common = canonical_git_path(
+        &run_git_at(
+            &source,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        )?
+        .stdout,
+    )?;
+    if common != source_common {
+        return None;
+    }
+    if !admin.is_dir() {
+        return None;
+    }
+    let head = run_git_at(&root, &["symbolic-ref", "--quiet", "--no-recurse", "HEAD"])?;
+    if !head.status.success()
+        || strip_line_ending(std::str::from_utf8(&head.stdout).ok()?) != reference
+    {
+        return None;
+    }
+    if primary {
+        if admin != source_common {
+            return None;
+        }
+        if !root.join(".git").is_dir() {
+            return None;
+        }
+        return Some(WorktreeIdentity { root });
+    }
+    if admin == common {
+        return None;
+    }
+    if admin.parent()? != source_common.join("worktrees").canonicalize().ok()? {
+        return None;
+    }
+    if validate_admin_backlink(&admin)? != root {
+        return None;
+    }
+    Some(WorktreeIdentity { root })
+}
+
+fn validate_admin_backlink(admin: &Path) -> Option<PathBuf> {
+    let backlink_path = admin.join("gitdir");
+    if !backlink_path.metadata().ok()?.file_type().is_file() {
+        return None;
+    }
+    let backlink = fs::read(backlink_path).ok()?;
+    let backlink = backlink.strip_suffix(b"\n").unwrap_or(&backlink);
+    #[cfg(windows)]
+    let backlink = backlink.strip_suffix(b"\r").unwrap_or(backlink);
+    let backlink = PathBuf::from(std::ffi::OsStr::from_bytes(backlink));
+    let backlink = if backlink.is_absolute() {
+        backlink
+    } else {
+        admin.join(backlink)
+    };
+    if backlink.file_name()? != ".git" {
+        return None;
+    }
+    backlink.parent()?.canonicalize().ok()
+}
+
+fn canonical_git_path(bytes: &[u8]) -> Option<PathBuf> {
+    #[cfg(unix)]
+    let bytes = bytes.strip_suffix(b"\n").unwrap_or(bytes);
+    #[cfg(windows)]
+    let bytes = if let Some(bytes) = bytes.strip_suffix(b"\r\n") {
+        bytes
+    } else {
+        bytes.strip_suffix(b"\n").unwrap_or(bytes)
+    };
+    #[cfg(not(any(unix, windows)))]
+    let bytes = bytes.strip_suffix(b"\n").unwrap_or(bytes);
+    #[cfg(windows)]
+    let path = PathBuf::from(std::str::from_utf8(bytes).ok()?);
+    #[cfg(not(windows))]
+    let path = PathBuf::from(std::ffi::OsStr::from_bytes(bytes));
+    if !path.is_absolute() {
+        return None;
+    }
+    path.canonicalize().ok()
+}
+
+fn run_git_at(path: &Path, args: &[&str]) -> Option<git::GitOutput> {
+    git::run_git_output_at(Some(path), args)
+        .ok()
+        .filter(|output| output.status.success())
+}
+
+fn has_exact_branch_ref(branch: Option<&[u8]>, reference: &[u8]) -> bool {
+    branch == Some(reference)
+}
+
+#[cfg(unix)]
+use std::os::unix::ffi::OsStrExt;
+#[cfg(not(unix))]
+trait OsStrBytes {
+    fn from_bytes(bytes: &[u8]) -> &std::ffi::OsStr;
+}
+#[cfg(not(unix))]
+impl OsStrBytes for std::ffi::OsStr {
+    fn from_bytes(bytes: &[u8]) -> &std::ffi::OsStr {
+        std::ffi::OsStr::new(std::str::from_utf8(bytes).unwrap_or(""))
+    }
+}
+
+fn is_symbolic_branch(reference: &str) -> Result<bool, String> {
+    let output = git::run_git_output(&["symbolic-ref", "--quiet", "--no-recurse", reference])?;
+    if output.status.success() {
+        return Ok(true);
+    }
+    if output.status.code() == Some(1) {
+        return Ok(false);
+    }
+    Err(format!(
+        "could not inspect branch `{reference}`: {}",
+        escape_bytes(&output.stderr)
+    ))
+}
+
+fn strip_line_ending(value: &str) -> &str {
+    let value = value.strip_suffix('\n').unwrap_or(value);
+    value.strip_suffix('\r').unwrap_or(value)
+}
+
+fn bash_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+fn escape_bytes(bytes: &[u8]) -> String {
+    let mut escaped = String::new();
+    for byte in bytes {
+        if (0x20..=0x7e).contains(byte) && *byte != b'\\' {
+            escaped.push(*byte as char);
+        } else if *byte == b'\\' {
+            escaped.push_str("\\\\");
+        } else {
+            escaped.push_str(&format!("\\x{byte:02x}"));
+        }
+    }
+    escaped
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Direction, Target, has_exact_branch_ref, resolve_target, validate_admin_backlink};
+    use crate::stack::{Edge, StackState};
+    use std::{fs, path::PathBuf, time::SystemTime};
+
+    #[test]
+    fn nav_checkout_resolves_relative_backlink_from_admin() {
+        let unique = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let scratch = std::env::var_os("BUTTER_TEST_TMPDIR")
+            .or_else(|| std::env::var_os("TMPDIR"))
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let fixture = scratch.join(format!("butter-backlink-{}-{unique}", std::process::id()));
+        let admin = fixture.join("common/worktrees/id");
+        let root = fixture.join("linked");
+        let different = fixture.join("linked-other");
+        fs::create_dir_all(&admin).unwrap();
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&different).unwrap();
+        fs::write(admin.join("gitdir"), b"../../../linked/.git\n").unwrap();
+
+        let actual = validate_admin_backlink(&admin).unwrap();
+
+        assert_eq!(actual, root.canonicalize().unwrap());
+        assert_ne!(actual, different.canonicalize().unwrap());
+        fs::remove_dir_all(fixture).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn compares_raw_worktree_branch_bytes_without_replacement_collisions() {
+        let invalid = b"refs/heads/topic\xff";
+        let replacement_character = "refs/heads/topic�".as_bytes();
+        assert!(has_exact_branch_ref(Some(invalid), invalid));
+        assert!(!has_exact_branch_ref(Some(invalid), replacement_character));
+    }
+
+    #[test]
+    fn resolves_stack_ends_and_trunk_ambiguity_from_saved_edges() {
+        let state = StackState {
+            trunk: "refs/heads/trunk".to_owned(),
+            edges: vec![
+                Edge {
+                    child: "refs/heads/a".to_owned(),
+                    parent: "refs/heads/trunk".to_owned(),
+                    cutoff: String::new(),
+                },
+                Edge {
+                    child: "refs/heads/b".to_owned(),
+                    parent: "refs/heads/a".to_owned(),
+                    cutoff: String::new(),
+                },
+                Edge {
+                    child: "refs/heads/z".to_owned(),
+                    parent: "refs/heads/trunk".to_owned(),
+                    cutoff: String::new(),
+                },
+            ],
+        };
+        assert!(matches!(
+            resolve_target(&state, "refs/heads/a", Direction::Top).unwrap(),
+            Target::Branch(target) if target == "refs/heads/b"
+        ));
+        assert!(matches!(
+            resolve_target(&state, "refs/heads/b", Direction::Bottom).unwrap(),
+            Target::Branch(target) if target == "refs/heads/a"
+        ));
+        assert!(matches!(
+            resolve_target(&state, "refs/heads/trunk", Direction::Up).unwrap(),
+            Target::Ambiguous(roots) if roots == ["refs/heads/a", "refs/heads/z"]
+        ));
+    }
+}

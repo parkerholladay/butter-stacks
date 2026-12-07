@@ -1,6 +1,6 @@
 use std::{env, process::ExitCode};
 
-const HELP: &str = "Usage: butter <COMMAND>\n\nCommands:\n  init [<local-trunk>]  Initialize tracked stacks\n  track [<branch>] [--parent <parent> ...]  Adopt an existing local stack\n  ls                    List tracked stacks\n  help                  Show this help\n  --help                Show this help\n  --version             Show version\n";
+const HELP: &str = "Usage: butter <COMMAND>\n\nCommands:\n  init [<local-trunk>]  Initialize tracked stacks\n  track [<branch>] [--parent <parent> ...]  Adopt an existing local stack\n  ls                    List tracked stacks\n  up                    Switch to the immediate child\n  down                  Switch to the saved parent\n  top                   Switch to the tip of this stack\n  bottom                Switch to the first branch above trunk\n  help                  Show this help\n  --help                Show this help\n  --version             Show version\n";
 
 fn main() -> ExitCode {
     match run(env::args().skip(1).collect()) {
@@ -12,25 +12,13 @@ fn main() -> ExitCode {
     }
 }
 
-fn should_check_git_version(args: &[String]) -> bool {
-    matches!(args, [command] if matches!(command.as_str(), "init" | "ls"))
-        || matches!(args, [command, _] if command == "init")
-        || matches!(args, [command, ..] if command == "track")
-}
-
-mod git_version;
-
 fn run(args: Vec<String>) -> Result<(), String> {
-    if should_check_git_version(&args) {
-        git_version::require_supported_version()?;
-    }
-
     match args.as_slice() {
         [] => {
             print!("{HELP}");
             Ok(())
         }
-        [arg] if matches!(arg.as_str(), "help" | "--help" | "-h") => {
+        [arg] if matches!(arg.as_str(), "--help" | "-h" | "help") => {
             print!("{HELP}");
             Ok(())
         }
@@ -38,10 +26,22 @@ fn run(args: Vec<String>) -> Result<(), String> {
             println!("butter {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
-        [arg] if arg == "ls" => list::list_stacks(),
-        [arg] if arg == "init" => init::initialize(None),
-        [command, trunk] if command == "init" => init::initialize(Some(trunk)),
-        [command, rest @ ..] if command == "track" => track::track(rest),
+        [command] if matches!(command.as_str(), "bottom" | "down" | "top" | "up") => {
+            git::require_supported_version()?;
+            nav::navigate(command)
+        }
+        [command, trunk @ ..] if command == "init" && trunk.len() <= 1 => {
+            git::require_supported_version()?;
+            init::initialize(trunk.first())
+        }
+        [command] if command == "ls" => {
+            git::require_supported_version()?;
+            list::list_stacks()
+        }
+        [command, rest @ ..] if command == "track" => {
+            git::require_supported_version()?;
+            track::track(rest)
+        }
         _ => Err("unknown command; run `butter --help` for usage".to_owned()),
     }
 }
@@ -49,6 +49,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
 mod git;
 mod init;
 mod list;
+mod nav;
 mod stack;
 mod store;
 mod terminal;
