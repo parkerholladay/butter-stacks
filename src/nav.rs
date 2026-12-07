@@ -153,7 +153,7 @@ fn get_tip<'a>(start: &'a str, children: &BTreeMap<&str, Vec<&'a str>>) -> &'a s
     branch
 }
 
-fn switch_to_branch(reference: &str) -> Result<(), String> {
+pub(super) fn switch_to_branch(reference: &str) -> Result<(), String> {
     let name = reference.strip_prefix("refs/heads/").unwrap_or(reference);
     if matches!(name, "-" | "@") {
         return Err(format!(
