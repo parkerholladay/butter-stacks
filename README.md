@@ -13,6 +13,7 @@ check out `trunk`, then initialize and track `feature`:
 butter init trunk
 butter track feature --parent trunk
 butter ls
+butter up # Switch to `feature`
 ```
 
 `butter ls` displays the tracked relationship without switching branches:
@@ -22,7 +23,19 @@ butter ls
 ◉ trunk
 ```
 
-The filled marker identifies the branch checked out in this worktree.
+The filled marker identifies the branch checked out in this worktree. Run
+`butter ls` again after `butter up` to see it move to `feature`.
+
+## Navigating a stack
+
+| Command     | Destination              |
+| ----------- | ------------------------ |
+| `butter up`     | Child branch             |
+| `butter down`   | Parent branch            |
+| `butter top`    | Stack tip                |
+| `butter bottom` | First branch above trunk |
+
+If the destination is checked out elsewhere, Butter can suggest a `cd` command.
 
 ## Installing
 
