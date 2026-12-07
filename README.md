@@ -26,6 +26,15 @@ butter up # Switch to `feature`
 The filled marker identifies the branch checked out in this worktree. Run
 `butter ls` again after `butter up` to see it move to `feature`.
 
+### Create a branch
+
+From `trunk` or a tracked stack tip, create and switch to a child branch. Any
+staged changes are committed on the new branch.
+
+```sh
+butter create feature/login
+```
+
 ## Navigating a stack
 
 | Command     | Destination              |

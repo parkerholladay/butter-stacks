@@ -1,6 +1,6 @@
 use std::{env, process::ExitCode};
 
-const HELP: &str = "Usage: butter <COMMAND>\n\nCommands:\n  init [<local-trunk>]  Initialize tracked stacks\n  track [<branch>] [--parent <parent> ...]  Adopt an existing local stack\n  ls                    List tracked stacks\n  up                    Switch to the immediate child\n  down                  Switch to the saved parent\n  top                   Switch to the tip of this stack\n  bottom                Switch to the first branch above trunk\n  help                  Show this help\n  --help                Show this help\n  --version             Show version\n";
+const HELP: &str = "Usage: butter <COMMAND>\n\nCommands:\n  init [<local-trunk>]  Initialize tracked stacks\n  track [<branch>] [--parent <parent> ...]  Adopt an existing local stack\n  create <branch> [-m <message>] [-a|--all | -u|--update] [--no-interactive]\n                        Create a child branch from the current stack tip\n  ls                    List tracked stacks\n  up                    Switch to the immediate child\n  down                  Switch to the saved parent\n  top                   Switch to the tip of this stack\n  bottom                Switch to the first branch above trunk\n  help                  Show this help\n  --help                Show this help\n  --version             Show version\n";
 
 fn main() -> ExitCode {
     match run(env::args().skip(1).collect()) {
@@ -30,6 +30,16 @@ fn run(args: Vec<String>) -> Result<(), String> {
             git::require_supported_version()?;
             nav::navigate(command)
         }
+        [command, rest @ ..] if command == "create" => match create::prepare(rest)? {
+            create::PreparedCreate::Help => {
+                println!("{}", create::usage());
+                Ok(())
+            }
+            create::PreparedCreate::Run(options) => {
+                git::require_supported_version()?;
+                create::create(options)
+            }
+        },
         [command, trunk @ ..] if command == "init" && trunk.len() <= 1 => {
             git::require_supported_version()?;
             init::initialize(trunk.first())
@@ -46,6 +56,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
     }
 }
 
+mod create;
 mod git;
 mod init;
 mod list;
