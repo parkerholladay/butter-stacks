@@ -450,6 +450,416 @@ fn ls_renders_saved_parent_links_in_tree_order() {
 }
 
 #[test]
+fn ls_long_includes_saved_range_subjects_by_branch() {
+    let fixture = Fixture::new();
+    let checkout = fixture.root.join("ls-long");
+    fixture.create_checkout(&checkout);
+    fixture.run_butter(&checkout, &["init", "trunk"]);
+    let make_commit = |message: &str| {
+        fixture.run_git(
+            &checkout,
+            &[
+                "-c",
+                "user.name=Butter Tests",
+                "-c",
+                "user.email=butter-tests@example.invalid",
+                "commit",
+                "--allow-empty",
+                "--quiet",
+                "-m",
+                message,
+            ],
+        );
+    };
+    let get_full_oid = |revision: &str| {
+        String::from_utf8(
+            fixture
+                .run_git(&checkout, &["rev-parse", "--verify", revision])
+                .stdout,
+        )
+        .unwrap()
+        .trim()
+        .to_owned()
+    };
+    fixture.run_git(&checkout, &["checkout", "--quiet", "-b", "parent", "trunk"]);
+    make_commit("parent baseline");
+    let parent_baseline_oid = get_full_oid("HEAD");
+    let tracked_parent = fixture.run_butter(&checkout, &["track", "parent", "--parent", "trunk"]);
+    assert!(tracked_parent.status.success());
+
+    fixture.run_git(
+        &checkout,
+        &["checkout", "--quiet", "-b", "feature", "parent"],
+    );
+    make_commit("feature subject");
+    let feature_subject_oid = get_full_oid("HEAD");
+    let child_owned_oid = feature_subject_oid.clone();
+    fixture.run_git(&checkout, &["checkout", "--quiet", "-b", "side", "parent"]);
+    make_commit("merge side commit");
+    let side_commit_oid = get_full_oid("HEAD");
+    fixture.run_git(&checkout, &["checkout", "--quiet", "feature"]);
+    fixture.run_git(
+        &checkout,
+        &[
+            "-c",
+            "user.name=Butter Tests",
+            "-c",
+            "user.email=butter-tests@example.invalid",
+            "merge",
+            "--no-ff",
+            "--quiet",
+            "side",
+            "-m",
+            "merge side",
+        ],
+    );
+    let merge_commit_oid = get_full_oid("HEAD");
+    make_commit("printable λ");
+    let printable_unicode_oid = get_full_oid("HEAD");
+    fixture.run_git(
+        &checkout,
+        &[
+            "-c",
+            "user.name=Butter Tests",
+            "-c",
+            "user.email=butter-tests@example.invalid",
+            "commit",
+            "--allow-empty",
+            "--quiet",
+            "--allow-empty-message",
+            "-m",
+            "",
+        ],
+    );
+    let empty_message_oid = get_full_oid("HEAD");
+    make_commit("terminal \u{1b}[31m");
+    let terminal_control_oid = get_full_oid("HEAD");
+    let tracked_feature =
+        fixture.run_butter(&checkout, &["track", "feature", "--parent", "parent"]);
+    assert!(tracked_feature.status.success());
+    fixture.run_git(
+        &checkout,
+        &["update-ref", "refs/heads/parent", &child_owned_oid],
+    );
+
+    fixture.run_git(
+        &checkout,
+        &["checkout", "--quiet", "-b", "a-empty", "trunk"],
+    );
+    let tracked_empty = fixture.run_butter(&checkout, &["track", "a-empty", "--parent", "trunk"]);
+    assert!(tracked_empty.status.success());
+    fixture.run_git(
+        &checkout,
+        &["checkout", "--quiet", "-b", "z-later", "trunk"],
+    );
+    make_commit("later lane subject");
+    let later_lane_oid = get_full_oid("HEAD");
+    let tracked_later = fixture.run_butter(&checkout, &["track", "z-later", "--parent", "trunk"]);
+    assert!(tracked_later.status.success());
+    fixture.run_git(&checkout, &["checkout", "--quiet", "trunk"]);
+    make_commit("trunk-only subject");
+    fixture.run_git(&checkout, &["checkout", "--quiet", "-b", "unrelated"]);
+    make_commit("unrelated subject");
+    fixture.run_git(&checkout, &["checkout", "--quiet", "feature"]);
+
+    let get_abbreviated_oid = |oid: &str| {
+        String::from_utf8(
+            fixture
+                .run_git(&checkout, &["show", "-s", "--format=%h", oid])
+                .stdout,
+        )
+        .unwrap()
+        .trim()
+        .to_owned()
+    };
+    let parent_baseline_abbrev = get_abbreviated_oid(&parent_baseline_oid);
+    let feature_subject_abbrev = get_abbreviated_oid(&feature_subject_oid);
+    let side_commit_abbrev = get_abbreviated_oid(&side_commit_oid);
+    let merge_commit_abbrev = get_abbreviated_oid(&merge_commit_oid);
+    let printable_unicode_abbrev = get_abbreviated_oid(&printable_unicode_oid);
+    let empty_message_abbrev = get_abbreviated_oid(&empty_message_oid);
+    let terminal_control_abbrev = get_abbreviated_oid(&terminal_control_oid);
+    let later_lane_abbrev = get_abbreviated_oid(&later_lane_oid);
+
+    let compact = fixture.run_butter(&checkout, &["ls"]);
+    let explicit_long = fixture.run_butter(&checkout, &["ls", "--long"]);
+
+    assert!(
+        compact.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compact.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&compact.stdout),
+        "◯     a-empty\n│ ◉   feature\n│ ◯   parent\n│ │ ◯ z-later\n◯─┴─┘ trunk\n"
+    );
+    assert!(
+        explicit_long.status.success(),
+        "{}",
+        String::from_utf8_lossy(&explicit_long.stderr)
+    );
+    let listing = String::from_utf8_lossy(&explicit_long.stdout);
+    let fixed_output = format!(
+        "◯     a-empty\n\
+         │ ◉   feature\n\
+         │ │   {terminal_control_abbrev} terminal \\u{{1b}}[31m\n\
+         │ │   {empty_message_abbrev}\n\
+         │ │   {printable_unicode_abbrev} printable λ\n\
+         │ │   {merge_commit_abbrev} merge side\n"
+    );
+    let side_before_feature = format!(
+        "│ │   {side_commit_abbrev} merge side commit\n\
+         │ │   {feature_subject_abbrev} feature subject\n"
+    );
+    let feature_before_side = format!(
+        "│ │   {feature_subject_abbrev} feature subject\n\
+         │ │   {side_commit_abbrev} merge side commit\n"
+    );
+    let fixed_output_suffix = format!(
+        "│ ◯   parent\n\
+         │ │   {feature_subject_abbrev} feature subject\n\
+         │ │   {parent_baseline_abbrev} parent baseline\n\
+         │ │ ◯ z-later\n\
+         │ │ │ {later_lane_abbrev} later lane subject\n\
+         ◯─┴─┘ trunk\n"
+    );
+    assert!(
+        listing == format!("{fixed_output}{side_before_feature}{fixed_output_suffix}")
+            || listing == format!("{fixed_output}{feature_before_side}{fixed_output_suffix}"),
+        "{listing}"
+    );
+    assert!(!explicit_long.stdout.contains(&0x1b));
+    assert_eq!(String::from_utf8_lossy(&compact.stdout).lines().count(), 5);
+}
+
+#[test]
+fn ls_long_single_stack_commit_detail_keeps_owning_lane_rail() {
+    let fixture = Fixture::new();
+    let checkout = fixture.root.join("ls-long-single-stack");
+    fixture.create_checkout(&checkout);
+    fixture.run_butter(&checkout, &["init", "trunk"]);
+    fixture.run_git(&checkout, &["checkout", "--quiet", "-b", "topic", "trunk"]);
+    commit_empty(&fixture, &checkout, "single stack subject");
+    let abbreviated_oid = String::from_utf8(
+        fixture
+            .run_git(&checkout, &["show", "-s", "--format=%h", "HEAD"])
+            .stdout,
+    )
+    .unwrap()
+    .trim()
+    .to_owned();
+    let tracked = fixture.run_butter(&checkout, &["track", "topic", "--parent", "trunk"]);
+    assert!(tracked.status.success());
+
+    let compact = fixture.run_butter(&checkout, &["ls"]);
+    let expanded = fixture.run_butter(&checkout, &["ls", "--long"]);
+
+    assert!(compact.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&compact.stdout),
+        "◉ topic\n◯ trunk\n"
+    );
+    assert!(expanded.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&expanded.stdout),
+        format!("◉ topic\n│ {abbreviated_oid} single stack subject\n◯ trunk\n")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn ls_long_history_failure_is_atomic_and_compact_never_runs_history() {
+    let fixture = Fixture::new();
+    let checkout = fixture.root.join("ls-history-failure");
+    fixture.create_checkout(&checkout);
+    fixture.run_butter(&checkout, &["init", "trunk"]);
+
+    for branch in ["alpha", "zulu"] {
+        fixture.run_git(&checkout, &["checkout", "--quiet", "-b", branch, "trunk"]);
+        fixture.run_git(
+            &checkout,
+            &[
+                "-c",
+                "user.name=Butter Tests",
+                "-c",
+                "user.email=butter-tests@example.invalid",
+                "commit",
+                "--allow-empty",
+                "--quiet",
+                "-m",
+                "branch history",
+            ],
+        );
+        let tracked = fixture.run_butter(&checkout, &["track", branch, "--parent", "trunk"]);
+        assert!(
+            tracked.status.success(),
+            "{}",
+            String::from_utf8_lossy(&tracked.stderr)
+        );
+    }
+    fixture.run_git(&checkout, &["checkout", "--quiet", "trunk"]);
+
+    let shim_dir = fixture.root.join("history-git");
+    fs::create_dir(&shim_dir).unwrap();
+    let real_git = Command::new("which")
+        .arg("git")
+        .output()
+        .expect("find fixture Git");
+    assert!(real_git.status.success());
+    let real_git = String::from_utf8(real_git.stdout)
+        .unwrap()
+        .trim()
+        .to_owned();
+    let invocations = fixture.root.join("git-invocations");
+    let shim = shim_dir.join("git");
+    let script = format!(
+        "#!/bin/sh\n\
+         printf '%s\\n' \"$*\" >> {invocations}\n\
+         case \"$*\" in\n\
+           *'--no-pager log '*refs/heads/zulu*) printf 'history failed \\033[31m\\n' >&2; exit 1 ;;\n\
+         esac\n\
+         exec {real_git} \"$@\"\n",
+        invocations = shell_quote(invocations.as_os_str()),
+        real_git = shell_quote(OsStr::new(&real_git)),
+    );
+    let write_shim = Command::new("/bin/sh")
+        .args(["-c", "printf '%s' \"$1\" > \"$2\"", "sh"])
+        .arg(script)
+        .arg(&shim)
+        .output()
+        .unwrap();
+    assert!(
+        write_shim.status.success(),
+        "could not write Git shim: {}",
+        String::from_utf8_lossy(&write_shim.stderr)
+    );
+    let mut permissions = fs::metadata(&shim).unwrap().permissions();
+    permissions.set_mode(0o700);
+    fs::set_permissions(&shim, permissions).unwrap();
+
+    let compact = fixture.run_butter_with_path(&checkout, &["ls"], shim_dir.as_os_str());
+    let compact_calls = fs::read_to_string(&invocations).unwrap();
+    assert!(
+        compact.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compact.stderr)
+    );
+    assert!(
+        !compact_calls
+            .lines()
+            .any(|line| line.split_whitespace().any(|argument| argument == "log")),
+        "{compact_calls}"
+    );
+
+    fs::write(&invocations, "").unwrap();
+    let expanded = fixture.run_butter_with_path(&checkout, &["ls", "--long"], shim_dir.as_os_str());
+    let expanded_calls = fs::read_to_string(&invocations).unwrap();
+    let diagnostic = String::from_utf8_lossy(&expanded.stderr);
+    assert!(!expanded.status.success());
+    assert!(expanded.stdout.is_empty());
+    assert!(diagnostic.contains("zulu"), "{diagnostic}");
+    assert!(diagnostic.contains(r"\u{1b}[31m"), "{diagnostic}");
+    assert!(!expanded.stderr.contains(&0x1b));
+    assert!(
+        expanded_calls
+            .lines()
+            .any(|line| line.contains("--no-pager log")),
+        "{expanded_calls}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn ls_long_rejects_malformed_successful_history_output_without_partial_output() {
+    let fixture = Fixture::new();
+    let checkout = fixture.root.join("ls-malformed-history");
+    fixture.create_checkout(&checkout);
+    fixture.run_butter(&checkout, &["init", "trunk"]);
+
+    for branch in ["alpha", "zulu"] {
+        fixture.run_git(&checkout, &["checkout", "--quiet", "-b", branch, "trunk"]);
+        fixture.run_git(
+            &checkout,
+            &[
+                "-c",
+                "user.name=Butter Tests",
+                "-c",
+                "user.email=butter-tests@example.invalid",
+                "commit",
+                "--allow-empty",
+                "--quiet",
+                "-m",
+                "valid earlier history",
+            ],
+        );
+        let tracked = fixture.run_butter(&checkout, &["track", branch, "--parent", "trunk"]);
+        assert!(
+            tracked.status.success(),
+            "{}",
+            String::from_utf8_lossy(&tracked.stderr)
+        );
+    }
+    fixture.run_git(&checkout, &["checkout", "--quiet", "trunk"]);
+
+    let shim_dir = fixture.root.join("malformed-history-git");
+    fs::create_dir(&shim_dir).unwrap();
+    let real_git = Command::new("which")
+        .arg("git")
+        .output()
+        .expect("find fixture Git");
+    assert!(real_git.status.success());
+    let real_git = String::from_utf8(real_git.stdout)
+        .unwrap()
+        .trim()
+        .to_owned();
+    let invocations = fixture.root.join("malformed-git-invocations");
+    let shim = shim_dir.join("git");
+    let script = format!(
+        "#!/bin/sh\n\
+         printf '%s\\n' \"$*\" >> {invocations}\n\
+         case \"$*\" in\n\
+           *'--no-pager log '*refs/heads/zulu*) printf 'ab\\0331cd\\tsubject\\0'; exit 0 ;;\n\
+         esac\n\
+         exec {real_git} \"$@\"\n",
+        invocations = shell_quote(invocations.as_os_str()),
+        real_git = shell_quote(OsStr::new(&real_git)),
+    );
+    let write_shim = Command::new("/bin/sh")
+        .args(["-c", "printf '%s' \"$1\" > \"$2\"", "sh"])
+        .arg(script)
+        .arg(&shim)
+        .output()
+        .unwrap();
+    assert!(
+        write_shim.status.success(),
+        "could not write Git shim: {}",
+        String::from_utf8_lossy(&write_shim.stderr)
+    );
+    let mut permissions = fs::metadata(&shim).unwrap().permissions();
+    permissions.set_mode(0o700);
+    fs::set_permissions(&shim, permissions).unwrap();
+
+    let output = fixture.run_butter_with_path(&checkout, &["ls", "--long"], shim_dir.as_os_str());
+    let calls = fs::read_to_string(&invocations).unwrap();
+    let alpha_log = calls
+        .lines()
+        .position(|line| line.contains("--no-pager log") && line.contains("refs/heads/alpha"))
+        .expect("valid earlier branch history lookup was recorded");
+    let zulu_log = calls
+        .lines()
+        .position(|line| line.contains("--no-pager log") && line.contains("refs/heads/zulu"))
+        .expect("malformed later branch history lookup was recorded");
+    let diagnostic = String::from_utf8_lossy(&output.stderr);
+
+    assert!(alpha_log < zulu_log, "{calls}");
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(diagnostic.contains("zulu"), "{diagnostic}");
+    assert!(!output.stderr.contains(&0x1b));
+    assert!(!diagnostic.contains("ab"));
+}
+
+#[test]
 fn ls_marks_only_the_attached_branch_in_each_worktree() {
     let fixture = Fixture::new();
     let checkout = fixture.root.join("ls-worktrees");
@@ -655,6 +1065,22 @@ fn ls_preserves_metadata_git_state_dirty_files_and_existing_lock() {
     fixture.create_checkout(&checkout);
     fixture.run_butter(&checkout, &["init", "trunk"]);
     fixture.run_git(&checkout, &["branch", "topic"]);
+    fixture.run_git(&checkout, &["checkout", "--quiet", "topic"]);
+    fixture.run_git(
+        &checkout,
+        &[
+            "-c",
+            "user.name=Butter Tests",
+            "-c",
+            "user.email=butter-tests@example.invalid",
+            "commit",
+            "--allow-empty",
+            "--quiet",
+            "-m",
+            "read-only branch commit",
+        ],
+    );
+    fixture.run_git(&checkout, &["checkout", "--quiet", "trunk"]);
     let tracked = fixture.run_butter(&checkout, &["track", "topic", "--parent", "trunk"]);
     assert!(
         tracked.status.success(),
@@ -676,12 +1102,20 @@ fn ls_preserves_metadata_git_state_dirty_files_and_existing_lock() {
     fs::write(&dirty, "dirty\n").unwrap();
 
     let output = fixture.run_butter(&checkout, &["ls"]);
+    let long_output = fixture.run_butter(&checkout, &["ls", "--long"]);
 
     assert!(
         output.status.success(),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    assert!(
+        long_output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&long_output.stderr)
+    );
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("read-only branch commit"));
+    assert!(String::from_utf8_lossy(&long_output.stdout).contains("read-only branch commit"));
     assert_eq!(fs::read(&metadata).unwrap(), metadata_before);
     assert!(lock.is_dir());
     assert_eq!(fs::read(&lock_sentinel).unwrap(), b"existing lock\n");
@@ -3639,6 +4073,7 @@ fn git_requirement_guards_repository_commands_but_not_help_or_invalid_requests()
 
     for args in [
         vec!["ls"],
+        vec!["ls", "--long"],
         vec!["init"],
         vec!["init", "trunk"],
         vec!["track"],
@@ -3667,6 +4102,8 @@ fn git_requirement_guards_repository_commands_but_not_help_or_invalid_requests()
         (vec!["-V"], true),
         (vec!["create", "--help"], true),
         (vec!["create", "-h"], true),
+        (vec!["ls", "--help"], true),
+        (vec!["ls", "-h"], true),
         (vec!["not-a-command"], false),
         (vec!["up", "extra"], false),
         (vec!["init", "trunk", "extra"], false),
@@ -3681,6 +4118,36 @@ fn git_requirement_guards_repository_commands_but_not_help_or_invalid_requests()
             assert!(diagnostic.contains("unknown command"), "{diagnostic}");
         }
         assert!(!String::from_utf8_lossy(&output.stderr).contains("Git 2.39"));
+    }
+}
+
+#[test]
+fn ls_arguments_reject_invalid_requests_before_git() {
+    let fixture = Fixture::new();
+
+    for args in [
+        vec!["ls", "--not-an-option"],
+        vec!["ls", "branch"],
+        vec!["ls", "--long", "--long"],
+        vec!["ls", "--help", "--long"],
+    ] {
+        let output = fixture.run_butter_without_git(&fixture.root, &args);
+        let diagnostic = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{args:?}");
+        assert!(
+            diagnostic.contains("invalid ls arguments"),
+            "{args:?}: {diagnostic}"
+        );
+        assert!(!diagnostic.contains("Git 2.39"), "{args:?}: {diagnostic}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+    }
+
+    for args in [vec!["ls", "--help"], vec!["ls", "-h"]] {
+        let output = fixture.run_butter_without_git(&fixture.root, &args);
+        assert!(output.status.success(), "{args:?}");
+        let help = String::from_utf8_lossy(&output.stdout);
+        assert!(help.contains("Usage: bs ls [--long]"), "{help}");
+        assert!(help.contains("--long includes commit details"), "{help}");
     }
 }
 
