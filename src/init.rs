@@ -11,7 +11,7 @@ struct Branch {
 
 pub(super) fn initialize(explicit_trunk: Option<&String>) -> Result<(), String> {
     if git(&["rev-parse", "--is-inside-work-tree"])?.trim() != "true" {
-        return Err("not inside a Git working tree; run `butter init` from a checkout".to_owned());
+        return Err("not inside a Git working tree; run `bs init` from a checkout".to_owned());
     }
     let common_dir = git(&["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
     let common_dir = PathBuf::from(strip_line_ending(&common_dir));
@@ -21,7 +21,7 @@ pub(super) fn initialize(explicit_trunk: Option<&String>) -> Result<(), String> 
         None if crate::terminal::is_interactive() => select_branch()?,
         None => {
             return Err(
-                "usage: butter init <local-trunk> (interactive selection requires a terminal)"
+                "usage: bs init <local-trunk> (interactive selection requires a terminal)"
                     .to_owned(),
             );
         }
@@ -37,7 +37,7 @@ pub(super) fn initialize(explicit_trunk: Option<&String>) -> Result<(), String> 
 
 fn git(args: &[&str]) -> Result<String, String> {
     crate::git::run_git(args)
-        .map_err(|_| "not inside a Git working tree; run `butter init` from a checkout".to_owned())
+        .map_err(|_| "not inside a Git working tree; run `bs init` from a checkout".to_owned())
 }
 
 fn strip_line_ending(value: &str) -> &str {

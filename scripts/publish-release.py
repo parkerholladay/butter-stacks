@@ -190,7 +190,7 @@ def execute(*args):
 
 
 def get_version():
-    pkgid = execute("cargo", "pkgid", "--locked", "--offline", "butter")
+    pkgid = execute("cargo", "pkgid", "--locked", "--offline", "butter-stacks")
     version = pkgid.rsplit("#", 1)[-1].rsplit("@", 1)[-1]
     if not re.fullmatch(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", version):
         raise ValueError("invalid stable Cargo version")

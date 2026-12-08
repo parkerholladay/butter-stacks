@@ -51,8 +51,8 @@ fi
 release_version=$(release-plz --version 2>/dev/null) || fail "cannot run release-plz"
 [[ $release_version == "release-plz 0.4.3" ]] || fail "expected release-plz 0.4.3, found '$release_version'"
 export RUSTUP_AUTO_INSTALL=0 CARGO_NET_OFFLINE=true
-cargo pkgid --locked --offline butter >/dev/null 2>&1 ||
-  fail "cannot resolve the locked butter package version with Cargo offline"
+cargo pkgid --locked --offline butter-stacks >/dev/null 2>&1 ||
+  fail "cannot resolve the locked butter-stacks package version with Cargo offline"
 
 scratch_branch="butter-release-prep-$$"
 if git show-ref --verify --quiet "refs/heads/$scratch_branch"; then
@@ -68,8 +68,8 @@ if ! env -u GITHUB_TOKEN -u GH_TOKEN -u GIT_TOKEN -u GH_ENTERPRISE_TOKEN -u GITH
   exit 1
 fi
 
-package_id=$(cargo pkgid --locked --offline butter 2>/dev/null) ||
-  fail "cannot resolve the updated butter package version. $recovery"
+package_id=$(cargo pkgid --locked --offline butter-stacks 2>/dev/null) ||
+  fail "cannot resolve the updated butter-stacks package version. $recovery"
 version=${package_id##*#}
 version=${version##*@}
 [[ $version =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] ||
