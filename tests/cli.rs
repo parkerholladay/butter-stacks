@@ -210,6 +210,49 @@ fn assert_no_tracked_stacks(output: &Output) {
     assert!(output.stderr.is_empty());
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct NavigationSnapshot {
+    head: Vec<u8>,
+    reflog: Vec<u8>,
+    refs: Vec<u8>,
+    index: Vec<u8>,
+    metadata: Vec<u8>,
+    worktree_diff: Vec<u8>,
+    untracked_paths: Vec<u8>,
+    has_lock: bool,
+}
+
+fn get_navigation_snapshot(fixture: &Fixture, checkout: &Path) -> NavigationSnapshot {
+    NavigationSnapshot {
+        head: fixture
+            .run_git(
+                checkout,
+                &["symbolic-ref", "--quiet", "--no-recurse", "HEAD"],
+            )
+            .stdout,
+        reflog: fs::read(checkout.join(".git/logs/HEAD")).unwrap(),
+        refs: fixture.run_git(checkout, &["show-ref"]).stdout,
+        index: fs::read(checkout.join(".git/index")).unwrap(),
+        metadata: fs::read(checkout.join(".git/butter-stacks")).unwrap(),
+        worktree_diff: fixture
+            .run_git(checkout, &["diff", "--binary", "HEAD"])
+            .stdout,
+        untracked_paths: fixture
+            .run_git(
+                checkout,
+                &[
+                    "ls-files",
+                    "--others",
+                    "--exclude-standard",
+                    "--full-name",
+                    "-z",
+                ],
+            )
+            .stdout,
+        has_lock: checkout.join(".git/butter-stacks.lock").exists(),
+    }
+}
+
 #[test]
 fn ls_reports_missing_and_initialized_empty_metadata_without_writing() {
     let fixture = Fixture::new();
@@ -837,6 +880,7 @@ fn nav_moves_use_saved_stack_identity_and_skip_occupied_intermediate_branches() 
             .status
             .success()
     );
+    fixture.run_git(&checkout, &["branch", "untracked/root", "trunk"]);
     assert!(
         fixture
             .run_butter(
@@ -920,22 +964,81 @@ fn nav_moves_use_saved_stack_identity_and_skip_occupied_intermediate_branches() 
             &["symbolic-ref", "--quiet", "--no-recurse", "HEAD"],
         )
         .stdout;
+    for (command, expected) in [
+        ("up", "refs/heads/z/root"),
+        ("bottom", "refs/heads/z/root"),
+        ("top", "refs/heads/z/tip"),
+    ] {
+        let selected = fixture.run_butter(&checkout, &[command, "--stack", "z/root"]);
+        assert!(
+            selected.status.success(),
+            "{command}: {}",
+            String::from_utf8_lossy(&selected.stderr)
+        );
+        assert_eq!(
+            fixture
+                .run_git(
+                    &checkout,
+                    &["symbolic-ref", "--quiet", "--no-recurse", "HEAD"]
+                )
+                .stdout,
+            format!("{expected}\n").as_bytes()
+        );
+        assert_eq!(
+            fs::read(checkout.join(".git/butter-stacks")).unwrap(),
+            metadata
+        );
+        assert_eq!(
+            fixture.run_git(&checkout, &["show-ref"]).stdout,
+            refs_before
+        );
+        fixture.run_git(&checkout, &["checkout", "--quiet", "trunk"]);
+    }
+    let multi_root_snapshot = get_navigation_snapshot(&fixture, &checkout);
+    for root in [
+        "missing",
+        "Z/root",
+        "refs/heads/z/root",
+        "untracked/root",
+        "z/tip",
+        "trunk",
+    ] {
+        let rejected = fixture.run_butter(&checkout, &["up", "--stack", root]);
+        assert!(!rejected.status.success(), "{root}");
+        assert_eq!(
+            get_navigation_snapshot(&fixture, &checkout),
+            multi_root_snapshot,
+            "{root}"
+        );
+    }
+    fixture.run_git(&checkout, &["checkout", "--quiet", "a/root"]);
+    let off_trunk_snapshot = get_navigation_snapshot(&fixture, &checkout);
+    let off_trunk = fixture.run_butter(&checkout, &["top", "--stack", "z/root"]);
+    assert!(!off_trunk.status.success());
+    assert_eq!(
+        get_navigation_snapshot(&fixture, &checkout),
+        off_trunk_snapshot
+    );
+    fixture.run_git(&checkout, &["checkout", "--quiet", "trunk"]);
     let trunk_reflog_before_ambiguity = fs::read(checkout.join(".git/logs/HEAD")).unwrap();
+    let trunk_snapshot = get_navigation_snapshot(&fixture, &checkout);
     for command in ["up", "top", "bottom"] {
         let ambiguous = fixture.run_butter(&checkout, &[command]);
         assert!(!ambiguous.status.success(), "{command}");
         let diagnostic = String::from_utf8_lossy(&ambiguous.stderr);
-        assert!(diagnostic.contains("refs/heads/a/root"), "{diagnostic}");
-        assert!(diagnostic.contains("refs/heads/z/root"), "{diagnostic}");
-        assert!(
-            diagnostic.find("refs/heads/a/root").unwrap()
-                < diagnostic.find("refs/heads/z/root").unwrap()
-        );
+        assert!(diagnostic.contains("a/root"), "{diagnostic}");
+        assert!(diagnostic.contains("z/root"), "{diagnostic}");
+        assert!(diagnostic.find("a/root").unwrap() < diagnostic.find("z/root").unwrap());
         assert_eq!(
             fs::read(checkout.join(".git/logs/HEAD")).unwrap(),
             trunk_reflog_before_ambiguity
         );
-        assert!(diagnostic.contains("bs ls") && diagnostic.contains("git switch"));
+        assert_eq!(get_navigation_snapshot(&fixture, &checkout), trunk_snapshot);
+        assert!(
+            diagnostic.contains(&format!("bs {command} --stack")),
+            "{diagnostic}"
+        );
+        assert!(diagnostic.contains("bs ls"), "{diagnostic}");
         assert_eq!(
             fixture
                 .run_git(
@@ -1008,9 +1111,85 @@ fn nav_help_lists_commands_without_git() {
     for command in ["up", "down", "top", "bottom"] {
         assert!(text.contains(command));
     }
+    assert!(text.contains("--stack <root-branch>"));
     let extra = fixture.run_butter_without_git(&fixture.root, &["up", "extra"]);
     assert!(!extra.status.success());
     assert!(String::from_utf8_lossy(&extra.stderr).contains("unknown command"));
+}
+
+#[cfg(unix)]
+#[test]
+fn nav_stack_git_boundary_records_exactly_one_version_check_for_valid_calls() {
+    let fixture = Fixture::new();
+    let bin = fixture.root.join("fake-bin");
+    let log = bin.join("git-invocations");
+    fs::create_dir(&bin).unwrap();
+    let script = "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"${0%/*}/git-invocations\" || exit 90\nif [ \"$1\" = --version ]; then echo 'git version 2.56.1'; exit 0; fi\nexit 1\n";
+    let written = Command::new("sh")
+        .args(["-c", "printf '%s' \"$1\" > \"$2\" && chmod 700 \"$2\""])
+        .arg("write-git-shim")
+        .arg(script)
+        .arg(bin.join("git"))
+        .status()
+        .unwrap();
+    assert!(written.success());
+
+    let malformed = [
+        vec!["up", "--stack"],
+        vec!["up", "--stack", ""],
+        vec!["up", "--stack", "--help"],
+        vec!["up", "--stack", "topic", "extra"],
+        vec!["up", "--stack", "topic", "--stack", "other"],
+        vec!["up", "--unknown"],
+        vec!["down", "--stack", "topic"],
+        vec!["down", "extra"],
+    ];
+    for args in malformed {
+        let output = fixture.run_butter_with_path(&fixture.root, &args, bin.as_os_str());
+        assert!(!output.status.success(), "{args:?}");
+    }
+    for args in [
+        vec!["--help"],
+        vec!["up", "--help"],
+        vec!["top", "-h"],
+        vec!["bottom", "--help"],
+    ] {
+        let output = fixture.run_butter_with_path(&fixture.root, &args, bin.as_os_str());
+        assert!(output.status.success(), "{args:?}");
+        if args != ["--help"] {
+            assert!(
+                String::from_utf8_lossy(&output.stdout).contains("<root-branch>"),
+                "{args:?}"
+            );
+        }
+    }
+    let down_error =
+        fixture.run_butter_with_path(&fixture.root, &["down", "extra"], bin.as_os_str());
+    assert!(!String::from_utf8_lossy(&down_error.stderr).contains("--stack"));
+    assert!(
+        !log.exists(),
+        "unexpected Git calls: {}",
+        fs::read_to_string(&log).unwrap_or_default()
+    );
+
+    for args in [
+        vec!["up"],
+        vec!["down"],
+        vec!["top"],
+        vec!["bottom"],
+        vec!["up", "--stack", "topic"],
+        vec!["top", "--stack", "topic"],
+        vec!["bottom", "--stack", "topic"],
+    ] {
+        let _ = fixture.run_butter_with_path(&fixture.root, &args, bin.as_os_str());
+    }
+    let invocations = fs::read_to_string(log).unwrap();
+    let expected = ["--version", "rev-parse --is-inside-work-tree"];
+    let lines: Vec<_> = invocations.lines().collect();
+    assert_eq!(lines.len(), 14);
+    for pair in lines.chunks(2) {
+        assert_eq!(pair, expected);
+    }
 }
 
 #[test]
@@ -1057,6 +1236,26 @@ fn nav_boundaries_are_successful_noops() {
         );
         assert!(!checkout.join(".git/butter-stacks.lock").exists());
     }
+    let zero_root_snapshot = get_navigation_snapshot(&fixture, &checkout);
+    let missing = fixture.run_butter(&checkout, &["up", "--stack", "missing"]);
+    assert!(!missing.status.success());
+    assert_eq!(
+        get_navigation_snapshot(&fixture, &checkout),
+        zero_root_snapshot
+    );
+    assert_eq!(
+        fixture
+            .run_git(
+                &checkout,
+                &["symbolic-ref", "--quiet", "--no-recurse", "HEAD"]
+            )
+            .stdout,
+        initial_head
+    );
+    assert_eq!(
+        fs::read(checkout.join(".git/logs/HEAD")).unwrap(),
+        initial_reflog
+    );
 }
 
 #[test]
@@ -1076,6 +1275,38 @@ fn nav_boundaries_enter_single_stack_and_keep_edge_noops_read_only() {
             .run_butter(&checkout, &["track", "topic", "--parent", "trunk"])
             .status
             .success()
+    );
+    let explicit = fixture.run_butter(&checkout, &["up", "--stack", "topic"]);
+    assert!(
+        explicit.status.success(),
+        "{}",
+        String::from_utf8_lossy(&explicit.stderr)
+    );
+    assert_eq!(
+        fixture
+            .run_git(
+                &checkout,
+                &["symbolic-ref", "--quiet", "--no-recurse", "HEAD"]
+            )
+            .stdout,
+        b"refs/heads/topic\n"
+    );
+    fixture.run_git(&checkout, &["checkout", "--quiet", "trunk"]);
+    let one_root_snapshot = get_navigation_snapshot(&fixture, &checkout);
+    let missing = fixture.run_butter(&checkout, &["bottom", "--stack", "missing"]);
+    assert!(!missing.status.success());
+    assert_eq!(
+        get_navigation_snapshot(&fixture, &checkout),
+        one_root_snapshot
+    );
+    assert_eq!(
+        fixture
+            .run_git(
+                &checkout,
+                &["symbolic-ref", "--quiet", "--no-recurse", "HEAD"]
+            )
+            .stdout,
+        b"refs/heads/trunk\n"
     );
     let metadata_path = checkout.join(".git/butter-stacks");
     let metadata = fs::read(&metadata_path).unwrap();
@@ -1647,6 +1878,13 @@ fn nav_checkout_refuses_an_occupied_branch_and_suggests_quoted_path() {
         "{}",
         String::from_utf8_lossy(&tracked.stderr)
     );
+    fixture.run_git(&checkout, &["branch", "available", "trunk"]);
+    assert!(
+        fixture
+            .run_butter(&checkout, &["track", "available", "--parent", "trunk"])
+            .status
+            .success()
+    );
     let occupied = fixture.root.join("linked worktree's path");
     fixture.run_git(
         &checkout,
@@ -1673,8 +1911,9 @@ fn nav_checkout_refuses_an_occupied_branch_and_suggests_quoted_path() {
     );
     let metadata = fs::read(checkout.join(".git/butter-stacks")).unwrap();
     assert!(!checkout.join(".git/butter-stacks.lock").exists());
+    let snapshot = get_navigation_snapshot(&fixture, &checkout);
 
-    let output = fixture.run_butter(&checkout, &["up"]);
+    let output = fixture.run_butter(&checkout, &["up", "--stack", "topic"]);
 
     assert!(!output.status.success());
     let diagnostic = String::from_utf8_lossy(&output.stderr);
@@ -1723,6 +1962,7 @@ fn nav_checkout_refuses_an_occupied_branch_and_suggests_quoted_path() {
         fs::read(checkout.join(".git/butter-stacks")).unwrap(),
         metadata
     );
+    assert_eq!(get_navigation_snapshot(&fixture, &checkout), snapshot);
     assert!(!checkout.join(".git/butter-stacks.lock").exists());
 }
 
@@ -2361,6 +2601,34 @@ fn nav_checkout_carries_compatible_edits_and_preserves_file_conflicts() {
             fs::read(checkout.join(".git/butter-stacks")).unwrap(),
             metadata
         );
+
+        fixture.run_git(&checkout, &["branch", "available", "trunk"]);
+        let tracked_available =
+            fixture.run_butter(&checkout, &["track", "available", "--parent", "trunk"]);
+        assert!(
+            tracked_available.status.success(),
+            "{}",
+            String::from_utf8_lossy(&tracked_available.stderr)
+        );
+        assert!(
+            fixture
+                .run_butter(&checkout, &["ls"])
+                .stdout
+                .windows(b"available".len())
+                .any(|window| window == b"available")
+        );
+        let snapshot = get_navigation_snapshot(&fixture, &checkout);
+        let explicitly_refused = fixture.run_butter(&checkout, &["up", "--stack", "topic"]);
+
+        assert!(!explicitly_refused.status.success());
+        let diagnostic = String::from_utf8_lossy(&explicitly_refused.stderr);
+        assert!(diagnostic.contains("Git switch failed"), "{diagnostic}");
+        assert!(diagnostic.contains("would be overwritten"), "{diagnostic}");
+        assert_eq!(
+            fs::read(checkout.join("shared.txt")).unwrap(),
+            b"local edit\n"
+        );
+        assert_eq!(get_navigation_snapshot(&fixture, &checkout), snapshot);
     }
 
     let fixture = Fixture::new();
@@ -2431,15 +2699,24 @@ fn nav_checkout_preserves_untracked_and_ignored_collisions() {
                 .status
                 .success()
         );
+        fixture.run_git(&checkout, &["branch", "available", "trunk"]);
+        assert!(
+            fixture
+                .run_butter(&checkout, &["track", "available", "--parent", "trunk"])
+                .status
+                .success()
+        );
         fs::write(checkout.join("collision.txt"), "keep local file\n").unwrap();
         let index = fs::read(checkout.join(".git/index")).unwrap();
-        let refused = fixture.run_butter(&checkout, &["up"]);
+        let snapshot = get_navigation_snapshot(&fixture, &checkout);
+        let refused = fixture.run_butter(&checkout, &["up", "--stack", "topic"]);
         assert!(!refused.status.success());
         assert_eq!(
             fs::read(checkout.join("collision.txt")).unwrap(),
             b"keep local file\n"
         );
         assert_eq!(fs::read(checkout.join(".git/index")).unwrap(), index);
+        assert_eq!(get_navigation_snapshot(&fixture, &checkout), snapshot);
         assert_eq!(
             fixture
                 .run_git(
@@ -8816,36 +9093,43 @@ fn create_split_index_preview_keeps_live_shared_bases_readable() {
     let shared_log = fixture.root.join("alternate-shared-index-paths");
     fs::write(&shared_log, "").unwrap();
     let wrapper = wrapper_dir.join("git");
-    fs::write(
-        &wrapper,
-        format!(
-            "#!/bin/sh\n\
-             case \"${{GIT_INDEX_FILE-}}\" in *'.butter-create-'*)\n\
-               for arg do\n\
-                 if [ \"$arg\" = add ]; then\n\
-                   '{}' \"$@\"\n\
-                   status=$?\n\
-                   shared=$('{}' rev-parse --shared-index-path 2>/dev/null || true)\n\
-                   if [ -n \"$shared\" ] && [ -f \"$shared\" ]; then\n\
-                     count=$(wc -l < '{}')\n\
-                     count=$((count + 1))\n\
-                     cp \"$shared\" '{}/base-'\"$count\"\n\
-                     printf '%s\\n' \"$shared\" >> '{}'\n\
-                   fi\n\
-                   exit \"$status\"\n\
-                 fi\n\
-               done;;\n\
-             esac\n\
-             exec '{}' \"$@\"\n",
-            original_path.display(),
-            original_path.display(),
-            shared_log.display(),
-            captured_bases.display(),
-            shared_log.display(),
-            original_path.display()
-        ),
-    )
-    .unwrap();
+    let script = format!(
+        "#!/bin/sh\n\
+         case \"${{GIT_INDEX_FILE-}}\" in *'.butter-create-'*)\n\
+           for arg do\n\
+             if [ \"$arg\" = add ]; then\n\
+               '{}' \"$@\"\n\
+               status=$?\n\
+               shared=$('{}' rev-parse --shared-index-path 2>/dev/null || true)\n\
+               if [ -n \"$shared\" ] && [ -f \"$shared\" ]; then\n\
+                 count=$(wc -l < '{}')\n\
+                 count=$((count + 1))\n\
+                 cp \"$shared\" '{}/base-'\"$count\"\n\
+                 printf '%s\\n' \"$shared\" >> '{}'\n\
+               fi\n\
+               exit \"$status\"\n\
+             fi\n\
+           done;;\n\
+         esac\n\
+         exec '{}' \"$@\"\n",
+        original_path.display(),
+        original_path.display(),
+        shared_log.display(),
+        captured_bases.display(),
+        shared_log.display(),
+        original_path.display()
+    );
+    let write_wrapper = Command::new("/bin/sh")
+        .args(["-c", "printf '%s' \"$1\" > \"$2\"", "sh"])
+        .arg(script)
+        .arg(&wrapper)
+        .output()
+        .unwrap();
+    assert!(
+        write_wrapper.status.success(),
+        "could not write Git wrapper: {}",
+        String::from_utf8_lossy(&write_wrapper.stderr)
+    );
     fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
     fixture.path = std::env::join_paths(
         std::iter::once(wrapper_dir).chain(std::env::split_paths(&fixture.path)),
