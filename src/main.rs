@@ -1,6 +1,6 @@
 use std::{env, process::ExitCode};
 
-const HELP: &str = "Usage: bs <COMMAND>\n\nCommands:\n  init [<local-trunk>]  Initialize tracked stacks\n  track [<branch>] [--parent <parent> ...]  Adopt an existing local stack\n  create <branch> [-m <message>] [-a|--all | -u|--update] [--no-interactive]\n                        Create a child branch from the current stack tip\n  ls                    List tracked stacks\n  up                    Switch to the immediate child\n  down                  Switch to the saved parent\n  top                   Switch to the tip of this stack\n  bottom                Switch to the first branch above trunk\n  help                  Show this help\n  --help                Show this help\n  --version             Show version\n";
+const HELP: &str = "Usage: bs <COMMAND>\n\nCommands:\n  init [<local-trunk>]  Initialize tracked stacks\n  track [<branch>] [--parent <parent> ...]  Adopt an existing local stack\n  create <branch> [-m <message>] [-a|--all | -u|--update] [--no-interactive]\n                        Create a child branch from the current stack tip\n  ls                    List tracked stacks\n  up [--stack <root-branch>]  Switch to the immediate child or select a stack from trunk\n  down                  Switch to the saved parent\n  top [--stack <root-branch>]  Switch to the tip of this stack or select one from trunk\n  bottom [--stack <root-branch>]  Switch to the first branch above trunk or select one from trunk\n  help                  Show this help\n  --help                Show this help\n  --version             Show version\n";
 
 fn main() -> ExitCode {
     match run(env::args().skip(1).collect()) {
@@ -26,9 +26,17 @@ fn run(args: Vec<String>) -> Result<(), String> {
             println!("bs {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
-        [command] if matches!(command.as_str(), "bottom" | "down" | "top" | "up") => {
-            git::require_supported_version()?;
-            nav::navigate(command)
+        [command, rest @ ..] if matches!(command.as_str(), "bottom" | "down" | "top" | "up") => {
+            match nav::parse_args(command, rest)? {
+                nav::NavigationArgs::Help => {
+                    println!("{}", nav::usage(command));
+                    Ok(())
+                }
+                nav::NavigationArgs::Run { selected_root } => {
+                    git::require_supported_version()?;
+                    nav::navigate(command, selected_root.as_deref())
+                }
+            }
         }
         [command, rest @ ..] if command == "create" => match create::prepare(rest)? {
             create::PreparedCreate::Help => {

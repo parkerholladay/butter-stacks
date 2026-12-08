@@ -20,7 +20,56 @@ enum Target {
     Ambiguous(Vec<String>),
 }
 
-pub(super) fn navigate(command: &str) -> Result<(), String> {
+pub(super) enum NavigationArgs {
+    Help,
+    Run { selected_root: Option<String> },
+}
+
+pub(super) fn usage(command: &str) -> String {
+    if command == "down" {
+        "Usage: bs down".to_owned()
+    } else {
+        format!("Usage: bs {command} [--stack <root-branch>]")
+    }
+}
+
+pub(super) fn parse_args(command: &str, args: &[String]) -> Result<NavigationArgs, String> {
+    if args.is_empty() {
+        return Ok(NavigationArgs::Run {
+            selected_root: None,
+        });
+    }
+    if matches!(command, "up" | "top" | "bottom")
+        && args.len() == 1
+        && matches!(args[0].as_str(), "-h" | "--help")
+    {
+        return Ok(NavigationArgs::Help);
+    }
+    if args.len() == 2 && args[0] == "--stack" {
+        if command == "down" {
+            return Err("`--stack` is supported only by `up`, `top`, and `bottom`".to_owned());
+        }
+        let root = args[1].as_str();
+        if root.is_empty() || root.starts_with('-') {
+            return Err(format!(
+                "invalid stack root `{}`",
+                escape_bytes(root.as_bytes())
+            ));
+        }
+        return Ok(NavigationArgs::Run {
+            selected_root: Some(root.to_owned()),
+        });
+    }
+    if command == "up" && args.len() == 1 && args[0] != "--stack" {
+        return Err("unknown command; run `bs --help` for usage".to_owned());
+    }
+    Err(format!(
+        "invalid arguments for `bs {command}`; {}",
+        usage(command)
+    ))
+}
+
+pub(super) fn navigate(command: &str, selected_root: Option<&str>) -> Result<(), String> {
     let inside = git::run_git_output(&["rev-parse", "--is-inside-work-tree"])?;
     if !inside.status.success() || inside.stdout != b"true\n" {
         return Err("not inside a Git working tree".to_owned());
@@ -59,18 +108,101 @@ pub(super) fn navigate(command: &str) -> Result<(), String> {
             "current branch `{current}` is a symbolic ref; switch to a direct tracked branch"
         ));
     }
-    let target = resolve_target(&state, &current, parse_direction(command)?)?;
+    if selected_root.is_some() && current != state.trunk {
+        return Err("--stack may only be used from the configured trunk".to_owned());
+    }
+    let direction = parse_direction(command)?;
+    let target = resolve_target(&state, &current, direction, selected_root)?;
     match target {
         Target::Unchanged(message) => {
             println!("{message}");
             Ok(())
         }
-        Target::Ambiguous(roots) => Err(format!(
-            "multiple stacks start at trunk: {}; use `bs ls` to inspect them, then `git switch` to choose a stack",
-            roots.join(", ")
+        Target::Ambiguous(roots) if !crate::terminal::is_interactive() => Err(format!(
+            "multiple stacks start at trunk: {}; use `bs ls` to inspect them, then `bs {command} --stack <root-branch>`",
+            roots
+                .iter()
+                .map(|root| escape_ref_name(root))
+                .collect::<Vec<_>>()
+                .join(", ")
         )),
+        Target::Ambiguous(roots) => {
+            let labels = roots
+                .iter()
+                .map(|root| escape_ref_name(root))
+                .collect::<Vec<_>>();
+            let selected = inquire::Select::new("Choose a stack", labels)
+                .raw_prompt()
+                .map_err(|error| match error {
+                    inquire::InquireError::OperationCanceled => {
+                        "stack selection cancelled".to_owned()
+                    }
+                    inquire::InquireError::OperationInterrupted => {
+                        "stack selection interrupted".to_owned()
+                    }
+                    error => format!("could not select a stack: {error}"),
+                })?;
+            let root = roots
+                .get(selected.index)
+                .ok_or_else(|| "selected stack is no longer available".to_owned())?;
+            revalidate_selection(&path, &bytes, &current, &state)?;
+            match resolve_target(&state, &current, direction, Some(&root_name(root)))? {
+                Target::Branch(reference) => switch_to_branch(&reference),
+                _ => Err("selected stack no longer resolves to a destination".to_owned()),
+            }
+        }
         Target::Branch(reference) => switch_to_branch(&reference),
     }
+}
+
+fn escape_ref_name(reference: &str) -> String {
+    let name = reference.strip_prefix("refs/heads/").unwrap_or(reference);
+    escape_display_name(name)
+}
+
+fn escape_display_name(name: &str) -> String {
+    name.chars()
+        .map(|character| {
+            if character == '\\' {
+                "\\\\".to_owned()
+            } else if character.is_control() {
+                format!("\\u{{{:x}}}", character as u32)
+            } else {
+                character.to_string()
+            }
+        })
+        .collect()
+}
+
+fn root_name(reference: &str) -> String {
+    reference
+        .strip_prefix("refs/heads/")
+        .unwrap_or(reference)
+        .to_owned()
+}
+
+fn revalidate_selection(
+    path: &Path,
+    original_bytes: &[u8],
+    original_current: &str,
+    original_state: &StackState,
+) -> Result<(), String> {
+    let bytes = fs::read(path)
+        .map_err(|error| format!("tracked stacks metadata changed or unreadable: {error}"))?;
+    if bytes != original_bytes {
+        return Err("tracked stacks metadata changed while choosing a stack".to_owned());
+    }
+    crate::stack::validate_state(original_state)?;
+    let head = git::run_git_output(&["symbolic-ref", "--quiet", "--no-recurse", "HEAD"])?;
+    if !head.status.success()
+        || strip_line_ending(std::str::from_utf8(&head.stdout).unwrap_or("")) != original_current
+    {
+        return Err("current branch changed while choosing a stack".to_owned());
+    }
+    if is_symbolic_branch(original_current)? {
+        return Err("current branch is no longer a direct branch".to_owned());
+    }
+    Ok(())
 }
 
 fn parse_direction(command: &str) -> Result<Direction, String> {
@@ -87,6 +219,7 @@ fn resolve_target(
     state: &StackState,
     current: &str,
     direction: Direction,
+    requested_root: Option<&str>,
 ) -> Result<Target, String> {
     let mut parents = BTreeMap::new();
     let mut children: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
@@ -100,14 +233,31 @@ fn resolve_target(
     let trunk = state.trunk.as_str();
     let roots = children.get(trunk).cloned().unwrap_or_default();
     if current == trunk {
+        let chosen_root = match requested_root {
+            Some(requested) => Some(
+                roots
+                    .iter()
+                    .copied()
+                    .find(|root| root_name(root) == requested)
+                    .ok_or_else(|| {
+                        format!(
+                            "`{}` is not a saved stack root",
+                            escape_display_name(requested)
+                        )
+                    })?,
+            ),
+            None => None,
+        };
         let target = match direction {
             Direction::Down => return Ok(Target::Unchanged("already at trunk".to_owned())),
+            Direction::Up | Direction::Bottom if chosen_root.is_some() => chosen_root.unwrap(),
+            Direction::Top if chosen_root.is_some() => get_tip(chosen_root.unwrap(), &children),
             Direction::Up | Direction::Bottom if roots.len() == 1 => roots[0],
             Direction::Top if roots.len() == 1 => get_tip(roots[0], &children),
             Direction::Up | Direction::Bottom | Direction::Top if roots.len() > 1 => {
-                return Ok(Target::Ambiguous(
-                    roots.iter().map(|root| (*root).to_owned()).collect(),
-                ));
+                let mut sorted: Vec<_> = roots.iter().map(|root| (*root).to_owned()).collect();
+                sorted.sort();
+                return Ok(Target::Ambiguous(sorted));
             }
             _ => return Ok(Target::Unchanged("no tracked stacks".to_owned())),
         };
@@ -466,7 +616,10 @@ fn escape_bytes(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Direction, Target, has_exact_branch_ref, resolve_target, validate_admin_backlink};
+    use super::{
+        Direction, Target, escape_ref_name, has_exact_branch_ref, resolve_target,
+        validate_admin_backlink,
+    };
     use crate::stack::{Edge, StackState};
     use std::{fs, path::PathBuf, time::SystemTime};
 
@@ -528,16 +681,25 @@ mod tests {
             ],
         };
         assert!(matches!(
-            resolve_target(&state, "refs/heads/a", Direction::Top).unwrap(),
+            resolve_target(&state, "refs/heads/a", Direction::Top, None).unwrap(),
             Target::Branch(target) if target == "refs/heads/b"
         ));
         assert!(matches!(
-            resolve_target(&state, "refs/heads/b", Direction::Bottom).unwrap(),
+            resolve_target(&state, "refs/heads/b", Direction::Bottom, None).unwrap(),
             Target::Branch(target) if target == "refs/heads/a"
         ));
         assert!(matches!(
-            resolve_target(&state, "refs/heads/trunk", Direction::Up).unwrap(),
+            resolve_target(&state, "refs/heads/trunk", Direction::Up, None).unwrap(),
             Target::Ambiguous(roots) if roots == ["refs/heads/a", "refs/heads/z"]
         ));
+    }
+
+    #[test]
+    fn displays_printable_unicode_and_escapes_terminal_controls() {
+        assert_eq!(escape_ref_name("refs/heads/feature/naïve"), "feature/naïve");
+        assert_eq!(
+            escape_ref_name("refs/heads/topic\u{1b}[31m"),
+            "topic\\u{1b}[31m"
+        );
     }
 }
