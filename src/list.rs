@@ -6,7 +6,38 @@ const LANE_COLORS: [u8; 5] = [36, 32, 33, 34, 35];
 
 type DisplaySegment = (Option<usize>, String);
 
-pub(super) fn list_stacks() -> Result<(), String> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ListStyle {
+    Long,
+    Compact,
+}
+
+pub(super) enum ListArgs {
+    Help,
+    Run(ListStyle),
+}
+
+pub(super) fn usage() -> &'static str {
+    "Usage: bs ls [--long]\n\nList tracked stacks. --long includes commit details.\n"
+}
+
+pub(super) fn parse_args(args: &[String]) -> Result<ListArgs, String> {
+    if args.is_empty() {
+        return Ok(ListArgs::Run(ListStyle::Compact));
+    }
+    if args == ["--help"] || args == ["-h"] {
+        return Ok(ListArgs::Help);
+    }
+    if args == ["--long"] {
+        return Ok(ListArgs::Run(ListStyle::Long));
+    }
+    Err(format!(
+        "invalid ls arguments; run `{}` for usage",
+        "bs ls --help"
+    ))
+}
+
+pub(super) fn list_stacks(style: ListStyle) -> Result<(), String> {
     let worktree = git::run_git_output(&["rev-parse", "--is-inside-work-tree"])?;
     if !worktree.status.success() || String::from_utf8_lossy(&worktree.stdout).trim() != "true" {
         return Err("not inside a Git working tree; run `bs ls` from a checkout".to_owned());
@@ -45,55 +76,56 @@ pub(super) fn list_stacks() -> Result<(), String> {
         ));
     };
 
-    let mut children: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let mut roots = Vec::new();
+    let mut children = BTreeMap::new();
     for edge in &state.edges {
-        children.entry(&edge.parent).or_default().push(&edge.child);
-    }
-    let trunk_children = children
-        .get(state.trunk.as_str())
-        .cloned()
-        .unwrap_or_default();
-    let mut stacks = Vec::new();
-    for root in trunk_children {
-        let mut chain = vec![root];
-        let mut branch = root;
-        while let Some(next) = children.get(branch).and_then(|branches| branches.first()) {
-            chain.push(*next);
-            branch = next;
+        if edge.parent == state.trunk {
+            roots.push(edge);
+        } else {
+            children.insert(&edge.parent, edge);
         }
-        stacks.push(chain);
     }
     let mut lines: Vec<Vec<DisplaySegment>> = Vec::new();
-    for (lane, chain) in stacks.iter().enumerate() {
-        for branch in chain.iter().rev() {
-            let mut row = Vec::new();
-            for previous_lane in 0..lane {
-                row.push((Some(previous_lane), "│ ".to_owned()));
-            }
+    let mut prefix = Vec::new();
+    for (lane, &root) in roots.iter().enumerate() {
+        let chain = std::iter::successors(Some(root), |edge| children.get(&edge.child).copied())
+            .collect::<Vec<_>>();
+        let padding = " ".repeat((roots.len() - lane - 1) * 2);
+        for edge in chain.into_iter().rev() {
+            let branch = &edge.child;
+            let mut row = prefix.clone();
             row.push((
                 Some(lane),
                 get_marker(current_ref.as_deref(), branch).to_owned(),
             ));
-            let padding = (stacks.len() - lane - 1) * 2;
             row.push((
                 Some(lane),
-                format!(" {}{}", " ".repeat(padding), get_short_branch_name(branch)),
+                format!(" {padding}{}", get_short_branch_name(branch)),
             ));
             lines.push(row);
+            if style == ListStyle::Long {
+                for (oid, subject) in get_branch_commits(&edge.cutoff, branch)? {
+                    let mut detail = prefix.clone();
+                    detail.push((Some(lane), format!("│ {padding}")));
+                    detail.push((None, format_commit_detail(&oid, &subject)));
+                    lines.push(detail);
+                }
+            }
         }
+        prefix.push((Some(lane), "│ ".to_owned()));
     }
     let mut trunk = vec![(
         None,
         format!(
             "{}{}",
             get_marker(current_ref.as_deref(), &state.trunk),
-            if stacks.len() == 1 { " " } else { "" }
+            if roots.len() == 1 { " " } else { "" }
         ),
     )];
-    for lane in 1..stacks.len() {
+    for lane in 1..roots.len() {
         trunk.push((
             Some(lane),
-            if lane + 1 == stacks.len() {
+            if lane + 1 == roots.len() {
                 "─┘ ".to_owned()
             } else {
                 "─┴".to_owned()
@@ -124,6 +156,89 @@ pub(super) fn list_stacks() -> Result<(), String> {
     Ok(())
 }
 
+fn get_branch_commits(cutoff: &str, branch: &str) -> Result<Vec<(String, String)>, String> {
+    let range = format!("{cutoff}..{branch}");
+    let output = git::run_git_output(&[
+        "--no-pager",
+        "log",
+        "--no-color",
+        "--no-decorate",
+        "--no-notes",
+        "--no-show-signature",
+        "--no-patch",
+        "--topo-order",
+        "--encoding=UTF-8",
+        "-z",
+        "--format=%h%x09%s",
+        &range,
+        "--",
+    ])?;
+    if !output.status.success() {
+        return Err(format!(
+            "could not list commits for {}: {}",
+            get_short_branch_name(branch),
+            sanitize_text(&String::from_utf8_lossy(&output.stderr))
+        ));
+    }
+    parse_commit_records(&output.stdout).map_err(|_| {
+        format!(
+            "invalid commit history output for branch {}",
+            get_short_branch_name(branch)
+        )
+    })
+}
+
+fn parse_commit_records(bytes: &[u8]) -> Result<Vec<(String, String)>, &'static str> {
+    if bytes.is_empty() {
+        return Ok(Vec::new());
+    }
+    if bytes.last() != Some(&0) {
+        return Err("missing final NUL");
+    }
+
+    bytes[..bytes.len() - 1]
+        .split(|byte| *byte == 0)
+        .map(|record| {
+            if record.is_empty() {
+                return Err("empty record");
+            }
+            let tab = record
+                .iter()
+                .position(|byte| *byte == b'\t')
+                .ok_or("missing subject delimiter")?;
+            let oid = &record[..tab];
+            if !(4..=64).contains(&oid.len()) || !oid.iter().all(u8::is_ascii_hexdigit) {
+                return Err("invalid abbreviated object ID");
+            }
+
+            Ok((
+                String::from_utf8_lossy(oid).into_owned(),
+                sanitize_text(&String::from_utf8_lossy(&record[tab + 1..])),
+            ))
+        })
+        .collect()
+}
+
+fn sanitize_text(text: &str) -> String {
+    text.chars()
+        .map(|character| {
+            if character.is_control() {
+                format!("\\u{{{:x}}}", character as u32)
+            } else {
+                character.to_string()
+            }
+        })
+        .collect()
+}
+
+fn format_commit_detail(oid: &str, subject: &str) -> String {
+    if subject.is_empty() {
+        oid.to_owned()
+    } else {
+        format!("{oid} {subject}")
+    }
+}
+
 fn get_marker(current_ref: Option<&str>, branch: &str) -> &'static str {
     if current_ref == Some(branch) {
         "◉"
@@ -134,4 +249,39 @@ fn get_marker(current_ref: Option<&str>, branch: &str) -> &'static str {
 
 fn get_short_branch_name(reference: &str) -> &str {
     reference.strip_prefix("refs/heads/").unwrap_or(reference)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{format_commit_detail, parse_commit_records};
+
+    #[test]
+    fn parse_commit_records_preserves_framing_and_sanitizes_subject_bytes() {
+        let records = b"abc123\tbad\xff\ttext\0def456\t\0";
+        let parsed = parse_commit_records(records).unwrap();
+        assert_eq!(parsed[0].0, "abc123");
+        assert_eq!(parsed[0].1, "bad\u{fffd}\\u{9}text");
+        assert_eq!(parsed[1], ("def456".to_owned(), String::new()));
+        assert_eq!(format_commit_detail(&parsed[1].0, &parsed[1].1), "def456");
+    }
+
+    #[test]
+    fn parse_commit_records_rejects_malformed_git_framing_and_ids() {
+        for records in [
+            &b"abc123\tsubject"[..],
+            b"abc123subject\0",
+            b"abc123\tsubject\0\0",
+            b"ab\x1b123\tsubject\0",
+            b"ghij\tsubject\0",
+            b"abc\tsubject\0",
+            b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\tsubject\0",
+        ] {
+            assert!(parse_commit_records(records).is_err(), "{records:?}");
+        }
+        assert!(parse_commit_records(b"").unwrap().is_empty());
+
+        let full_oid_record = format!("{}\tsubject\0", "a".repeat(64));
+        let parsed = parse_commit_records(full_oid_record.as_bytes()).unwrap();
+        assert_eq!(parsed[0].0.len(), 64);
+    }
 }
