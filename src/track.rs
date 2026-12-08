@@ -56,7 +56,7 @@ pub(super) fn track(args: &[String]) -> GitResult<()> {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             if !crate::terminal::is_interactive() {
-                return Err("run `butter init <local-trunk>` first".to_owned());
+                return Err("run `bs init <local-trunk>` first".to_owned());
             }
             crate::init::initialize(None)?;
             fs::read(&state_path).map_err(|error| {
@@ -90,7 +90,7 @@ pub(super) fn track(args: &[String]) -> GitResult<()> {
     let selection = if parsed.parents.is_empty() {
         if !crate::terminal::is_interactive() {
             return Err(
-                "usage: butter track [<branch>] --parent <parent> [--parent <parent> ...] (interactive selection requires a terminal)"
+                "usage: bs track [<branch>] --parent <parent> [--parent <parent> ...] (interactive selection requires a terminal)"
                     .to_owned(),
             );
         }
@@ -122,7 +122,7 @@ pub(super) fn track(args: &[String]) -> GitResult<()> {
 fn ensure_worktree() -> GitResult<()> {
     let output = crate::git::run_git_output(&["rev-parse", "--is-inside-work-tree"])?;
     if !output.status.success() || decode_stdout(output.stdout)?.trim() != "true" {
-        return Err("not inside a Git working tree; run `butter track` from a checkout".to_owned());
+        return Err("not inside a Git working tree; run `bs track` from a checkout".to_owned());
     }
     Ok(())
 }
@@ -156,7 +156,7 @@ fn current_branch() -> GitResult<String> {
     if !output.status.success() {
         if output.status.code() == Some(1) {
             return Err(
-                "detached HEAD; specify a local branch with `butter track <branch>`".to_owned(),
+                "detached HEAD; specify a local branch with `bs track <branch>`".to_owned(),
             );
         }
         return Err(format!(

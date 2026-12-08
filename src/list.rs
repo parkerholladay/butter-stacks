@@ -9,7 +9,7 @@ type DisplaySegment = (Option<usize>, String);
 pub(super) fn list_stacks() -> Result<(), String> {
     let worktree = git::run_git_output(&["rev-parse", "--is-inside-work-tree"])?;
     if !worktree.status.success() || String::from_utf8_lossy(&worktree.stdout).trim() != "true" {
-        return Err("not inside a Git working tree; run `butter ls` from a checkout".to_owned());
+        return Err("not inside a Git working tree; run `bs ls` from a checkout".to_owned());
     }
 
     let (_, state_path) = crate::stack::get_state_paths()?;

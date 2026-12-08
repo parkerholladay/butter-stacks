@@ -60,35 +60,25 @@ pub(super) fn transact(
     let cleanup = fs::remove_dir(&lock);
     match (result, cleanup) {
         (Err(error), Err(cleanup_error)) => {
-            eprintln!(
-                "butter: warning: could not remove metadata lock after failure: {cleanup_error}"
-            );
+            eprintln!("bs: warning: could not remove metadata lock after failure: {cleanup_error}");
             if let Some(Err(temp_error)) = temp_cleanup {
-                eprintln!(
-                    "butter: warning: could not remove owned temporary metadata: {temp_error}"
-                );
+                eprintln!("bs: warning: could not remove owned temporary metadata: {temp_error}");
             }
             Err(error)
         }
         (Err(error), Ok(())) => {
             if let Some(Err(temp_error)) = temp_cleanup {
-                eprintln!(
-                    "butter: warning: could not remove owned temporary metadata: {temp_error}"
-                );
+                eprintln!("bs: warning: could not remove owned temporary metadata: {temp_error}");
             }
             Err(error)
         }
         (Ok(committed), Err(_)) => {
-            eprintln!(
-                "butter: warning: metadata operation succeeded, but could not remove its lock"
-            );
+            eprintln!("bs: warning: metadata operation succeeded, but could not remove its lock");
             Ok(committed)
         }
         (Ok(committed), Ok(())) => {
             if let Some(Err(temp_error)) = temp_cleanup {
-                eprintln!(
-                    "butter: warning: could not remove owned temporary metadata: {temp_error}"
-                );
+                eprintln!("bs: warning: could not remove owned temporary metadata: {temp_error}");
             }
             Ok(committed)
         }
