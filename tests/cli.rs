@@ -110,7 +110,7 @@ impl Fixture {
         assert!(cwd.starts_with(&self.root));
         Command::new("timeout")
             .args(["--signal=TERM", "--kill-after=2s", "10s"])
-            .arg(env!("CARGO_BIN_EXE_butter"))
+            .arg(env!("CARGO_BIN_EXE_bs"))
             .args(args)
             .current_dir(cwd)
             .env_clear()
@@ -121,7 +121,7 @@ impl Fixture {
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_TERMINAL_PROMPT", "0")
             .output()
-            .expect("run bounded butter with isolated environment")
+            .expect("run bounded bs with isolated environment")
     }
 
     fn run_butter_without_git(&self, cwd: &Path, args: &[&str]) -> Output {
@@ -132,7 +132,7 @@ impl Fixture {
 
     fn run_butter_with_path(&self, cwd: &Path, args: &[&str], path: &OsStr) -> Output {
         assert!(cwd.starts_with(&self.root));
-        Command::new(env!("CARGO_BIN_EXE_butter"))
+        Command::new(env!("CARGO_BIN_EXE_bs"))
             .args(args)
             .current_dir(cwd)
             .env_clear()
@@ -143,7 +143,7 @@ impl Fixture {
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_TERMINAL_PROMPT", "0")
             .output()
-            .expect("run butter with isolated environment")
+            .expect("run bs with isolated environment")
     }
 }
 
@@ -662,6 +662,7 @@ fn help_and_version_work_without_git() {
     let help = fixture.run_butter_without_git(&fixture.root, &["--help"]);
     assert!(help.status.success());
     let help_text = String::from_utf8_lossy(&help.stdout);
+    assert!(help_text.starts_with("Usage: bs <COMMAND>\n"));
     assert!(help_text.contains("ls"));
     assert!(help_text.contains("init [<local-trunk>]"));
     assert!(help_text.contains("track [<branch>]"));
@@ -669,7 +670,10 @@ fn help_and_version_work_without_git() {
 
     let version = fixture.run_butter_without_git(&fixture.root, &["--version"]);
     assert!(version.status.success());
-    assert!(String::from_utf8_lossy(&version.stdout).contains(env!("CARGO_PKG_VERSION")));
+    assert_eq!(
+        String::from_utf8_lossy(&version.stdout),
+        format!("bs {}\n", env!("CARGO_PKG_VERSION"))
+    );
 }
 
 #[test]
@@ -931,7 +935,7 @@ fn nav_moves_use_saved_stack_identity_and_skip_occupied_intermediate_branches() 
             fs::read(checkout.join(".git/logs/HEAD")).unwrap(),
             trunk_reflog_before_ambiguity
         );
-        assert!(diagnostic.contains("butter ls") && diagnostic.contains("git switch"));
+        assert!(diagnostic.contains("bs ls") && diagnostic.contains("git switch"));
         assert_eq!(
             fixture
                 .run_git(
@@ -1165,7 +1169,7 @@ fn nav_rejects_missing_metadata_and_detached_head() {
     let missing_reflog = fs::read(checkout.join(".git/logs/HEAD")).unwrap();
     let missing = fixture.run_butter(&checkout, &["up"]);
     assert!(!missing.status.success());
-    assert!(String::from_utf8_lossy(&missing.stderr).contains("butter init"));
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("bs init"));
     assert_eq!(
         fixture
             .run_git(
@@ -3250,19 +3254,26 @@ fn nav_checkout_fails_closed_when_current_root_cannot_be_identified() {
         .find(|candidate| candidate.is_file())
         .unwrap();
     let shim = shim_dir.join("git");
-    fs::write(
-        &shim,
-        format!(
-            "#!/bin/sh\n\
-             if [ \"$1\" = rev-parse ] && [ \"$2\" = --path-format=absolute ] && [ \"$3\" = --show-toplevel ]; then\n\
-               printf 'root lookup unavailable\\n' >&2\n\
-               exit 128\n\
-             fi\n\
-             exec {real_git} \"$@\"\n",
-            real_git = shell_quote(real_git.as_os_str()),
-        ),
-    )
-    .unwrap();
+    let script = format!(
+        "#!/bin/sh\n\
+         if [ \"$1\" = rev-parse ] && [ \"$2\" = --path-format=absolute ] && [ \"$3\" = --show-toplevel ]; then\n\
+           printf 'root lookup unavailable\\n' >&2\n\
+           exit 128\n\
+         fi\n\
+         exec {real_git} \"$@\"\n",
+        real_git = shell_quote(real_git.as_os_str()),
+    );
+    let write_shim = Command::new("/bin/sh")
+        .args(["-c", "printf '%s' \"$1\" > \"$2\"", "sh"])
+        .arg(script)
+        .arg(&shim)
+        .output()
+        .unwrap();
+    assert!(
+        write_shim.status.success(),
+        "could not write Git shim: {}",
+        String::from_utf8_lossy(&write_shim.stderr)
+    );
     let mut permissions = fs::metadata(&shim).unwrap().permissions();
     permissions.set_mode(0o700);
     fs::set_permissions(&shim, permissions).unwrap();
@@ -3388,7 +3399,9 @@ fn git_requirement_guards_repository_commands_but_not_help_or_invalid_requests()
         let output = fixture.run_butter_without_git(&fixture.root, &args);
         assert_eq!(output.status.success(), succeeds, "{args:?}");
         if args[0] == "not-a-command" {
-            assert!(String::from_utf8_lossy(&output.stderr).contains("unknown command"));
+            let diagnostic = String::from_utf8_lossy(&output.stderr);
+            assert!(diagnostic.starts_with("bs: "), "{diagnostic}");
+            assert!(diagnostic.contains("unknown command"), "{diagnostic}");
         }
         assert!(!String::from_utf8_lossy(&output.stderr).contains("Git 2.39"));
     }
@@ -3702,7 +3715,7 @@ fn local_init_ignores_inherited_git_common_dir_overrides() {
         let fixture = Fixture::new();
         let checkout = fixture.root.join("checkout");
         fixture.create_checkout(&checkout);
-        let initialized = Command::new(env!("CARGO_BIN_EXE_butter"))
+        let initialized = Command::new(env!("CARGO_BIN_EXE_bs"))
             .args(["init", "trunk"])
             .current_dir(&checkout)
             .env("PATH", &fixture.path)
@@ -4820,7 +4833,7 @@ fn local_track_isolates_inherited_common_dir_from_a_second_repository() {
         fixture.run_git(&checkout, &["branch", "topic"]);
         fixture.run_butter(&checkout, &["init", "trunk"]);
         let common_dir = checkout.join(".git");
-        let mut command = Command::new(env!("CARGO_BIN_EXE_butter"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_bs"));
         command
             .args(["track", "topic", "--parent", "trunk"])
             .current_dir(&checkout)
@@ -5097,7 +5110,7 @@ fn local_track_reports_missing_setup_and_noninteractive_parent_syntax() {
     fixture.run_git(&checkout, &["branch", "topic"]);
     let not_initialized = fixture.run_butter(&checkout, &["track", "topic", "--parent", "trunk"]);
     assert!(!not_initialized.status.success());
-    assert!(String::from_utf8_lossy(&not_initialized.stderr).contains("butter init <local-trunk>"));
+    assert!(String::from_utf8_lossy(&not_initialized.stderr).contains("bs init <local-trunk>"));
     assert!(!checkout.join(".git/butter-stacks").exists());
 
     fixture.run_butter(&checkout, &["init", "trunk"]);
@@ -5169,7 +5182,7 @@ fn local_init_shares_metadata_with_linked_worktrees_and_requires_terminal_for_se
     );
     let no_tty = fixture.run_butter(&checkout, &["init"]);
     assert!(!no_tty.status.success());
-    assert!(String::from_utf8_lossy(&no_tty.stderr).contains("butter init <local-trunk>"));
+    assert!(String::from_utf8_lossy(&no_tty.stderr).contains("bs init <local-trunk>"));
 }
 
 #[test]
@@ -7175,7 +7188,7 @@ fn create_help_does_not_require_git() {
     let output = fixture.run_butter_without_git(&fixture.root, &["create", "--help"]);
 
     assert!(output.status.success());
-    assert!(String::from_utf8_lossy(&output.stdout).contains("butter create"));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("bs create"));
 }
 
 #[cfg(unix)]
@@ -8758,6 +8771,7 @@ fn create_requires_message_and_commits_exact_gitlink_change_when_submodule_diff_
     assert_ne!(first, second);
 }
 
+#[cfg(unix)]
 #[test]
 fn create_split_index_preview_keeps_live_shared_bases_readable() {
     use std::os::unix::fs::PermissionsExt;

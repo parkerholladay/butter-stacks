@@ -28,7 +28,7 @@ pub(super) fn navigate(command: &str) -> Result<(), String> {
     let (_, path) = crate::stack::get_state_paths()?;
     let bytes = fs::read(&path).map_err(|error| {
         if error.kind() == io::ErrorKind::NotFound {
-            "no tracked stacks metadata; run `butter init`".to_owned()
+            "no tracked stacks metadata; run `bs init`".to_owned()
         } else {
             format!("could not read tracked stacks metadata: {error}")
         }
@@ -66,7 +66,7 @@ pub(super) fn navigate(command: &str) -> Result<(), String> {
             Ok(())
         }
         Target::Ambiguous(roots) => Err(format!(
-            "multiple stacks start at trunk: {}; use `butter ls` to inspect them, then `git switch` to choose a stack",
+            "multiple stacks start at trunk: {}; use `bs ls` to inspect them, then `git switch` to choose a stack",
             roots.join(", ")
         )),
         Target::Branch(reference) => switch_to_branch(&reference),

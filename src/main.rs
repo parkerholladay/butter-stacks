@@ -1,12 +1,12 @@
 use std::{env, process::ExitCode};
 
-const HELP: &str = "Usage: butter <COMMAND>\n\nCommands:\n  init [<local-trunk>]  Initialize tracked stacks\n  track [<branch>] [--parent <parent> ...]  Adopt an existing local stack\n  create <branch> [-m <message>] [-a|--all | -u|--update] [--no-interactive]\n                        Create a child branch from the current stack tip\n  ls                    List tracked stacks\n  up                    Switch to the immediate child\n  down                  Switch to the saved parent\n  top                   Switch to the tip of this stack\n  bottom                Switch to the first branch above trunk\n  help                  Show this help\n  --help                Show this help\n  --version             Show version\n";
+const HELP: &str = "Usage: bs <COMMAND>\n\nCommands:\n  init [<local-trunk>]  Initialize tracked stacks\n  track [<branch>] [--parent <parent> ...]  Adopt an existing local stack\n  create <branch> [-m <message>] [-a|--all | -u|--update] [--no-interactive]\n                        Create a child branch from the current stack tip\n  ls                    List tracked stacks\n  up                    Switch to the immediate child\n  down                  Switch to the saved parent\n  top                   Switch to the tip of this stack\n  bottom                Switch to the first branch above trunk\n  help                  Show this help\n  --help                Show this help\n  --version             Show version\n";
 
 fn main() -> ExitCode {
     match run(env::args().skip(1).collect()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
-            eprintln!("butter: {message}");
+            eprintln!("bs: {message}");
             ExitCode::FAILURE
         }
     }
@@ -23,7 +23,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
             Ok(())
         }
         [arg] if arg == "--version" || arg == "-V" => {
-            println!("butter {}", env!("CARGO_PKG_VERSION"));
+            println!("bs {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
         [command] if matches!(command.as_str(), "bottom" | "down" | "top" | "up") => {
@@ -52,7 +52,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
             git::require_supported_version()?;
             track::track(rest)
         }
-        _ => Err("unknown command; run `butter --help` for usage".to_owned()),
+        _ => Err("unknown command; run `bs --help` for usage".to_owned()),
     }
 }
 

@@ -111,7 +111,7 @@ pub(super) fn create(options: Options) -> Result<(), String> {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             if options.no_interactive || !crate::terminal::is_interactive() {
-                return Err("run `butter init <local-trunk>` first".to_owned());
+                return Err("run `bs init <local-trunk>` first".to_owned());
             }
             crate::init::initialize(None)?;
             fs::read(&metadata_path).map_err(|error| {
@@ -192,7 +192,7 @@ enum StageSelection {
 }
 
 pub(super) fn usage() -> String {
-    "usage: butter create <branch> [-m <message>] [-a|--all | -u|--update] [--no-interactive]"
+    "usage: bs create <branch> [-m <message>] [-a|--all | -u|--update] [--no-interactive]"
         .to_owned()
 }
 

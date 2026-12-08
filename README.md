@@ -1,6 +1,6 @@
 # Butter Stacks
 
-Butter helps you manage local branch stacks with regular Git.
+Butter Stacks helps you manage local branch stacks with regular Git.
 
 Repository commands require Git 2.39 or newer.
 
@@ -10,13 +10,13 @@ From a Git checkout where `trunk` and `feature` are existing local branches,
 check out `trunk`, then initialize and track `feature`:
 
 ```sh
-butter init trunk
-butter track feature --parent trunk
-butter ls
-butter up # Switch to `feature`
+bs init trunk
+bs track feature --parent trunk
+bs ls
+bs up # Switch to `feature`
 ```
 
-`butter ls` displays the tracked relationship without switching branches:
+`bs ls` displays the tracked relationship without switching branches:
 
 ```text
 ◯ feature
@@ -24,7 +24,7 @@ butter up # Switch to `feature`
 ```
 
 The filled marker identifies the branch checked out in this worktree. Run
-`butter ls` again after `butter up` to see it move to `feature`.
+`bs ls` again after `bs up` to see it move to `feature`.
 
 ### Create a branch
 
@@ -32,19 +32,19 @@ From `trunk` or a tracked stack tip, create and switch to a child branch. Any
 staged changes are committed on the new branch.
 
 ```sh
-butter create feature/login
+bs create feature/login
 ```
 
 ## Navigating a stack
 
 | Command     | Destination              |
 | ----------- | ------------------------ |
-| `butter up`     | Child branch             |
-| `butter down`   | Parent branch            |
-| `butter top`    | Stack tip                |
-| `butter bottom` | First branch above trunk |
+| `bs up`     | Child branch             |
+| `bs down`   | Parent branch            |
+| `bs top`    | Stack tip                |
+| `bs bottom` | First branch above trunk |
 
-If the destination is checked out elsewhere, Butter can suggest a `cd` command.
+If the destination is checked out elsewhere, `bs` can suggest a `cd` command.
 
 ## Installing
 
@@ -55,19 +55,19 @@ Download the prebuilt archive for your system from
 - Apple Silicon macOS
 - Windows x86-64
 
-Verify the archive against `SHA256SUMS`, extract it, and copy `butter` (or
-`butter.exe` on Windows) to a directory on your `PATH`. Verify the installation
-with `butter --version`. Git is required for commands that operate on a
+Verify the archive against `SHA256SUMS`, extract it, and copy `bs` (or
+`bs.exe` on Windows) to a directory on your `PATH`. Verify the installation
+with `bs --version`. Git is required for commands that operate on a
 repository.
 
 Alternatively, set `TAG` to a published GitHub release tag and install with Cargo:
 
 ```sh
-cargo install --locked --git https://github.com/parkerholladay/butter-stacks --tag "$TAG" butter
+cargo install --locked --git https://github.com/parkerholladay/butter-stacks --tag "$TAG" butter-stacks
 ```
 
 See [Contributing](CONTRIBUTING.md) for developer setup.
 
 ## License
 
-Butter is licensed under the [Mozilla Public License 2.0](LICENSE).
+Butter Stacks is licensed under the [Mozilla Public License 2.0](LICENSE).
