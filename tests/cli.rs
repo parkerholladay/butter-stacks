@@ -8,6 +8,9 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
+#[path = "cli/repair.rs"]
+mod repair;
+
 static NEXT_FIXTURE: AtomicUsize = AtomicUsize::new(0);
 
 struct Fixture {
@@ -1017,7 +1020,7 @@ fn ls_rejects_cycles_and_missing_saved_refs_without_partial_output() {
 }
 
 #[test]
-fn ls_rejects_an_unreachable_saved_cutoff_without_writing() {
+fn ls_reports_an_unreachable_saved_cutoff_without_writing() {
     let fixture = Fixture::new();
     let checkout = fixture.root.join("ls-stale-cutoff");
     fixture.create_checkout(&checkout);
@@ -1053,7 +1056,7 @@ fn ls_rejects_an_unreachable_saved_cutoff_without_writing() {
     let rejected = fixture.run_butter(&checkout, &["ls"]);
 
     assert!(!rejected.status.success());
-    assert!(rejected.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&rejected.stdout).contains("topic"));
     assert!(String::from_utf8_lossy(&rejected.stderr).contains("stale tracked stacks metadata"));
     assert_eq!(fs::read(&metadata).unwrap(), invalid.as_bytes());
 }
