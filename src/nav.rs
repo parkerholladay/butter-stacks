@@ -39,7 +39,7 @@ pub(super) fn parse_args(command: &str, args: &[String]) -> Result<NavigationArg
             selected_root: None,
         });
     }
-    if matches!(command, "up" | "top" | "bottom" | "restack")
+    if matches!(command, "up" | "top" | "bottom" | "restack" | "sync")
         && args.len() == 1
         && matches!(args[0].as_str(), "-h" | "--help")
     {
@@ -48,7 +48,8 @@ pub(super) fn parse_args(command: &str, args: &[String]) -> Result<NavigationArg
     if args.len() == 2 && args[0] == "--stack" {
         if command == "down" {
             return Err(
-                "`--stack` is supported only by `up`, `top`, `bottom`, and `restack`".to_owned(),
+                "`--stack` is supported only by `up`, `top`, `bottom`, `restack`, and `sync`"
+                    .to_owned(),
             );
         }
         let root = args[1].as_str();

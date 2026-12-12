@@ -26,6 +26,8 @@ bs up # Switch to `feature`
 The filled marker identifies the branch checked out in this worktree. Run
 `bs ls` again after `bs up` to see it move to `feature`.
 
+Run `bs sync` to update trunk.
+
 ### Create a branch
 
 From `trunk` or a tracked stack tip, create and switch to a child branch. Any
