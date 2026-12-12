@@ -19,6 +19,41 @@ pub(super) struct StackState {
     pub(super) edges: Vec<Edge>,
 }
 
+impl StackState {
+    pub(super) fn chains(&self) -> Vec<Vec<&Edge>> {
+        let children: HashMap<_, _> = self
+            .edges
+            .iter()
+            .filter(|edge| edge.parent != self.trunk)
+            .map(|edge| (&edge.parent, edge))
+            .collect();
+        self.edges
+            .iter()
+            .filter(|edge| edge.parent == self.trunk)
+            .map(|root| {
+                std::iter::successors(Some(root), |edge| children.get(&edge.child).copied())
+                    .collect()
+            })
+            .collect()
+    }
+}
+
+pub(super) struct Inspection {
+    pub(super) tips: HashMap<String, crate::git::BranchTip>,
+    pub(super) stale: BTreeSet<String>,
+}
+
+impl Inspection {
+    pub(super) fn require_fresh(&self) -> GitResult<()> {
+        if let Some(child) = self.stale.first() {
+            return Err(format!(
+                "stale tracked stacks metadata: cutoff for `{child}` is missing or not reachable from its child"
+            ));
+        }
+        Ok(())
+    }
+}
+
 pub(super) fn get_state_paths() -> GitResult<(PathBuf, PathBuf)> {
     let common_dir =
         crate::git::run_git(&["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
@@ -76,13 +111,37 @@ fn is_local_ref(reference: &str) -> bool {
 }
 
 pub(super) fn validate_state(state: &StackState) -> GitResult<()> {
+    inspect_state(state)?.require_fresh()
+}
+
+pub(super) fn inspect_state(state: &StackState) -> GitResult<Inspection> {
     let format = crate::git::run_git(&["rev-parse", "--show-object-format=storage"])?;
     let oid_length = match strip_line_ending(&format) {
         "sha1" => 40,
         "sha256" => 64,
         _ => return Err("unsupported Git object storage format".to_owned()),
     };
-    crate::git::resolve_reference(&state.trunk)?;
+    let mut tips = HashMap::new();
+    tips.insert(
+        state.trunk.clone(),
+        crate::git::resolve_reference(&state.trunk)?,
+    );
+    let mut stale = BTreeSet::new();
+    for edge in &state.edges {
+        validate_oid(&edge.cutoff, oid_length)?;
+        let child = crate::git::resolve_reference(&edge.child)?;
+        if !crate::git::has_cutoff_commit(&edge.cutoff)?
+            || !crate::git::is_ancestor(&edge.cutoff, &child.oid)?
+        {
+            stale.insert(edge.child.clone());
+        }
+        tips.insert(edge.child.clone(), child);
+    }
+    validate_graph(state)?;
+    Ok(Inspection { tips, stale })
+}
+
+pub(super) fn validate_graph(state: &StackState) -> GitResult<()> {
     let parents: HashMap<_, _> = state
         .edges
         .iter()
@@ -93,7 +152,6 @@ pub(super) fn validate_state(state: &StackState) -> GitResult<()> {
         if edge.child == state.trunk || edge.child == edge.parent {
             return Err("malformed tracked stacks metadata: invalid child or self edge".to_owned());
         }
-        let child_oid = crate::git::resolve_reference(&edge.child)?.oid;
         if edge.parent != state.trunk && !occupied_parents.insert(edge.parent.as_str()) {
             return Err(
                 "malformed tracked stacks metadata: parent has multiple children".to_owned(),
@@ -101,14 +159,6 @@ pub(super) fn validate_state(state: &StackState) -> GitResult<()> {
         }
         if edge.parent != state.trunk && !parents.contains_key(edge.parent.as_str()) {
             return Err("malformed tracked stacks metadata: dangling non-trunk parent".to_owned());
-        }
-        validate_oid(&edge.cutoff, oid_length)?;
-        crate::git::ensure_commit(&edge.cutoff)?;
-        if !crate::git::is_ancestor(&edge.cutoff, &child_oid)? {
-            return Err(format!(
-                "stale tracked stacks metadata: cutoff for `{}` is not reachable from its child",
-                edge.child
-            ));
         }
     }
     for edge in &state.edges {

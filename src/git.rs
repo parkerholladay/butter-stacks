@@ -1,4 +1,7 @@
-use std::process::{Command, ExitStatus, Output};
+use std::{
+    io::Write,
+    process::{Command, ExitStatus, Output, Stdio},
+};
 
 type GitResult<T> = Result<T, String>;
 
@@ -46,6 +49,13 @@ pub(super) fn run_git_output_at(
     cwd: Option<&std::path::Path>,
     args: &[&str],
 ) -> Result<GitOutput, String> {
+    git_command(cwd, args)
+        .output()
+        .map(GitOutput::from)
+        .map_err(|error| format!("could not run Git: {error}"))
+}
+
+fn git_command(cwd: Option<&std::path::Path>, args: &[&str]) -> Command {
     let mut command = Command::new("git");
     command.args(args);
     if let Some(cwd) = cwd {
@@ -58,10 +68,7 @@ pub(super) fn run_git_output_at(
         .env("GIT_NO_LAZY_FETCH", "1")
         .env("GIT_ALLOW_PROTOCOL", "")
         .env("GIT_TERMINAL_PROMPT", "0");
-    let output = command
-        .output()
-        .map_err(|error| format!("could not run Git: {error}"))?;
-    Ok(GitOutput::from(output))
+    command
 }
 
 pub(super) fn require_supported_version() -> Result<(), String> {
@@ -131,16 +138,42 @@ fn supports_git_version(value: &str) -> bool {
 
 pub(super) fn is_ancestor(ancestor_oid: &str, descendant_oid: &str) -> GitResult<bool> {
     let output = run_git_output(&["merge-base", "--is-ancestor", ancestor_oid, descendant_oid])?;
-    if output.status.success() {
-        return Ok(true);
-    }
-    if output.status.code() == Some(1) {
-        return Ok(false);
+    if output.stderr.is_empty() && output.stdout.is_empty() {
+        match output.status.code() {
+            Some(0) => return Ok(true),
+            Some(1) => return Ok(false),
+            _ => {}
+        }
     }
     Err(format!(
         "could not check local commit ancestry: {}",
         String::from_utf8_lossy(&output.stderr).trim()
     ))
+}
+
+pub(super) fn has_cutoff_commit(oid: &str) -> GitResult<bool> {
+    // Unlike cat-file -t, batch-check reports absence separately from command failure.
+    let mut child = git_command(None, &["cat-file", "--batch-check=%(objecttype)"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("could not run Git: {error}"))?;
+    let sent = writeln!(child.stdin.take().unwrap(), "{oid}");
+    let output = child
+        .wait_with_output()
+        .map_err(|error| error.to_string())?;
+    if sent.is_err() || !output.status.success() || !output.stderr.is_empty() {
+        return Err(format!(
+            "could not inspect cutoff `{oid}`: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    match output.stdout.as_slice() {
+        b"commit\n" => Ok(true),
+        line if line == format!("{oid} missing\n").as_bytes() => Ok(false),
+        _ => Err(format!("object `{oid}` is not a commit")),
+    }
 }
 
 pub(super) fn resolve_branch(name: &str) -> GitResult<BranchTip> {

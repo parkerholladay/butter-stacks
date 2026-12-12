@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, fs, io};
+use std::{fs, io};
 
 use crate::git;
 
@@ -53,7 +53,7 @@ pub(super) fn list_stacks(style: ListStyle) -> Result<(), String> {
         Err(error) => return Err(format!("could not read tracked stacks metadata: {error}")),
     };
     let state = crate::stack::parse_state(&bytes)?;
-    crate::stack::validate_state(&state)?;
+    let inspection = crate::stack::inspect_state(&state)?;
     if state.edges.is_empty() {
         println!("No tracked stacks.");
         return Ok(());
@@ -76,22 +76,14 @@ pub(super) fn list_stacks(style: ListStyle) -> Result<(), String> {
         ));
     };
 
-    let mut roots = Vec::new();
-    let mut children = BTreeMap::new();
-    for edge in &state.edges {
-        if edge.parent == state.trunk {
-            roots.push(edge);
-        } else {
-            children.insert(&edge.parent, edge);
-        }
-    }
+    let chains = state.chains();
+    let mut warnings = Vec::new();
     let mut lines: Vec<Vec<DisplaySegment>> = Vec::new();
     let mut prefix = Vec::new();
-    for (lane, &root) in roots.iter().enumerate() {
-        let chain = std::iter::successors(Some(root), |edge| children.get(&edge.child).copied())
-            .collect::<Vec<_>>();
-        let padding = " ".repeat((roots.len() - lane - 1) * 2);
-        for edge in chain.into_iter().rev() {
+    for (lane, chain) in chains.iter().enumerate() {
+        let padding = " ".repeat((chains.len() - lane - 1) * 2);
+        let mut affected = Vec::new();
+        for edge in chain.iter().rev() {
             let branch = &edge.child;
             let mut row = prefix.clone();
             row.push((
@@ -103,7 +95,9 @@ pub(super) fn list_stacks(style: ListStyle) -> Result<(), String> {
                 format!(" {padding}{}", get_short_branch_name(branch)),
             ));
             lines.push(row);
-            if style == ListStyle::Long {
+            if inspection.stale.contains(branch) {
+                affected.push(get_short_branch_name(branch));
+            } else if style == ListStyle::Long {
                 for (oid, subject) in get_branch_commits(&edge.cutoff, branch)? {
                     let mut detail = prefix.clone();
                     detail.push((Some(lane), format!("│ {padding}")));
@@ -112,6 +106,13 @@ pub(super) fn list_stacks(style: ListStyle) -> Result<(), String> {
                 }
             }
         }
+        if let Some(branch) = affected.first() {
+            let quoted = branch.replace('\'', "'\\''");
+            warnings.push(format!(
+                "missing or unreachable cutoff for {}; run bs track --refresh '{quoted}'",
+                affected.join(", ")
+            ));
+        }
         prefix.push((Some(lane), "│ ".to_owned()));
     }
     let mut trunk = vec![(
@@ -119,13 +120,13 @@ pub(super) fn list_stacks(style: ListStyle) -> Result<(), String> {
         format!(
             "{}{}",
             get_marker(current_ref.as_deref(), &state.trunk),
-            if roots.len() == 1 { " " } else { "" }
+            if chains.len() == 1 { " " } else { "" }
         ),
     )];
-    for lane in 1..roots.len() {
+    for lane in 1..chains.len() {
         trunk.push((
             Some(lane),
-            if lane + 1 == roots.len() {
+            if lane + 1 == chains.len() {
                 "─┘ ".to_owned()
             } else {
                 "─┴".to_owned()
@@ -152,6 +153,12 @@ pub(super) fn list_stacks(style: ListStyle) -> Result<(), String> {
             }
         }
         println!();
+    }
+    if !warnings.is_empty() {
+        return Err(format!(
+            "stale tracked stacks metadata: {}",
+            warnings.join("\n")
+        ));
     }
     Ok(())
 }
