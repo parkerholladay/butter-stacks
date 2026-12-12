@@ -39,7 +39,7 @@ pub(super) fn parse_args(command: &str, args: &[String]) -> Result<NavigationArg
             selected_root: None,
         });
     }
-    if matches!(command, "up" | "top" | "bottom")
+    if matches!(command, "up" | "top" | "bottom" | "restack")
         && args.len() == 1
         && matches!(args[0].as_str(), "-h" | "--help")
     {
@@ -47,7 +47,9 @@ pub(super) fn parse_args(command: &str, args: &[String]) -> Result<NavigationArg
     }
     if args.len() == 2 && args[0] == "--stack" {
         if command == "down" {
-            return Err("`--stack` is supported only by `up`, `top`, and `bottom`".to_owned());
+            return Err(
+                "`--stack` is supported only by `up`, `top`, `bottom`, and `restack`".to_owned(),
+            );
         }
         let root = args[1].as_str();
         if root.is_empty() || root.starts_with('-') {
@@ -577,7 +579,7 @@ impl OsStrBytes for std::ffi::OsStr {
     }
 }
 
-fn is_symbolic_branch(reference: &str) -> Result<bool, String> {
+pub(super) fn is_symbolic_branch(reference: &str) -> Result<bool, String> {
     let output = git::run_git_output(&["symbolic-ref", "--quiet", "--no-recurse", reference])?;
     if output.status.success() {
         return Ok(true);
@@ -596,7 +598,7 @@ fn strip_line_ending(value: &str) -> &str {
     value.strip_suffix('\r').unwrap_or(value)
 }
 
-fn bash_quote(value: &str) -> String {
+pub(super) fn bash_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 

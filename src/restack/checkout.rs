@@ -1,0 +1,211 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+};
+
+use super::{Result, git};
+
+pub(super) fn require_clean() -> Result<()> {
+    crate::create::ensure_no_operation_files()?;
+    if !paths(&[
+        "status",
+        "--porcelain",
+        "-z",
+        "--untracked-files=no",
+        "--ignore-submodules=none",
+    ])?
+    .is_empty()
+    {
+        return Err("tracked changes; commit or stash them before restacking".into());
+    }
+    Ok(())
+}
+
+fn paths(args: &[&str]) -> Result<Vec<u8>> {
+    let output = git::run_git_output(args)?;
+    if !output.status.success() {
+        return Err(format!(
+            "cannot inspect checkout: {}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    Ok(output.stdout)
+}
+
+fn filenames(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
+    bytes.split(|b| *b == 0).filter(|path| !path.is_empty())
+}
+
+fn staged() -> Result<Vec<u8>> {
+    paths(&[
+        "diff",
+        "--cached",
+        "--raw",
+        "--no-abbrev",
+        "--no-relative",
+        "--no-renames",
+        "-z",
+        "HEAD",
+        "--",
+    ])
+}
+
+pub(super) fn record_pause(dir: &Path) -> Result<()> {
+    fs::write(dir.join("butter-pause"), staged()?)
+        .map_err(|e| format!("cannot record paused paths: {e}. {}", super::RECOVERY))
+}
+
+pub(super) fn protect_abort(dir: &Path) -> Result<()> {
+    // Git's actual unmerged paths may differ from the patch after a rename.
+    // Auto-staged paths are safe to discard only if their entries haven't changed.
+    let saved = fs::read(dir.join("butter-pause"))
+        .map_err(|e| format!("cannot verify paused paths: {e}. {}", super::RECOVERY))?;
+    let mut fields = filenames(&saved);
+    let mut original = BTreeMap::new();
+    while let Some(info) = fields.next() {
+        original.insert(fields.next().ok_or("invalid paused paths")?, info);
+    }
+    let current = staged()?;
+    let mut fields = filenames(&current);
+    let unstaged = paths(&[
+        "diff",
+        "--name-only",
+        "--no-relative",
+        "--no-renames",
+        "-z",
+        "--",
+    ])?;
+    let mut changed: BTreeSet<_> = filenames(&unstaged).collect();
+    while let Some(info) = fields.next() {
+        let path = fields.next().ok_or("invalid staged paths")?;
+        if original.get(path) != Some(&info) {
+            changed.insert(path);
+        }
+    }
+    for path in changed {
+        if !original.get(path).is_some_and(|info| info.ends_with(b" U")) {
+            return Err(format!(
+                "aborting could discard changes to {}; inspect `git status` and save unrelated edits first",
+                String::from_utf8_lossy(path)
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn collision(path: &[u8]) -> String {
+    format!(
+        "local file collision at {}; move local files aside and retry",
+        String::from_utf8_lossy(path)
+    )
+}
+
+pub(super) fn protect_files(tree: &str, replay: Option<(&str, &str)>) -> Result<()> {
+    // Without exclude rules, --others includes ignored files too. Git's rebase
+    // resets can overwrite either kind, even on the way to the final tree.
+    let files = paths(&["ls-files", "--others", "--full-name", "-z", "--", ":/"])?;
+    if files.is_empty() {
+        return Ok(());
+    }
+    let local: BTreeSet<_> = filenames(&files).collect();
+    let check = |path: &[u8]| {
+        let mut prefix = path.to_vec();
+        prefix.push(b'/');
+        let descendant = local.range(prefix.as_slice()..).next();
+        if local.contains(path)
+            || descendant.is_some_and(|p| p.starts_with(&prefix))
+            || path
+                .iter()
+                .enumerate()
+                .any(|(i, b)| *b == b'/' && local.contains(&path[..i]))
+        {
+            return Err(collision(path));
+        }
+        Ok(())
+    };
+    let destination = paths(&["ls-tree", "--full-tree", "-r", "--name-only", "-z", tree])?;
+    for path in filenames(&destination) {
+        check(path)?;
+    }
+    if let Some((base, tip)) = replay {
+        let range = format!("{base}..{tip}");
+        let patch = paths(&[
+            "log",
+            "--format=",
+            "--no-relative",
+            "--no-renames",
+            "--name-only",
+            "-z",
+            &range,
+            "--",
+        ])?;
+        for path in filenames(&patch) {
+            check(path)?;
+        }
+        let dirs = move_destinations(base, tree, &range)?;
+        if !dirs.is_empty() {
+            let head = paths(&["ls-tree", "--full-tree", "-r", "--name-only", "-z", "HEAD"])?;
+            let index = paths(&["ls-files", "--cached", "--full-name", "-z", "--", ":/"])?;
+            // A move can carry a path introduced by either side, a previous
+            // move or a staged resolution. Don't project chains of renames.
+            let components: BTreeSet<_> = [&destination, &patch, &head, &index]
+                .into_iter()
+                .flat_map(|bytes| filenames(bytes))
+                .flat_map(|path| path.split(|b| *b == b'/'))
+                .collect();
+            for path in local {
+                let mut start = 0;
+                for part in path.split(|b| *b == b'/') {
+                    if dirs.contains(&path[..start]) && components.contains(part) {
+                        return Err(collision(path));
+                    }
+                    start += part.len() + 1;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn directory(path: &[u8]) -> &[u8] {
+    &path[..path.iter().rposition(|b| *b == b'/').map_or(0, |i| i + 1)]
+}
+
+fn move_destinations(base: &str, tree: &str, range: &str) -> Result<BTreeSet<Vec<u8>>> {
+    let mut directories = BTreeSet::new();
+    let options = [
+        "--no-relative",
+        "-M",
+        "--diff-filter=R",
+        "--name-status",
+        "-z",
+    ];
+    for (command, revisions) in [
+        ("diff", [base, tree]),
+        ("log", ["--format=", range]),
+        ("diff", ["--cached", base]),
+    ] {
+        let args = [&[command][..], &options, &revisions, &["--"]].concat();
+        let renames = paths(&args)?;
+        let mut records = filenames(&renames);
+        while records.next().is_some() {
+            let mut from = directory(records.next().ok_or("missing rename source")?);
+            let mut to = directory(records.next().ok_or("missing rename destination")?);
+            while from != to && !from.is_empty() {
+                directories.insert(to.to_vec());
+                if to.is_empty() {
+                    break;
+                }
+                let old_parent = directory(&from[..from.len() - 1]);
+                let new_parent = directory(&to[..to.len() - 1]);
+                if from[old_parent.len()..] != to[new_parent.len()..] {
+                    break;
+                }
+                from = old_parent;
+                to = new_parent;
+            }
+        }
+    }
+    Ok(directories)
+}

@@ -330,23 +330,29 @@ fn ensure_no_operation() -> Result<(), String> {
     Ok(())
 }
 
-fn ensure_no_operation_files() -> Result<(), String> {
+pub(super) fn ensure_no_operation_files() -> Result<(), String> {
     let git_dir = git_path(&["rev-parse", "--path-format=absolute", "--git-dir"])?;
     ensure_no_operation_at(&git_dir)
 }
 
 fn ensure_no_operation_at(git_dir: &Path) -> Result<(), String> {
+    if git_dir.join("rebase-merge").exists() {
+        return Err("a Git rebase operation is in progress; inspect `git status` first".to_owned());
+    }
+    ensure_no_other_operation(git_dir)
+}
+
+pub(super) fn ensure_no_other_operation(git_dir: &Path) -> Result<(), String> {
     for name in [
         "MERGE_HEAD",
         "CHERRY_PICK_HEAD",
         "REVERT_HEAD",
         "BISECT_LOG",
         "rebase-apply",
-        "rebase-merge",
         "sequencer",
     ] {
         if git_dir.join(name).exists() {
-            return Err("cannot create while a Git operation is in progress".to_owned());
+            return Err("a Git operation is in progress; inspect `git status` first".to_owned());
         }
     }
     Ok(())
