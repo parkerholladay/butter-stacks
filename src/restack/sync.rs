@@ -1,3 +1,4 @@
+use crate::upstream::Upstream;
 use std::process::Command;
 
 use super::{
@@ -155,43 +156,7 @@ fn fast_forward(trunk: &git::BranchTip, fetched: &str, original: &str) -> Result
     }
 }
 
-struct Upstream {
-    remote: String,
-    base: String,
-    repo: Option<String>,
-}
-
-fn config(key: &str) -> Result<Option<String>> {
-    let output = git::run_git_output(&["config", "--get-all", key])?;
-    if output.status.code() == Some(1) {
-        return Ok(None);
-    }
-    let text = String::from_utf8(output.stdout).map_err(|e| e.to_string())?;
-    if !output.status.success() || text.lines().count() != 1 {
-        return Err(format!("check `{key}`; expected one upstream value"));
-    }
-    Ok(Some(text.lines().next().unwrap().to_owned()))
-}
-
 impl Upstream {
-    fn resolve(trunk: &str) -> Result<Self> {
-        let key = format!("branch.{}", short(trunk));
-        let remote = config(&format!("{key}.remote"))?.unwrap_or_else(|| "origin".into());
-        let reference = config(&format!("{key}.merge"))?.unwrap_or_else(|| trunk.into());
-        run_git(&["check-ref-format", &reference])?;
-        let base = reference
-            .strip_prefix("refs/heads/")
-            .ok_or("set trunk's upstream to a remote branch")?
-            .to_owned();
-        let url = run_git(&["remote", "get-url", "--", &remote])
-            .map_err(|e| format!("{e}; configure trunk's upstream or origin before fetching"))?;
-        Ok(Self {
-            remote,
-            base,
-            repo: github_repo(url.trim_end()),
-        })
-    }
-
     fn fetch(&self) -> Result<String> {
         let output = git::run_git_output(&[
             "fetch",
@@ -248,29 +213,6 @@ impl Upstream {
             return Ok(index);
         }
         Ok(chain.len())
-    }
-}
-
-fn github_repo(url: &str) -> Option<String> {
-    let path = [
-        "https://github.com/",
-        "git@github.com:",
-        "ssh://git@github.com/",
-        "ssh://git@github.com:22/",
-    ]
-    .into_iter()
-    .find_map(|prefix| url.strip_prefix(prefix))?
-    .trim_end_matches('/');
-    let path = path.strip_suffix(".git").unwrap_or(path);
-    let (owner, repo) = path.split_once('/')?;
-    if [owner, repo].iter().all(|s| {
-        !s.is_empty()
-            && s.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
-    }) {
-        Some(format!("github.com/{path}"))
-    } else {
-        None
     }
 }
 
