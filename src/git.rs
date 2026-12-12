@@ -64,7 +64,7 @@ pub(super) fn git_command(cwd: Option<&std::path::Path>, args: &[&str]) -> Comma
     for selector in INHERITED_SELECTORS {
         command.env_remove(selector);
     }
-    if args.first() != Some(&"fetch") {
+    if !matches!(args.first(), Some(&"fetch" | &"push")) {
         command.env("GIT_ALLOW_PROTOCOL", "");
     }
     command

@@ -12,6 +12,9 @@ use std::{
 mod repair;
 #[path = "cli/restack.rs"]
 mod restack;
+#[cfg(unix)]
+#[path = "cli/submit.rs"]
+mod submit;
 #[path = "cli/sync.rs"]
 mod sync;
 
