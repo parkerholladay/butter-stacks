@@ -46,6 +46,14 @@ bs create feature/login
 
 If the destination is checked out elsewhere, `bs` can suggest a `cd` command.
 
+## Restacking
+
+| Command       | Action                                        |
+| ------------- | --------------------------------------------- |
+| `bs restack`  | Rebase each branch onto its parent, bottom up |
+| `bs continue` | Resume after staging conflict resolutions     |
+| `bs abort`    | Cancel only the current rebase                |
+
 ## Installing
 
 Download the prebuilt archive for your system from

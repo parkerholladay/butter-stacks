@@ -10,6 +10,8 @@ use std::{
 
 #[path = "cli/repair.rs"]
 mod repair;
+#[path = "cli/restack.rs"]
+mod restack;
 
 static NEXT_FIXTURE: AtomicUsize = AtomicUsize::new(0);
 

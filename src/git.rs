@@ -55,7 +55,7 @@ pub(super) fn run_git_output_at(
         .map_err(|error| format!("could not run Git: {error}"))
 }
 
-fn git_command(cwd: Option<&std::path::Path>, args: &[&str]) -> Command {
+pub(super) fn git_command(cwd: Option<&std::path::Path>, args: &[&str]) -> Command {
     let mut command = Command::new("git");
     command.args(args);
     if let Some(cwd) = cwd {
