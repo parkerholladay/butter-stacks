@@ -1,0 +1,471 @@
+use super::{Fixture, fs};
+
+fn git(f: &Fixture, args: &[&str]) -> String {
+    String::from_utf8(f.run_git(&f.root.join("repo"), args).stdout)
+        .unwrap()
+        .trim_end()
+        .into()
+}
+
+fn bs(f: &Fixture, args: &[&str]) -> String {
+    let output = f.run_butter(&f.root.join("repo"), args);
+    assert!(
+        output.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+fn reject(f: &Fixture, args: &[&str]) -> String {
+    let output = f.run_butter(&f.root.join("repo"), args);
+    assert!(!output.status.success(), "{args:?}");
+    String::from_utf8(output.stderr).unwrap()
+}
+
+fn oid(f: &Fixture, name: &str) -> String {
+    git(f, &["rev-parse", name])
+}
+
+fn rows(f: &Fixture) -> String {
+    fs::read_to_string(f.root.join("repo/.git/butter-stacks")).unwrap()
+}
+
+fn setup() -> Fixture {
+    let f = Fixture::new();
+    f.create_checkout(&f.root.join("repo"));
+    git(&f, &["config", "user.name", "Butter"]);
+    git(&f, &["config", "user.email", "test@example.invalid"]);
+    bs(&f, &["init", "trunk"]);
+    for branch in ["other", "a", "b", "c"] {
+        bs(&f, &["create", branch, "--no-interactive"]);
+        commit(&f, branch, branch);
+        if branch == "other" {
+            git(&f, &["switch", "trunk"]);
+        } else if branch == "a" {
+            commit(&f, "extra", "second");
+        }
+    }
+    git(&f, &["clone", "-q", "-b", "trunk", ".", "../upstream"]);
+    git(&f, &["remote", "add", "origin", "../upstream"]);
+    remote(&f, &["config", "user.name", "Butter"]);
+    remote(&f, &["config", "user.email", "test@example.invalid"]);
+    f
+}
+
+fn commit(f: &Fixture, path: &str, text: &str) {
+    fs::write(f.root.join("repo").join(path), text).unwrap();
+    git(f, &["add", path]);
+    git(f, &["commit", "-m", text]);
+}
+
+fn remote(f: &Fixture, args: &[&str]) -> String {
+    String::from_utf8(f.run_git(&f.root.join("upstream"), args).stdout)
+        .unwrap()
+        .trim_end()
+        .into()
+}
+
+fn land(f: &Fixture, branch: &str) {
+    remote(
+        f,
+        &["merge", "--no-ff", "--no-edit", &format!("origin/{branch}")],
+    );
+}
+
+fn assert_survivors(f: &Fixture) {
+    assert_eq!(oid(f, "b^"), oid(f, "trunk"));
+    assert_eq!(oid(f, "c^"), oid(f, "b"));
+    assert_eq!(git(f, &["log", "--format=%s", "trunk..c"]), "c\nb");
+    for (child, parent) in [("b", "trunk"), ("c", "b")] {
+        assert!(rows(f).contains(&format!(
+            "refs/heads/{child}\trefs/heads/{parent}\t{}\n",
+            oid(f, parent)
+        )));
+    }
+    let listing = bs(f, &["ls", "--long"]);
+    assert!(
+        listing.contains("other") && !listing.contains("second"),
+        "{listing}"
+    );
+}
+
+#[test]
+fn selects_from_trunk_and_fetches_only_the_configured_upstream() {
+    let f = setup();
+    remote(&f, &["switch", "-c", "main"]);
+    remote(&f, &["commit", "--allow-empty", "-m", "advance"]);
+    remote(&f, &["tag", "unexpected"]);
+    git(&f, &["remote", "rename", "origin", "source"]);
+    git(&f, &["config", "branch.trunk.remote", "source"]);
+    git(&f, &["config", "branch.trunk.merge", "refs/heads/main"]);
+    git(&f, &["config", "fetch.prune", "true"]);
+    git(&f, &["update-ref", "refs/remotes/source/keep", "c"]);
+    let before = rows(&f);
+    let c = oid(&f, "c");
+
+    assert!(bs(&f, &["--help"]).contains("sync"));
+    assert!(bs(&f, &["sync", "--help"]).contains("--stack"));
+    assert!(reject(&f, &["sync", "--stack", "a"]).contains("trunk"));
+    git(&f, &["switch", "trunk"]);
+    assert!(reject(&f, &["sync"]).contains("--stack"));
+    assert!(reject(&f, &["sync", "--stack", "b"]).contains("root"));
+    bs(&f, &["sync", "--stack", "a"]);
+
+    assert_eq!(oid(&f, "HEAD"), remote(&f, &["rev-parse", "main"]));
+    assert_eq!(rows(&f), before);
+    assert_eq!(oid(&f, "c"), c);
+    assert_eq!(git(&f, &["tag"]), "");
+    assert_eq!(oid(&f, "source/keep"), c);
+    assert!(!git(&f, &["branch", "-r"]).contains("source/c"));
+}
+
+#[test]
+fn preserves_divergent_trunk_and_stack_on_failure() {
+    let f = setup();
+    land(&f, "a");
+    git(&f, &["switch", "trunk"]);
+    commit(&f, "local", "local");
+    git(&f, &["switch", "a"]);
+    let before = (rows(&f), git(&f, &["show-ref"]));
+
+    assert!(reject(&f, &["sync"]).contains("fast-forward"));
+    git(&f, &["remote", "set-url", "origin", "../missing"]);
+    assert!(reject(&f, &["sync"]).contains("fetch"));
+
+    assert_eq!(before, (rows(&f), git(&f, &["show-ref"])));
+    assert_eq!(git(&f, &["branch", "--show-current"]), "a");
+}
+
+#[test]
+fn restores_the_starting_branch_when_git_rejects_an_unsigned_fast_forward() {
+    let f = setup();
+    land(&f, "a");
+    git(&f, &["config", "merge.verifySignatures", "true"]);
+    let before = (rows(&f), git(&f, &["show-ref"]));
+
+    let error = reject(&f, &["sync"]);
+
+    assert!(error.contains("signature"), "{error}");
+    assert_eq!(git(&f, &["branch", "--show-current"]), "c");
+    assert_eq!(before, (rows(&f), git(&f, &["show-ref"])));
+}
+
+#[test]
+fn replays_only_survivors_and_leaves_other_refs_and_remote_untouched() {
+    let f = setup();
+    land(&f, "a");
+    git(&f, &["config", "rebase.updateRefs", "true"]);
+    git(&f, &["config", "rebase.autoSquash", "true"]);
+    git(&f, &["branch", "keep", "b"]);
+    let refs = || {
+        [
+            oid(&f, "a"),
+            oid(&f, "other"),
+            oid(&f, "keep"),
+            remote(&f, &["show-ref"]),
+        ]
+    };
+    let before = refs();
+
+    bs(&f, &["sync"]);
+
+    assert_survivors(&f);
+    assert_eq!(refs(), before);
+    assert_eq!(git(&f, &["branch", "--show-current"]), "c");
+    let after = git(&f, &["show-ref"]);
+    bs(&f, &["sync"]);
+    assert_eq!(git(&f, &["show-ref"]), after);
+}
+
+#[test]
+fn untracks_multiple_or_all_landed_layers_without_deletion() {
+    for branch in ["b", "c"] {
+        let f = setup();
+        land(&f, branch);
+        git(&f, &["switch", "b"]);
+        let landed = oid(&f, branch);
+
+        bs(&f, &["sync"]);
+
+        assert_eq!(git(&f, &["branch", "--show-current"]), "b");
+        assert_eq!(oid(&f, branch), landed);
+        assert!(!rows(&f).contains("refs/heads/a\t"));
+        assert!(!rows(&f).contains("refs/heads/b\t"));
+        if branch == "b" {
+            assert_eq!(oid(&f, "c^"), oid(&f, "trunk"));
+        } else {
+            assert!(!rows(&f).contains("refs/heads/c\t"));
+        }
+    }
+}
+
+#[cfg(unix)]
+fn squash() -> Fixture {
+    use super::PermissionsExt;
+    let mut f = setup();
+    remote(&f, &["merge", "--squash", "origin/a"]);
+    remote(&f, &["commit", "-m", "squashed"]);
+    let bin = f.root.join("bin");
+    fs::create_dir(&bin).unwrap();
+    for (name, script) in [
+        (
+            "git",
+            r#"if [ "$*" = "remote get-url -- origin" ]; then echo git@github.com:org/project.git; exit; fi
+PATH=${PATH#*:} exec git "$@""#,
+        ),
+        (
+            "gh",
+            r#"test "$1 $2 $3 $4 $5 $7 $8 $9 ${10} ${11} ${12} ${13}" = 'pr list --repo github.com/org/project --head --base trunk --state merged --limit 2 --json' || exit 1
+test "${14}" = 'state,isCrossRepository,headRefName,baseRefName,headRefOid,mergeCommit' || exit 1
+test "${15}" = '--jq' && test -n "${16}" || exit 1
+case $6 in
+a) cat ../answer ;;
+b) exit 0 ;;
+*) exit 1 ;;
+esac"#,
+        ),
+    ] {
+        let path = bin.join(name);
+        fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    f.path =
+        std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&f.path))).unwrap();
+    f
+}
+
+#[cfg(unix)]
+#[test]
+fn verifies_squash_without_replaying_parent_commits() {
+    let f = squash();
+    let head = oid(&f, "a");
+    let merge = remote(&f, &["rev-parse", "trunk"]);
+    fs::write(f.root.join("upstream/a"), "post-merge change").unwrap();
+    remote(&f, &["commit", "-am", "follow-up"]);
+    fs::write(
+        f.root.join("answer"),
+        format!("MERGED\tfalse\ta\ttrunk\t{head}\t{merge}\n"),
+    )
+    .unwrap();
+
+    bs(&f, &["sync"]);
+
+    assert_survivors(&f);
+    assert_eq!(oid(&f, "a"), head);
+    assert_eq!(git(&f, &["show", "c:a"]), "post-merge change");
+    assert_eq!(oid(&f, "trunk"), remote(&f, &["rev-parse", "trunk"]));
+}
+
+#[cfg(unix)]
+#[test]
+fn rejects_failed_ambiguous_or_mismatched_squash_evidence() {
+    let f = squash();
+    let before = rows(&f);
+    let head = oid(&f, "a");
+    let merge = remote(&f, &["rev-parse", "trunk"]);
+    let valid = format!("MERGED\tfalse\ta\ttrunk\t{head}\t{merge}\n");
+
+    assert!(reject(&f, &["sync"]).contains("gh"));
+    for answer in [
+        valid.replace("MERGED", "CLOSED"),
+        valid.replace("false", "true"),
+        valid.replace("trunk", "other"),
+        valid.replace(&head, &oid(&f, "a^")),
+        valid.replace(&merge, &oid(&f, "c")),
+        valid.repeat(2),
+    ] {
+        fs::write(f.root.join("answer"), answer).unwrap();
+        assert!(reject(&f, &["sync"]).contains("a"));
+        assert_eq!(rows(&f), before);
+    }
+    fs::write(f.root.join("answer"), "").unwrap();
+    bs(&f, &["sync"]);
+    assert_eq!(rows(&f), before);
+}
+
+#[test]
+fn protects_unpublished_parent_work_and_stale_cutoffs() {
+    let f = setup();
+    land(&f, "a");
+    git(&f, &["switch", "a"]);
+    let before = rows(&f);
+    commit(&f, "local", "unpublished");
+    let local = oid(&f, "a");
+
+    assert!(reject(&f, &["sync"]).contains("local"));
+    assert_eq!(oid(&f, "a"), local);
+    git(&f, &["branch", "-f", "b", "other"]);
+    assert!(reject(&f, &["sync"]).contains("cutoff"));
+    assert_eq!(rows(&f), before);
+}
+
+#[test]
+fn refuses_a_reachable_cutoff_that_would_replay_landed_work() {
+    let f = setup();
+    land(&f, "a");
+    let before = rows(&f).replace(&oid(&f, "a"), &oid(&f, "a^"));
+    fs::write(f.root.join("repo/.git/butter-stacks"), &before).unwrap();
+    let b = oid(&f, "b");
+
+    let error = reject(&f, &["sync"]);
+
+    assert!(error.contains("cutoff") && error.contains("b"), "{error}");
+    assert_eq!(oid(&f, "b"), b);
+    assert_eq!(rows(&f), before);
+}
+
+#[test]
+fn refuses_to_drop_unlanded_work_after_a_parent_rewind() {
+    let f = setup();
+    git(&f, &["branch", "-f", "a", "a^"]);
+    remote(&f, &["merge", "--ff-only", "origin/a^"]);
+    let before = rows(&f);
+    let b = oid(&f, "b");
+
+    let error = reject(&f, &["sync"]);
+
+    assert!(error.contains("cutoff") && error.contains("b"), "{error}");
+    assert_eq!(oid(&f, "b"), b);
+    assert_eq!(rows(&f), before);
+}
+
+#[test]
+fn preserves_unpublished_parent_work_when_a_divergent_replacement_lands() {
+    let f = setup();
+    git(&f, &["switch", "other"]);
+    commit(&f, "unpublished", "local only");
+    bs(&f, &["create", "child", "--no-interactive"]);
+    commit(&f, "child", "child work");
+    git(&f, &["branch", "-f", "other", "other^"]);
+    git(&f, &["switch", "other"]);
+    commit(&f, "replacement", "different work");
+    git(&f, &["switch", "child"]);
+    remote(&f, &["fetch", "origin", "other"]);
+    remote(&f, &["merge", "--ff-only", "FETCH_HEAD"]);
+    let before = rows(&f);
+    let child = oid(&f, "child");
+
+    let error = reject(&f, &["sync"]);
+
+    assert!(
+        error.contains("cutoff for child") && error.contains("reconcile"),
+        "{error}"
+    );
+    assert_eq!(oid(&f, "child"), child);
+    assert_eq!(git(&f, &["branch", "--show-current"]), "child");
+    assert_eq!(
+        fs::read(f.root.join("repo/unpublished")).unwrap(),
+        b"local only"
+    );
+    assert_eq!(rows(&f), before);
+}
+
+#[test]
+fn validates_the_surviving_range_against_its_new_parent_before_untracking() {
+    let f = setup();
+    git(&f, &["switch", "a"]);
+    git(&f, &["merge", "--no-ff", "--no-edit", "other"]);
+    git(&f, &["branch", "-f", "b", "HEAD"]);
+    git(&f, &["switch", "b"]);
+    commit(&f, "content", "survivor");
+    remote(&f, &["fetch", "origin", "a"]);
+    land(&f, "a");
+    let before = rows(&f);
+
+    let error = reject(&f, &["sync"]);
+
+    assert!(
+        error.contains("non-linear") || error.contains("cutoff"),
+        "{error}"
+    );
+    assert_eq!(rows(&f), before);
+}
+
+#[test]
+fn empty_root_is_not_evidence_of_landing() {
+    let f = setup();
+    git(&f, &["switch", "trunk"]);
+    bs(&f, &["create", "empty", "--no-interactive"]);
+    let before = rows(&f);
+
+    bs(&f, &["sync"]);
+
+    assert_eq!(rows(&f), before);
+}
+
+#[test]
+fn respects_operations_local_files_and_occupied_worktrees() {
+    let f = setup();
+    land(&f, "a");
+    let before = rows(&f);
+    let trunk = oid(&f, "trunk");
+    let marker = f.root.join("repo/.git/MERGE_HEAD");
+    fs::write(&marker, &trunk).unwrap();
+    assert!(reject(&f, &["sync"]).contains("git status"));
+    fs::remove_file(marker).unwrap();
+    git(&f, &["worktree", "add", "../linked", "trunk"]);
+    assert!(reject(&f, &["sync"]).contains("linked"));
+    assert_eq!(oid(&f, "trunk"), trunk);
+    git(&f, &["worktree", "remove", "../linked"]);
+    git(&f, &["switch", "trunk"]);
+    fs::write(f.root.join("repo/.git/info/exclude"), "extra\n").unwrap();
+    fs::write(f.root.join("repo/extra"), "mine").unwrap();
+
+    assert!(reject(&f, &["sync", "--stack", "a"]).contains("extra"));
+
+    assert_eq!(fs::read(f.root.join("repo/extra")).unwrap(), b"mine");
+    assert_eq!(rows(&f), before);
+    assert_eq!(oid(&f, "trunk"), trunk);
+}
+
+#[test]
+fn resumes_from_saved_cutoff_after_checkout_is_blocked() {
+    let f = setup();
+    land(&f, "a");
+    git(&f, &["switch", "a"]);
+    git(&f, &["worktree", "add", "../linked", "b"]);
+
+    let error = reject(&f, &["sync"]);
+
+    assert!(
+        error.contains("bs restack") && error.contains("linked"),
+        "{error}"
+    );
+    assert!(rows(&f).contains(&format!("refs/heads/b\trefs/heads/trunk\t{}", oid(&f, "a"))));
+    git(&f, &["worktree", "remove", "../linked"]);
+    git(&f, &["switch", "b"]);
+    bs(&f, &["restack"]);
+    assert_survivors(&f);
+}
+
+#[test]
+fn continues_or_aborts_conflict_and_restores_untracked_landed_checkout() {
+    for action in ["continue", "abort"] {
+        let f = setup();
+        land(&f, "a");
+        fs::write(f.root.join("upstream/b"), "incoming").unwrap();
+        remote(&f, &["add", "b"]);
+        remote(&f, &["commit", "-m", "conflict"]);
+        git(&f, &["switch", "a"]);
+        let before = [oid(&f, "b"), oid(&f, "c")];
+        assert!(reject(&f, &["sync"]).contains("bs continue"));
+        if action == "continue" {
+            fs::write(f.root.join("repo/b"), "resolution").unwrap();
+            git(&f, &["add", "b"]);
+        }
+
+        bs(&f, &[action]);
+
+        assert_eq!(git(&f, &["branch", "--show-current"]), "a");
+        if action == "continue" {
+            assert_survivors(&f);
+            assert_eq!(git(&f, &["show", "c:b"]), "resolution");
+        } else {
+            assert_eq!([oid(&f, "b"), oid(&f, "c")], before);
+            assert!(
+                rows(&f).contains(&format!("refs/heads/b\trefs/heads/trunk\t{}", oid(&f, "a")))
+            );
+        }
+    }
+}

@@ -11,6 +11,7 @@ use crate::{
 };
 
 mod checkout;
+mod sync;
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -31,14 +32,16 @@ fn load() -> Result<StackState> {
     stack::parse_state(&bytes)
 }
 
-pub(super) fn start(root: Option<&str>) -> Result<()> {
+pub(super) fn start(command: &str, root: Option<&str>) -> Result<()> {
     checkout::require_clean()?;
     let state = load()?;
     let original = current()?;
     let inspection = stack::inspect_state(&state)?;
     let chain = match (original == state.trunk, root) {
         (true, None) => {
-            return Err("on trunk select a stack with `bs restack --stack <root>`".into());
+            return Err(format!(
+                "on trunk select a stack with `bs {command} --stack <root>`"
+            ));
         }
         (false, Some(_)) => return Err("use --stack only from trunk".into()),
         (true, Some(name)) => state
@@ -52,11 +55,21 @@ pub(super) fn start(root: Option<&str>) -> Result<()> {
             .find(|c| c.iter().any(|e| e.child == original))
             .ok_or("switch to a tracked branch or run `bs track`")?,
     };
+    if command == "sync" {
+        return sync::run(&state, &chain, inspection, &original);
+    }
     validate_chain(&chain, &inspection)?;
-    replay(state.clone(), &chain, &original)
+    replay(
+        state.clone(),
+        &chain,
+        Checkout {
+            branch: &original,
+            landed: None,
+        },
+    )
 }
 
-fn validate_chain(chain: &[&Edge], inspection: &stack::Inspection) -> Result<()> {
+fn validate_boundaries(chain: &[&Edge], inspection: &stack::Inspection) -> Result<()> {
     for edge in chain {
         let child = short(&edge.child);
         if nav::is_symbolic_branch(&edge.child)? {
@@ -70,6 +83,14 @@ fn validate_chain(chain: &[&Edge], inspection: &stack::Inspection) -> Result<()>
                 nav::bash_quote(child)
             ));
         }
+    }
+    Ok(())
+}
+
+fn validate_chain(chain: &[&Edge], inspection: &stack::Inspection) -> Result<()> {
+    validate_boundaries(chain, inspection)?;
+    for edge in chain {
+        let child = short(&edge.child);
         let tip = &inspection.tips[&edge.child].oid;
         let parent = &inspection.tips[&edge.parent].oid;
         let base = if parent != &edge.cutoff && is_inherited(edge, parent, tip)? {
@@ -91,7 +112,13 @@ fn is_inherited(edge: &Edge, parent: &str, tip: &str) -> Result<bool> {
     Ok(git::is_ancestor(&edge.cutoff, parent)? && git::is_ancestor(parent, tip)?)
 }
 
-fn replay(mut state: StackState, chain: &[&Edge], original: &str) -> Result<()> {
+#[derive(Clone, Copy)]
+struct Checkout<'a> {
+    branch: &'a str,
+    landed: Option<&'a str>,
+}
+
+fn replay(mut state: StackState, chain: &[&Edge], original: Checkout<'_>) -> Result<()> {
     for edge in chain {
         let parent = git::resolve_reference(&edge.parent)?.oid;
         let tip = git::resolve_reference(&edge.child)?.oid;
@@ -120,6 +147,7 @@ fn replay(mut state: StackState, chain: &[&Edge], original: &str) -> Result<()> 
                 "rebase",
                 "--merge",
                 "--no-update-refs",
+                "--no-autosquash",
                 "--no-autostash",
                 "--no-fork-point",
                 "--onto",
@@ -140,7 +168,7 @@ fn replay(mut state: StackState, chain: &[&Edge], original: &str) -> Result<()> 
         }
         finish(&mut state, edge, &parent)?;
     }
-    restore(original)
+    restore(original.branch)
 }
 
 const RECOVERY: &str = "Inspect `git status` and handle any outstanding operation with Git. Check `bs ls --long`; use `bs track --refresh` only for stale cutoffs, then rerun `bs restack`.";
@@ -171,10 +199,13 @@ fn matches_rebase(dir: &Path, edge: &Edge, tip: &str, parent: &str) -> bool {
     })
 }
 
-fn marker(original: &str, edge: &Edge, tip: &str, parent: &str) -> String {
+fn marker(original: Checkout<'_>, edge: &Edge, tip: &str, parent: &str) -> String {
+    let prefix = original
+        .landed
+        .map_or_else(String::new, |oid| format!("sync {oid}\n"));
     format!(
-        "{original}\n{}\n{}\n{}\n{tip}\n{parent}\n",
-        edge.child, edge.parent, edge.cutoff
+        "{prefix}{}\n{}\n{}\n{}\n{tip}\n{parent}\n",
+        original.branch, edge.child, edge.parent, edge.cutoff
     )
 }
 
@@ -192,7 +223,14 @@ pub(super) fn resume(command: &str) -> Result<()> {
     let invalid = format!("no matching Butter rebase. {RECOVERY}");
     let saved = fs::read_to_string(dir.join("butter")).map_err(|_| invalid.clone())?;
     let mut lines = saved.lines();
-    let original = lines.next().ok_or(&invalid)?;
+    let first = lines.next().ok_or(&invalid)?;
+    let landed = first.strip_prefix("sync ");
+    let branch = if landed.is_some() {
+        lines.next().ok_or(&invalid)?
+    } else {
+        first
+    };
+    let original = Checkout { branch, landed };
     let child = lines.next().ok_or(&invalid)?;
     let state = load()?;
     let inspection = stack::inspect_state(&state)?;
@@ -207,7 +245,14 @@ pub(super) fn resume(command: &str) -> Result<()> {
     let parent = &inspection.tips[&edge.parent].oid;
     if saved != marker(original, edge, tip, parent)
         || !matches_rebase(&dir, edge, tip, parent)
-        || (original != state.trunk && !chain.iter().any(|e| e.child == original))
+        || match landed {
+            Some(oid) => {
+                inspection.tips.contains_key(branch)
+                    || nav::is_symbolic_branch(branch)?
+                    || git::resolve_reference(branch)?.oid != oid
+            }
+            None => branch != state.trunk && !chain.iter().any(|e| e.child == branch),
+        }
         || git::run_git_output(&["symbolic-ref", "-q", "HEAD"])?
             .status
             .code()
@@ -223,7 +268,7 @@ pub(super) fn resume(command: &str) -> Result<()> {
             "aborted {}; completed branches stay restacked",
             short(child)
         );
-        return restore(original);
+        return restore(branch);
     }
     validate_chain(&chain[index..], &inspection)?;
     checkout::protect_files(parent, Some((&edge.cutoff, tip)))?;
