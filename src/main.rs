@@ -1,6 +1,6 @@
 use std::{env, process::ExitCode};
 
-const HELP: &str = "Usage: bs <COMMAND>\n\nCommands:\n  init [<local-trunk>]  Initialize tracked stacks\n  track [<branch>] [--parent <parent> ...]  Adopt an existing local stack\n  track --refresh [<branch>]  Repair stale stack cutoffs using saved parents\n  create <branch> [-m <message>] [-a|--all | -u|--update] [--no-interactive]\n                        Create a child branch from the current stack tip\n  ls [--long]           List tracked stacks; --long includes commit details\n  restack [--stack <root-branch>]  Rebase one stack from the bottom up\n  continue              Resume restacking after staging resolutions\n  abort                 Cancel only the current restack rebase\n  up [--stack <root-branch>]  Switch to the immediate child or select a stack from trunk\n  down                  Switch to the saved parent\n  top [--stack <root-branch>]  Switch to the tip of this stack or select one from trunk\n  bottom [--stack <root-branch>]  Switch to the first branch above trunk or select one from trunk\n  help                  Show this help\n  --help                Show this help\n  --version             Show version\n";
+const HELP: &str = "Usage: bs <COMMAND>\n\nCommands:\n  init [<local-trunk>]  Initialize tracked stacks\n  track [<branch>] [--parent <parent> ...]  Adopt an existing local stack\n  track --refresh [<branch>]  Repair stale stack cutoffs using saved parents\n  create <branch> [-m <message>] [-a|--all | -u|--update] [--no-interactive]\n                        Create a child branch from the current stack tip\n  ls [--long]           List tracked stacks; --long includes commit details\n  restack [--stack <root-branch>]  Rebase one stack from the bottom up\n  sync [--stack <root-branch>]  Update trunk and restack after confirmed landings\n  continue              Resume restacking after staging resolutions\n  abort                 Cancel only the current restack rebase\n  up [--stack <root-branch>]  Switch to the immediate child or select a stack from trunk\n  down                  Switch to the saved parent\n  top [--stack <root-branch>]  Switch to the tip of this stack or select one from trunk\n  bottom [--stack <root-branch>]  Switch to the first branch above trunk or select one from trunk\n  help                  Show this help\n  --help                Show this help\n  --version             Show version\n";
 
 fn main() -> ExitCode {
     match run(env::args().skip(1).collect()) {
@@ -29,7 +29,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
         [command, rest @ ..]
             if matches!(
                 command.as_str(),
-                "bottom" | "down" | "top" | "up" | "restack"
+                "bottom" | "down" | "top" | "up" | "restack" | "sync"
             ) =>
         {
             match nav::parse_args(command, rest)? {
@@ -39,8 +39,8 @@ fn run(args: Vec<String>) -> Result<(), String> {
                 }
                 nav::NavigationArgs::Run { selected_root } => {
                     git::require_supported_version()?;
-                    if command == "restack" {
-                        return restack::start(selected_root.as_deref());
+                    if matches!(command.as_str(), "restack" | "sync") {
+                        return restack::start(command, selected_root.as_deref());
                     }
                     nav::navigate(command, selected_root.as_deref())
                 }

@@ -12,6 +12,8 @@ use std::{
 mod repair;
 #[path = "cli/restack.rs"]
 mod restack;
+#[path = "cli/sync.rs"]
+mod sync;
 
 static NEXT_FIXTURE: AtomicUsize = AtomicUsize::new(0);
 
