@@ -1,0 +1,451 @@
+use super::{Fixture, PermissionsExt, fs};
+use serde_json::{Value, json};
+
+const GH: &str = r#"#!/usr/bin/env python3
+import json, os, sys
+args = sys.argv[1:]
+assert args[:3] == ['api', '--hostname', 'github.com']
+assert os.environ['GH_PROMPT_DISABLED'] == '1'
+method, path = args[4:6]
+assert args[3] == '--method'
+fields = dict(args[i+1].split('=',1) for i,a in enumerate(args) if a == '-f')
+with open('../calls','a') as log:
+    print(method, path, fields, file=log)
+state = json.load(open('../state'))
+if state.get('fail') == method+' '+path:
+    sys.exit('API unavailable')
+if path == 'user':
+    print('{"id":42}')
+    sys.exit()
+assert path.startswith('repos/team/example/')
+route = path.split('/')[3:]
+prs, comments = state['prs'], state['comments']
+if method == 'GET':
+    assert '--paginate' in args
+    print('[]')
+    if route == ['pulls']:
+        assert fields['state'] == 'all' and fields['head'].startswith('team:')
+        result = [p for p in prs if p['head']['ref'] == fields['head'][5:]]
+    else:
+        assert route[0]=='issues' and route[2]=='comments'
+        result = [c for c in comments if c['pr']==int(route[1])]
+elif route[0]=='pulls':
+    if method == 'POST':
+        assert set(fields)=={'title','base','head'}
+        result = dict(number=len(prs)+1, title=fields['title'], body='human description',
+            head=dict(ref=fields['head'],repo=dict(full_name='team/example'),sha='abc'),
+            base=dict(ref=fields['base']),state='open')
+        prs.append(result)
+        if result['number'] == 3 and state.get('edit_during_expansion'):
+            comments[0]['body'] += '\nHuman review notes'
+    else:
+        assert method=='PATCH' and set(fields)=={'base'}
+        result = prs[int(route[1])-1]
+        result['base']['ref']=fields['base']
+else:
+    assert route[0]=='issues' and set(fields)=={'body'}
+    if method=='POST':
+        result=dict(id=100+len(comments),pr=int(route[1]),user=dict(id=42))
+        comments.append(result)
+    else:
+        assert method=='PATCH' and route[1]=='comments'
+        result=next(c for c in comments if c['id']==int(route[2]))
+    result.update(fields)
+if method!='GET':
+    json.dump(state,open('../state','w'))
+print(json.dumps(result))
+"#;
+
+fn git(f: &Fixture, args: &[&str]) -> String {
+    String::from_utf8(f.run_git(&f.root.join("repo"), args).stdout)
+        .unwrap()
+        .trim_end()
+        .into()
+}
+
+fn run(f: &Fixture, args: &[&str], success: bool) -> String {
+    let out = f.run_butter(&f.root.join("repo"), args);
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.status.success(), success, "{args:?}: {text}");
+    text
+}
+
+fn save(f: &Fixture, state: &Value) {
+    fs::write(f.root.join("state"), state.to_string()).unwrap();
+}
+
+fn state(f: &Fixture) -> Value {
+    serde_json::from_slice(&fs::read(f.root.join("state")).unwrap()).unwrap()
+}
+
+fn calls(f: &Fixture) -> String {
+    let path = f.root.join("calls");
+    let log = fs::read_to_string(&path).unwrap();
+    fs::write(path, "").unwrap();
+    log
+}
+
+fn setup() -> Fixture {
+    let mut f = Fixture::new();
+    f.create_checkout(&f.root.join("repo"));
+    git(&f, &["config", "user.name", "Butter"]);
+    git(&f, &["config", "user.email", "test@example.invalid"]);
+    git(&f, &["init", "--bare", "../remote"]);
+    git(&f, &["remote", "add", "origin", "../remote"]);
+    git(&f, &["push", "origin", "trunk"]);
+    run(&f, &["init", "trunk"], true);
+    for branch in ["other", "a", "b", "c"] {
+        run(&f, &["create", branch, "--no-interactive"], true);
+        fs::write(f.root.join("repo").join(branch), branch).unwrap();
+        git(&f, &["add", branch]);
+        git(&f, &["commit", "-m", &format!("Add {branch}")]);
+        if branch == "other" {
+            git(&f, &["switch", "trunk"]);
+        }
+    }
+    git(&f, &["switch", "b"]);
+    save(&f, &json!({"prs":[],"comments":[]}));
+    let bin = f.root.join("bin");
+    fs::create_dir(&bin).unwrap();
+    for (name, script) in [
+        ("gh", GH),
+        (
+            "git",
+            r#"#!/bin/sh
+echo "git $*" >> ../calls
+PATH=${PATH#*:}
+if [ "$1 $2" = 'remote get-url' ]; then
+    git "$@" | sed 's|^\.\./remote$|https://github.com/team/example.git|'
+else
+    exec git "$@"
+fi
+"#,
+        ),
+    ] {
+        let path = bin.join(name);
+        fs::write(&path, script).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    f.path =
+        std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&f.path))).unwrap();
+    f
+}
+
+#[test]
+fn previews_then_publishes_only_through_current_without_touching_local_work() {
+    let f = setup();
+    git(&f, &["tag", "-a", "v1", "-m", "release"]);
+    git(&f, &["config", "push.followTags", "true"]);
+    fs::write(f.root.join("repo/b"), "staged").unwrap();
+    git(&f, &["add", "b"]);
+    fs::write(f.root.join("repo/b"), "unstaged").unwrap();
+    let snapshot = || {
+        ["b", ".git/index", ".git/HEAD", ".git/butter-stacks"]
+            .map(|p| fs::read(f.root.join("repo").join(p)).unwrap())
+    };
+    let before = snapshot();
+    let refs = git(&f, &["show-ref"]);
+    let initial = state(&f);
+
+    let preview = run(&f, &["submit", "--dry-run"], true);
+    let log = calls(&f);
+
+    for action in [
+        "push",
+        "a -> trunk",
+        "b -> a",
+        "create PR",
+        "create comment",
+        "#?",
+    ] {
+        assert!(preview.contains(action), "{preview}");
+    }
+    assert!(!log.lines().any(|l| {
+        ["POST", "PATCH", "git push", "git fetch"]
+            .iter()
+            .any(|s| l.starts_with(s))
+    }));
+    assert!(log.contains("GET repos/team/example/pulls"));
+    assert_eq!(state(&f), initial);
+    assert_eq!(snapshot(), before);
+    assert_eq!(git(&f, &["show-ref"]), refs);
+
+    let output = run(&f, &["submit"], true);
+    let data = state(&f);
+    let log = calls(&f);
+
+    assert!(output.contains("https://github.com/team/example/pull/2"));
+    assert!(log.find("GET ").unwrap() < log.find("git push").unwrap());
+    assert!(!log.contains("git fetch"));
+    assert!(log.contains("--force-if-includes") && log.contains("--force-with-lease=refs/heads/a"));
+    assert_eq!(snapshot(), before);
+    assert_eq!(
+        git(
+            &f,
+            &["--git-dir=../remote", "for-each-ref", "--format=%(refname)"]
+        ),
+        "refs/heads/a\nrefs/heads/b\nrefs/heads/trunk"
+    );
+    assert_eq!(data["prs"][0]["title"], "Add a");
+    assert_eq!(data["prs"][0]["base"]["ref"], "trunk");
+    assert_eq!(data["prs"][1]["base"]["ref"], "a");
+    assert_eq!(data["comments"].as_array().unwrap().len(), 2);
+    assert!(
+        data["comments"][1]["body"]
+            .as_str()
+            .unwrap()
+            .contains("#1\n- #2 ← current")
+    );
+}
+
+#[test]
+fn retries_partial_publication_retargets_expands_and_keeps_open_descendants() {
+    let f = setup();
+    let mut data = state(&f);
+    data["fail"] = json!("POST repos/team/example/issues/2/comments");
+    save(&f, &data);
+
+    let error = run(&f, &["submit"], false);
+
+    assert!(error.contains("comment") && error.contains("bs submit"));
+    let mut data = state(&f);
+    assert_eq!(data["comments"].as_array().unwrap().len(), 1);
+    data["fail"] = Value::Null;
+    data["prs"][1]["base"]["ref"] = json!("trunk");
+    data["comments"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"pr":1,"body":"my thoughts","id":500,"user":{"id":1}}));
+    save(&f, &data);
+    calls(&f);
+
+    let preview = run(&f, &["submit", "--stack", "--dry-run"], true);
+    let log = calls(&f);
+
+    assert!(preview.contains("retarget PR #2 to a"));
+    assert!(preview.contains("update comment for a"));
+    assert_eq!(state(&f), data);
+    assert!(!log.lines().any(|line| {
+        ["POST", "PATCH", "git push", "git fetch"]
+            .iter()
+            .any(|prefix| line.starts_with(prefix))
+    }));
+
+    run(&f, &["submit", "--stack"], true);
+    let data = state(&f);
+
+    assert_eq!(data["prs"][1]["base"]["ref"], "a");
+    assert_eq!(data["prs"][1]["body"], "human description");
+    assert_eq!(data["prs"].as_array().unwrap().len(), 3);
+    assert_eq!(data["comments"][1]["body"], "my thoughts");
+    assert_eq!(data["comments"].as_array().unwrap().len(), 4);
+    assert!(data["comments"][0]["body"].as_str().unwrap().contains("#3"));
+    calls(&f);
+
+    run(&f, &["submit"], true);
+    let log = calls(&f);
+
+    assert_eq!(state(&f), data);
+    assert!(!log.contains("PATCH") && !log.contains("POST") && !log.contains("issues/3/"));
+}
+
+#[test]
+fn preserves_review_notes_added_while_creating_the_next_pr() {
+    let f = setup();
+    run(&f, &["submit"], true);
+    let mut data = state(&f);
+    let original = data["comments"][0]["body"].as_str().unwrap().to_owned();
+    data["edit_during_expansion"] = json!(true);
+    save(&f, &data);
+
+    let output = f.run_butter(&f.root.join("repo"), &["submit", "--stack"]);
+    let error = String::from_utf8(output.stderr).unwrap();
+    let data = state(&f);
+
+    assert_eq!(data["prs"][2]["number"], 3);
+    assert_eq!(
+        data["comments"][0]["body"],
+        format!("{original}\nHuman review notes")
+    );
+    assert!(!output.status.success());
+    assert!(
+        error.contains("conflicting Butter comment on #1"),
+        "{error}"
+    );
+    assert!(error.contains("rerun `bs submit --stack`"), "{error}");
+}
+
+#[test]
+fn refuses_edited_foreign_and_duplicate_navigation_comments() {
+    let f = setup();
+    run(&f, &["submit"], true);
+    let original = state(&f);
+    for change in ["edit", "foreign", "duplicate"] {
+        let mut data = original.clone();
+        let comment = &mut data["comments"][0];
+        match change {
+            "edit" => {
+                comment["body"] = json!(format!(
+                    "{}\nhuman notes",
+                    comment["body"].as_str().unwrap()
+                ))
+            }
+            "foreign" => comment["user"]["id"] = json!(7),
+            _ => data["comments"]
+                .as_array_mut()
+                .unwrap()
+                .push(original["comments"][0].clone()),
+        }
+        save(&f, &data);
+
+        let error = run(&f, &["submit"], false);
+
+        assert!(error.contains("comment"));
+        assert_eq!(state(&f), data);
+    }
+}
+
+#[test]
+fn distinguishes_forks_ambiguous_reads_failures_and_closed_tips() {
+    let f = setup();
+    run(&f, &["submit"], true);
+    let mut data = state(&f);
+    data["prs"][0]["head"]["repo"]["full_name"] = json!("fork/example");
+    save(&f, &data);
+
+    run(&f, &["submit"], true);
+
+    assert_eq!(state(&f)["prs"].as_array().unwrap().len(), 3);
+    calls(&f);
+    let original = state(&f);
+    for issue in ["ambiguous", "closed", "auth", "reading PRs"] {
+        let mut data = original.clone();
+        data["prs"][0]["head"]["repo"]["full_name"] = json!("team/example");
+        if issue == "closed" {
+            data["prs"].as_array_mut().unwrap().pop();
+            data["prs"][0]["state"] = json!("closed");
+            data["prs"][0]["head"]["sha"] = json!(git(&f, &["rev-parse", "a"]));
+        }
+        if issue == "auth" {
+            data["fail"] = json!("GET user");
+        }
+        if issue == "reading PRs" {
+            data["fail"] = json!("GET repos/team/example/pulls");
+        }
+        save(&f, &data);
+
+        let error = run(&f, &["submit"], false);
+
+        assert!(error.contains(issue), "{error}");
+        assert!(!calls(&f).contains("git push"));
+        assert_eq!(state(&f), data);
+    }
+}
+
+#[test]
+fn uses_configured_upstream_and_rejects_unsafe_targets() {
+    let f = setup();
+    git(&f, &["remote", "rename", "origin", "source"]);
+    git(&f, &["config", "branch.trunk.remote", "source"]);
+    git(&f, &["config", "branch.trunk.merge", "refs/heads/main"]);
+    git(&f, &["push", "source", "trunk:main"]);
+    calls(&f);
+
+    run(&f, &["submit"], true);
+
+    assert_eq!(state(&f)["prs"][0]["base"]["ref"], "main");
+    for (key, value) in [
+        ("branch.trunk.merge", "refs/heads/b"),
+        ("remote.source.mirror", "true"),
+        ("remote.source.pushurl", "../other"),
+    ] {
+        git(&f, &["config", key, value]);
+        calls(&f);
+
+        run(&f, &["submit"], false);
+
+        assert!(!calls(&f).contains("git push"));
+        git(&f, &["config", "--unset", key]);
+    }
+    for _ in 0..2 {
+        git(
+            &f,
+            &["config", "--add", "remote.source.pushurl", "../remote"],
+        );
+    }
+
+    let error = run(&f, &["submit"], false);
+
+    assert!(error.contains("one push URL"));
+    assert!(!calls(&f).contains("git push"));
+}
+
+#[test]
+fn accepts_restack_but_rejects_external_updates_even_after_background_fetch() {
+    let f = setup();
+    run(&f, &["submit"], true);
+    git(&f, &["switch", "a"]);
+    git(&f, &["commit", "--amend", "-m", "amended"]);
+    git(&f, &["switch", "b"]);
+    assert!(run(&f, &["submit"], false).contains("restack"));
+    run(&f, &["restack"], true);
+
+    run(&f, &["submit"], true);
+
+    assert_eq!(
+        git(&f, &["rev-parse", "b"]),
+        git(&f, &["rev-parse", "origin/b"])
+    );
+    git(&f, &["push", "../remote", "c:refs/heads/b"]);
+    calls(&f);
+    for fetched in [false, true] {
+        if fetched {
+            git(&f, &["fetch", "origin"]);
+            calls(&f);
+        }
+
+        let error = run(&f, &["submit"], false);
+
+        assert!(
+            error.contains("push") && error.contains("bs submit"),
+            "{error}"
+        );
+        assert!(!calls(&f).contains("git fetch"));
+        assert_eq!(
+            git(&f, &["--git-dir=../remote", "rev-parse", "b"]),
+            git(&f, &["rev-parse", "c"])
+        );
+    }
+}
+
+#[test]
+fn validates_scope_operations_and_selected_history_before_publication() {
+    let f = setup();
+    assert!(run(&f, &["--help"], true).contains("submit"));
+    assert!(run(&f, &["submit", "--help"], true).contains("--dry-run"));
+    run(&f, &["submit", "--stack", "--stack"], false);
+    git(&f, &["branch", "untracked"]);
+    for branch in ["trunk", "untracked", "--detach"] {
+        git(&f, &["switch", branch]);
+        assert!(run(&f, &["submit"], false).contains("tracked"));
+    }
+    git(&f, &["switch", "trunk"]);
+    git(&f, &["commit", "--allow-empty", "-m", "advance"]);
+    git(&f, &["switch", "b"]);
+    let marker = f.root.join("repo/.git/MERGE_HEAD");
+    fs::write(&marker, "").unwrap();
+    assert!(run(&f, &["submit"], false).contains("operation"));
+    fs::remove_file(marker).unwrap();
+    git(&f, &["branch", "-f", "c", "other"]);
+
+    run(&f, &["submit", "--dry-run"], true);
+
+    assert!(run(&f, &["submit", "--stack"], false).contains("refresh"));
+    git(&f, &["branch", "-f", "c", "b"]);
+    assert!(run(&f, &["submit", "--stack"], false).contains("empty"));
+    assert!(!calls(&f).contains("git push"));
+}

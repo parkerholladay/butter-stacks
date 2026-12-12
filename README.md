@@ -26,7 +26,8 @@ bs up # Switch to `feature`
 The filled marker identifies the branch checked out in this worktree. Run
 `bs ls` again after `bs up` to see it move to `feature`.
 
-Run `bs sync` to update trunk.
+Run `bs sync` to update trunk, then `bs submit --dry-run` to preview changes
+before publishing with `bs submit`.
 
 ### Create a branch
 
