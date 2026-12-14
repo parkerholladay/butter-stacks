@@ -221,7 +221,7 @@ test "${14}" = 'state,isCrossRepository,headRefName,baseRefName,headRefOid,merge
 test "${15}" = '--jq' && test -n "${16}" || exit 1
 case $6 in
 a) cat ../answer ;;
-b) exit 0 ;;
+b|mobile) exit 0 ;;
 *) exit 1 ;;
 esac"#,
         ),
@@ -255,6 +255,142 @@ fn verifies_squash_without_replaying_parent_commits() {
     assert_eq!(oid(&f, "a"), head);
     assert_eq!(git(&f, &["show", "c:a"]), "post-merge change");
     assert_eq!(oid(&f, "trunk"), remote(&f, &["rev-parse", "trunk"]));
+}
+
+#[cfg(unix)]
+#[test]
+fn fork_c_verified_squash_replays_both_arms() {
+    let f = squash();
+    fork_mobile(&f);
+    let head = oid(&f, "a");
+    let merge = remote(&f, &["rev-parse", "trunk"]);
+    fs::write(
+        f.root.join("answer"),
+        format!("MERGED\tfalse\ta\ttrunk\t{head}\t{merge}\n"),
+    )
+    .unwrap();
+
+    bs(&f, &["sync"]);
+
+    assert_survivors(&f);
+    assert_eq!(oid(&f, "mobile^"), oid(&f, "trunk"));
+}
+
+fn fork_mobile(f: &Fixture) {
+    git(f, &["switch", "a"]);
+    bs(f, &["create", "mobile", "--no-interactive"]);
+    commit(f, "mobile", "mobile");
+    git(f, &["switch", "c"]);
+}
+
+#[test]
+fn fork_c_partial_landing_reparents_each_first_survivor() {
+    let f = setup();
+    fork_mobile(&f);
+    land(&f, "b");
+    let untouched = || {
+        [
+            oid(&f, "a"),
+            oid(&f, "b"),
+            oid(&f, "other"),
+            remote(&f, &["show-ref"]),
+        ]
+    };
+    let before = untouched();
+    git(&f, &["switch", "mobile"]);
+
+    bs(&f, &["sync"]);
+
+    assert_eq!(untouched(), before);
+    for branch in ["c", "mobile"] {
+        assert_eq!(oid(&f, &format!("{branch}^")), oid(&f, "trunk"));
+        assert!(rows(&f).contains(&format!(
+            "refs/heads/{branch}\trefs/heads/trunk\t{}",
+            oid(&f, "trunk")
+        )));
+    }
+}
+
+#[test]
+fn fork_c_unsafe_sibling_blocks_all_tracking_changes() {
+    let f = setup();
+    fork_mobile(&f);
+    land(&f, "a");
+    let before = rows(&f).replace(
+        &format!("refs/heads/mobile\trefs/heads/a\t{}", oid(&f, "a")),
+        &format!("refs/heads/mobile\trefs/heads/a\t{}", oid(&f, "a^")),
+    );
+    fs::write(f.root.join("repo/.git/butter-stacks"), &before).unwrap();
+    let b = oid(&f, "b");
+
+    let error = reject(&f, &["sync"]);
+
+    assert!(error.contains("mobile"), "{error}");
+    assert_eq!(rows(&f), before);
+    assert_eq!(oid(&f, "b"), b);
+    assert_eq!(oid(&f, "trunk"), remote(&f, &["rev-parse", "trunk"]));
+}
+
+#[test]
+fn fork_c_split_interruption_skips_finished_root_on_retry() {
+    let f = setup();
+    fork_mobile(&f);
+    land(&f, "a");
+    git(&f, &["worktree", "add", "../linked", "mobile"]);
+    let mobile = oid(&f, "mobile");
+
+    let error = reject(&f, &["sync"]);
+
+    assert!(error.contains("bs restack --stack 'mobile'"), "{error}");
+    assert!(!error.contains("bs restack --stack 'b'"), "{error}");
+    assert_survivors(&f);
+    assert_eq!(oid(&f, "mobile"), mobile);
+    let completed = oid(&f, "c");
+    git(&f, &["worktree", "remove", "../linked"]);
+    git(&f, &["switch", "trunk"]);
+    bs(&f, &["restack", "--stack", "mobile"]);
+    assert_eq!(oid(&f, "mobile^"), oid(&f, "trunk"));
+    assert_eq!(oid(&f, "c"), completed);
+}
+
+#[test]
+fn fork_c_split_conflict_resumes_or_prints_each_unfinished_root() {
+    for action in ["continue", "abort"] {
+        let f = setup();
+        fork_mobile(&f);
+        land(&f, "a");
+        fs::write(f.root.join("upstream/b"), "incoming").unwrap();
+        remote(&f, &["add", "b"]);
+        remote(&f, &["commit", "-m", "conflict"]);
+        git(&f, &["switch", "a"]);
+        let before = [oid(&f, "b"), oid(&f, "mobile")];
+        let error = reject(&f, &["sync"]);
+        assert!(error.contains("Pending: c, mobile"), "{error}");
+        if action == "continue" {
+            fs::write(f.root.join("repo/b"), "resolution").unwrap();
+            git(&f, &["add", "b"]);
+        }
+
+        let output = bs(&f, &[action]);
+
+        assert_eq!(git(&f, &["branch", "--show-current"]), "a");
+        if action == "continue" {
+            assert_survivors(&f);
+            assert_eq!(oid(&f, "mobile^"), oid(&f, "trunk"));
+        } else {
+            for branch in ["b", "mobile"] {
+                assert!(
+                    output.contains(&format!("bs restack --stack '{branch}'")),
+                    "{output}"
+                );
+                assert!(rows(&f).contains(&format!(
+                    "refs/heads/{branch}\trefs/heads/trunk\t{}",
+                    oid(&f, "a")
+                )));
+            }
+            assert_eq!([oid(&f, "b"), oid(&f, "mobile")], before);
+        }
+    }
 }
 
 #[cfg(unix)]

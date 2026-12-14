@@ -302,17 +302,10 @@ fn current_ref() -> Result<String, String> {
 }
 
 fn validate_parent(state: &StackState, parent: &str) -> Result<(), String> {
-    if parent == state.trunk {
-        return Ok(());
-    }
-    if !state.edges.iter().any(|edge| edge.child == parent) {
+    if parent != state.trunk && !state.edges.iter().any(|edge| edge.child == parent) {
         return Err(
-            "current branch is not tracked; create from the trunk or a tracked stack tip"
-                .to_owned(),
+            "current branch is not tracked; create from the trunk or a tracked branch".to_owned(),
         );
-    }
-    if state.edges.iter().any(|edge| edge.parent == parent) {
-        return Err("current branch is not the tip of its tracked stack".to_owned());
     }
     Ok(())
 }

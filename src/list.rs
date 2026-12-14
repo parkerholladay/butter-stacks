@@ -76,65 +76,75 @@ pub(super) fn list_stacks(style: ListStyle) -> Result<(), String> {
         ));
     };
 
-    let chains = state.chains();
-    let mut warnings = Vec::new();
+    // Reverse a right-first walk so each parent joins its children below them.
+    let mut pending = vec![(&state.trunk, None)];
+    let mut rows = Vec::new();
+    let mut width = 1;
+    while let Some((branch, cutoff)) = pending.pop() {
+        let children = state.children(branch);
+        rows.push((branch, cutoff, children.len()));
+        pending.extend(
+            children
+                .into_iter()
+                .map(|edge| (&edge.child, Some(&edge.cutoff))),
+        );
+        width = width.max(pending.len());
+    }
+    let mut stale_paths = Vec::new();
     let mut lines: Vec<Vec<DisplaySegment>> = Vec::new();
     let mut prefix = Vec::new();
-    for (lane, chain) in chains.iter().enumerate() {
-        let padding = " ".repeat((chains.len() - lane - 1) * 2);
-        let mut affected = Vec::new();
-        for edge in chain.iter().rev() {
-            let branch = &edge.child;
-            let mut row = prefix.clone();
+    for (branch, cutoff, children) in rows.into_iter().rev() {
+        let lane = prefix.len() - children;
+        prefix.truncate(lane);
+        let color = cutoff.map(|_| lane);
+        let mut row = prefix.clone();
+        row.push((color, get_marker(current_ref.as_deref(), branch).to_owned()));
+        for offset in 1..children {
             row.push((
-                Some(lane),
-                get_marker(current_ref.as_deref(), branch).to_owned(),
-            ));
-            row.push((
-                Some(lane),
-                format!(" {padding}{}", get_short_branch_name(branch)),
-            ));
-            lines.push(row);
-            if inspection.stale.contains(branch) {
-                affected.push(get_short_branch_name(branch));
-            } else if style == ListStyle::Long {
-                for (oid, subject) in get_branch_commits(&edge.cutoff, branch)? {
-                    let mut detail = prefix.clone();
-                    detail.push((Some(lane), format!("│ {padding}")));
-                    detail.push((None, format_commit_detail(&oid, &subject)));
-                    lines.push(detail);
+                Some(lane + offset),
+                if offset + 1 == children {
+                    "─┘"
+                } else {
+                    "─┴"
                 }
+                .to_owned(),
+            ));
+        }
+        let padding = " ".repeat((width - lane - children.max(1)) * 2);
+        row.push((
+            color,
+            format!(" {padding}{}", get_short_branch_name(branch)),
+        ));
+        lines.push(row);
+        let Some(cutoff) = cutoff else { continue };
+        if children == 0 {
+            stale_paths.push(Vec::new());
+        }
+        if inspection.stale.contains(branch) {
+            stale_paths
+                .last_mut()
+                .expect("a leaf starts each path")
+                .push(get_short_branch_name(branch));
+        } else if style == ListStyle::Long {
+            for (oid, subject) in get_branch_commits(cutoff, branch)? {
+                let mut detail = prefix.clone();
+                detail.push((color, format!("│ {}", " ".repeat((width - lane - 1) * 2))));
+                detail.push((None, format_commit_detail(&oid, &subject)));
+                lines.push(detail);
             }
         }
+        prefix.push((color, "│ ".to_owned()));
+    }
+    let mut warnings = Vec::new();
+    for affected in stale_paths {
         if let Some(branch) = affected.first() {
-            let quoted = branch.replace('\'', "'\\''");
+            let quoted = crate::nav::bash_quote(branch);
             warnings.push(format!(
-                "missing or unreachable cutoff for {}; run bs track --refresh '{quoted}'",
+                "missing or unreachable cutoff for {}; run bs track --refresh {quoted}",
                 affected.join(", ")
             ));
         }
-        prefix.push((Some(lane), "│ ".to_owned()));
     }
-    let mut trunk = vec![(
-        None,
-        format!(
-            "{}{}",
-            get_marker(current_ref.as_deref(), &state.trunk),
-            if chains.len() == 1 { " " } else { "" }
-        ),
-    )];
-    for lane in 1..chains.len() {
-        trunk.push((
-            Some(lane),
-            if lane + 1 == chains.len() {
-                "─┘ ".to_owned()
-            } else {
-                "─┴".to_owned()
-            },
-        ));
-    }
-    trunk.push((None, get_short_branch_name(&state.trunk).to_owned()));
-    lines.push(trunk);
 
     let use_color = crate::terminal::supports_color();
     for line in lines {

@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
 };
@@ -11,7 +12,9 @@ use crate::{
 };
 
 mod checkout;
+mod scope;
 mod sync;
+use scope::Scope;
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -37,7 +40,7 @@ pub(super) fn start(command: &str, root: Option<&str>) -> Result<()> {
     let state = load()?;
     let original = current()?;
     let inspection = stack::inspect_state(&state)?;
-    let chain = match (original == state.trunk, root) {
+    let root = match (original == state.trunk, root) {
         (true, None) => {
             return Err(format!(
                 "on trunk select a stack with `bs {command} --stack <root>`"
@@ -45,28 +48,41 @@ pub(super) fn start(command: &str, root: Option<&str>) -> Result<()> {
         }
         (false, Some(_)) => return Err("use --stack only from trunk".into()),
         (true, Some(name)) => state
-            .chains()
+            .children(&state.trunk)
             .into_iter()
-            .find(|c| short(&c[0].child) == name)
+            .find(|e| short(&e.child) == name)
             .ok_or("unknown stack root; inspect `bs ls`")?,
         (false, None) => state
-            .chains()
+            .path(&original)
             .into_iter()
-            .find(|c| c.iter().any(|e| e.child == original))
+            .next()
             .ok_or("switch to a tracked branch or run `bs track`")?,
     };
     if command == "sync" {
-        return sync::run(&state, &chain, inspection, &original);
+        return sync::run(&state, &state.subtree(&root.child), inspection, &original);
     }
-    validate_chain(&chain, &inspection)?;
-    replay(
-        state.clone(),
-        &chain,
-        Checkout {
-            branch: &original,
-            landed: None,
-        },
-    )
+    let scope = Scope {
+        branch: &original,
+        landed: None,
+        roots: (original == state.trunk)
+            .then(|| root.child.clone())
+            .into_iter()
+            .collect(),
+    };
+    let edges = scope.edges(&state);
+    let inherited = validate_replay(&state, &edges, &inspection)?;
+    let mut prepared = state.clone();
+    for edge in inherited {
+        let parent = &inspection.tips[&edge.parent].oid;
+        save_boundary(
+            &mut prepared,
+            edge,
+            parent,
+            &inspection.tips[&edge.child].oid,
+        )?;
+        println!("Recorded inherited boundary for {}", short(&edge.child));
+    }
+    replay(prepared.clone(), &scope.edges(&prepared), 0, &scope)
 }
 
 fn validate_boundaries(chain: &[&Edge], inspection: &stack::Inspection) -> Result<()> {
@@ -87,17 +103,29 @@ fn validate_boundaries(chain: &[&Edge], inspection: &stack::Inspection) -> Resul
     Ok(())
 }
 
-fn validate_chain(chain: &[&Edge], inspection: &stack::Inspection) -> Result<()> {
+fn validate_replay<'a>(
+    state: &StackState,
+    chain: &[&'a Edge],
+    inspection: &stack::Inspection,
+) -> Result<Vec<&'a Edge>> {
     validate_boundaries(chain, inspection)?;
+    let mut rewrites = BTreeSet::new();
+    let mut inherited = Vec::new();
     for edge in chain {
         let child = short(&edge.child);
         let tip = &inspection.tips[&edge.child].oid;
         let parent = &inspection.tips[&edge.parent].oid;
-        let base = if parent != &edge.cutoff && is_inherited(edge, parent, tip)? {
-            parent
-        } else {
-            &edge.cutoff
-        };
+        let has_inherited = parent != &edge.cutoff && is_inherited(edge, parent, tip)?;
+        if rewrites.contains(&edge.parent) {
+            // Once the parent moves, its old tip may no longer prove where this child's work starts.
+            if has_inherited {
+                inherited.push(*edge);
+            }
+            rewrites.insert(&edge.child);
+        } else if parent != &edge.cutoff && !has_inherited {
+            rewrites.insert(&edge.child);
+        }
+        let base = if has_inherited { parent } else { &edge.cutoff };
         let range = format!("{base}..{tip}");
         if !run_git(&["rev-list", "--merges", "-1", &range, "--"])?.is_empty() {
             return Err(format!(
@@ -105,70 +133,99 @@ fn validate_chain(chain: &[&Edge], inspection: &stack::Inspection) -> Result<()>
             ));
         }
     }
-    Ok(())
+    for edge in &state.edges {
+        if !rewrites.contains(&edge.parent)
+            || chain.iter().any(|selected| selected.child == edge.child)
+            || inspection.stale.contains(&edge.child)
+        {
+            continue;
+        }
+        let parent = &inspection.tips[&edge.parent].oid;
+        if parent != &edge.cutoff && is_inherited(edge, parent, &inspection.tips[&edge.child].oid)?
+        {
+            return Err(format!(
+                "{} already includes commits from {}; preserve its boundary by running `git switch {}` then `bs restack`",
+                short(&edge.child),
+                short(&edge.parent),
+                nav::bash_quote(short(&edge.parent))
+            ));
+        }
+    }
+    Ok(inherited)
 }
 
 fn is_inherited(edge: &Edge, parent: &str, tip: &str) -> Result<bool> {
     Ok(git::is_ancestor(&edge.cutoff, parent)? && git::is_ancestor(parent, tip)?)
 }
 
-#[derive(Clone, Copy)]
-struct Checkout<'a> {
-    branch: &'a str,
-    landed: Option<&'a str>,
+fn replay(mut state: StackState, edges: &[&Edge], start: usize, scope: &Scope<'_>) -> Result<()> {
+    for (index, edge) in edges.iter().enumerate().skip(start) {
+        replay_one(&mut state, edge, scope, index)
+            .map_err(|error| format!("{error}\n{}", scope.rerun(&state, &edges[index..])))?;
+    }
+    if scope.roots.is_empty() {
+        for edge in &state.edges {
+            if edges.iter().any(|e| e.child == edge.parent)
+                && !edges.iter().any(|e| e.child == edge.child)
+                && git::resolve_reference(&edge.parent)?.oid != edge.cutoff
+            {
+                println!(
+                    "{} still needs restacking; outside selected scope",
+                    short(&edge.child)
+                );
+            }
+        }
+    }
+    restore(scope.branch)
 }
 
-fn replay(mut state: StackState, chain: &[&Edge], original: Checkout<'_>) -> Result<()> {
-    for edge in chain {
-        let parent = git::resolve_reference(&edge.parent)?.oid;
-        let tip = git::resolve_reference(&edge.child)?.oid;
-        let child = short(&edge.child);
-        if parent == edge.cutoff {
-            println!("{child} is up to date");
-            continue;
+fn replay_one(state: &mut StackState, edge: &Edge, scope: &Scope<'_>, index: usize) -> Result<()> {
+    let parent = git::resolve_reference(&edge.parent)?.oid;
+    let tip = git::resolve_reference(&edge.child)?.oid;
+    let child = short(&edge.child);
+    if parent == edge.cutoff {
+        println!("{child} is up to date");
+        return Ok(());
+    }
+    if !is_inherited(edge, &parent, &tip)? {
+        if current()? != edge.child {
+            checkout::protect_files(&tip, None)?;
+            nav::switch_to_branch(&edge.child)?;
         }
-        if !is_inherited(edge, &parent, &tip)? {
-            if current()? != edge.child {
-                checkout::protect_files(&tip, None)?;
-                nav::switch_to_branch(&edge.child).map_err(|e| {
-                    format!("{e}\nResolve the checkout conflict and rerun `bs restack`.")
-                })?;
-            }
-            checkout::require_clean()?;
-            checkout::protect_files(&parent, Some((&edge.cutoff, &tip)))?;
-            if current()? != edge.child || git::resolve_reference(&edge.child)?.oid != tip {
+        checkout::require_clean()?;
+        checkout::protect_files(&parent, Some((&edge.cutoff, &tip)))?;
+        if current()? != edge.child || git::resolve_reference(&edge.child)?.oid != tip {
+            return Err(format!(
+                "checkout changed before replaying {child}. {RECOVERY}"
+            ));
+        }
+        if let Err(error) = run_git(&[
+            "-c",
+            "advice.mergeConflict=false",
+            "rebase",
+            "--merge",
+            "--no-update-refs",
+            "--no-autosquash",
+            "--no-autostash",
+            "--no-fork-point",
+            "--onto",
+            &parent,
+            &edge.cutoff,
+        ]) {
+            let dir = rebase_dir()?;
+            if !matches_rebase(&dir, edge, &tip, &parent) {
                 return Err(format!(
-                    "checkout changed before replaying {child}. {RECOVERY}"
+                    "{error}; inspect `git status` before rerunning `bs restack`"
                 ));
             }
-            if let Err(error) = run_git(&[
-                "-c",
-                "advice.mergeConflict=false",
-                "rebase",
-                "--merge",
-                "--no-update-refs",
-                "--no-autosquash",
-                "--no-autostash",
-                "--no-fork-point",
-                "--onto",
-                &parent,
-                &edge.cutoff,
-            ]) {
-                let dir = rebase_dir()?;
-                if !matches_rebase(&dir, edge, &tip, &parent) {
-                    return Err(format!(
-                        "{error}; inspect `git status` before rerunning `bs restack`"
-                    ));
-                }
-                checkout::record_pause(&dir)?;
-                fs::write(dir.join("butter"), marker(original, edge, &tip, &parent))
-                    .map_err(|e| format!("could not mark stopped rebase: {e}. {RECOVERY}"))?;
-                return Err(stopped(edge, &error));
-            }
+            checkout::record_pause(&dir)?;
+            let inspection = stack::inspect_state(state)?;
+            fs::write(dir.join("butter"), scope.marker(state, &inspection, index))
+                .map_err(|e| format!("could not mark stopped rebase: {e}. {RECOVERY}"))?;
+            return Err(stopped(&scope.edges(state), index, &error));
         }
-        finish(&mut state, edge, &parent)?;
     }
-    restore(original.branch)
+    finish(state, edge, &parent)
 }
 
 const RECOVERY: &str = "Inspect `git status` and handle any outstanding operation with Git. Check `bs ls --long`; use `bs track --refresh` only for stale cutoffs, then rerun `bs restack`.";
@@ -199,21 +256,23 @@ fn matches_rebase(dir: &Path, edge: &Edge, tip: &str, parent: &str) -> bool {
     })
 }
 
-fn marker(original: Checkout<'_>, edge: &Edge, tip: &str, parent: &str) -> String {
-    let prefix = original
-        .landed
-        .map_or_else(String::new, |oid| format!("sync {oid}\n"));
+fn stopped(edges: &[&Edge], index: usize, error: &str) -> String {
+    let edge = edges[index];
+    let names = |list: &[&Edge]| {
+        if list.is_empty() {
+            return "none".to_owned();
+        }
+        list.iter()
+            .map(|e| short(&e.child))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
     format!(
-        "{prefix}{}\n{}\n{}\n{}\n{tip}\n{parent}\n",
-        original.branch, edge.child, edge.parent, edge.cutoff
-    )
-}
-
-fn stopped(edge: &Edge, error: &str) -> String {
-    format!(
-        "{error}\nStopped restacking {} onto {}; completed branches stay restacked. Resolve and stage with `git add` or `git rm`, then `bs continue`, or `bs abort` to cancel this branch only.",
+        "{error}\nFinished: {}\nStopped restacking {} onto {}; completed branches stay restacked.\nPending: {}\nResolve and stage with `git add` or `git rm`, then `bs continue`, or `bs abort` to cancel this branch only.",
+        names(&edges[..index]),
         short(&edge.child),
-        short(&edge.parent)
+        short(&edge.parent),
+        names(&edges[index + 1..])
     )
 }
 
@@ -222,36 +281,26 @@ pub(super) fn resume(command: &str) -> Result<()> {
     crate::create::ensure_no_other_operation(dir.parent().unwrap())?;
     let invalid = format!("no matching Butter rebase. {RECOVERY}");
     let saved = fs::read_to_string(dir.join("butter")).map_err(|_| invalid.clone())?;
-    let mut lines = saved.lines();
-    let first = lines.next().ok_or(&invalid)?;
-    let landed = first.strip_prefix("sync ");
-    let branch = if landed.is_some() {
-        lines.next().ok_or(&invalid)?
-    } else {
-        first
-    };
-    let original = Checkout { branch, landed };
-    let child = lines.next().ok_or(&invalid)?;
     let state = load()?;
     let inspection = stack::inspect_state(&state)?;
-    let chain = state
-        .chains()
-        .into_iter()
-        .find(|c| c.iter().any(|e| e.child == child))
-        .ok_or(&invalid)?;
-    let index = chain.iter().position(|e| e.child == child).unwrap();
-    let edge = chain[index];
+    let (scope, index) = Scope::parse(&saved).ok_or(&invalid)?;
+    let edges = scope.edges(&state);
+    let edge = *edges.get(index).ok_or(&invalid)?;
+    let child = &edge.child;
+    let branch = scope.branch;
     let tip = &inspection.tips[child].oid;
     let parent = &inspection.tips[&edge.parent].oid;
-    if saved != marker(original, edge, tip, parent)
+    if saved != scope.marker(&state, &inspection, index)
         || !matches_rebase(&dir, edge, tip, parent)
-        || match landed {
+        || fs::read_to_string(dir.join("butter-head")).map_err(|_| invalid.clone())?
+            != run_git(&["rev-parse", "--verify", "HEAD"])?
+        || match scope.landed {
             Some(oid) => {
                 inspection.tips.contains_key(branch)
                     || nav::is_symbolic_branch(branch)?
                     || git::resolve_reference(branch)?.oid != oid
             }
-            None => branch != state.trunk && !chain.iter().any(|e| e.child == branch),
+            None => branch != state.trunk && !edges.iter().any(|e| e.child == branch),
         }
         || git::run_git_output(&["symbolic-ref", "-q", "HEAD"])?
             .status
@@ -268,9 +317,10 @@ pub(super) fn resume(command: &str) -> Result<()> {
             "aborted {}; completed branches stay restacked",
             short(child)
         );
+        println!("{}", scope.rerun(&state, &edges[index..]));
         return restore(branch);
     }
-    validate_chain(&chain[index..], &inspection)?;
+    validate_replay(&state, &edges[index..], &inspection)?;
     checkout::protect_files(parent, Some((&edge.cutoff, tip)))?;
     let stopped_at = fs::read(dir.join("stopped-sha")).ok();
     let output = git::git_command(None, &["rebase", "--continue"])
@@ -278,17 +328,36 @@ pub(super) fn resume(command: &str) -> Result<()> {
         .output()
         .map_err(|e| e.to_string())?;
     if !output.status.success() {
-        if fs::read(dir.join("stopped-sha")).ok() != stopped_at {
+        if let Ok(next) = fs::read(dir.join("stopped-sha"))
+            && Some(next) != stopped_at
+            && matches_rebase(&dir, edge, tip, parent)
+        {
             checkout::record_pause(&dir)?;
         }
-        return Err(stopped(edge, &String::from_utf8_lossy(&output.stderr)));
+        return Err(stopped(
+            &edges,
+            index,
+            &String::from_utf8_lossy(&output.stderr),
+        ));
     }
     let mut updated = state.clone();
-    finish(&mut updated, edge, parent)?;
-    replay(updated, &chain[index + 1..], original)
+    finish(&mut updated, edge, parent)
+        .map_err(|error| format!("{error}\n{}", scope.rerun(&state, &edges[index..])))?;
+    replay(updated, &edges, index + 1, &scope)
 }
 
 fn finish(state: &mut StackState, edge: &Edge, parent: &str) -> Result<()> {
+    let tip = git::resolve_reference(&edge.child)?.oid;
+    save_boundary(state, edge, parent, &tip)?;
+    println!(
+        "restacked {} onto {}",
+        short(&edge.child),
+        short(&edge.parent)
+    );
+    Ok(())
+}
+
+fn save_boundary(state: &mut StackState, edge: &Edge, parent: &str, tip: &str) -> Result<()> {
     let child = short(&edge.child);
     let (dir, path) = stack::get_state_paths()?;
     let before = stack::serialize_state(state);
@@ -299,11 +368,10 @@ fn finish(state: &mut StackState, edge: &Edge, parent: &str) -> Result<()> {
         .unwrap();
     row.cutoff = parent.to_owned();
     let after = stack::serialize_state(state);
-    let tip = git::resolve_reference(&edge.child)?.oid;
     let validate = || {
         if git::resolve_reference(&edge.parent)?.oid != parent
             || git::resolve_reference(&edge.child)?.oid != tip
-            || !git::is_ancestor(parent, &tip)?
+            || !git::is_ancestor(parent, tip)?
         {
             return Err("branch tips changed".into());
         }
@@ -320,6 +388,5 @@ fn finish(state: &mut StackState, edge: &Edge, parent: &str) -> Result<()> {
     .map_err(|e| {
         format!("{child} may have moved but its boundary was not saved: {e}. {RECOVERY}")
     })?;
-    println!("restacked {child} onto {}", short(&edge.parent));
     Ok(())
 }

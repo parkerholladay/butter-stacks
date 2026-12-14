@@ -1,5 +1,8 @@
 use super::{Fixture, fs};
 
+#[path = "restack/forks.rs"]
+mod forks;
+
 fn setup() -> Fixture {
     let f = Fixture::new();
     f.create_checkout(&f.root.join("repo"));

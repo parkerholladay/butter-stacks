@@ -1,9 +1,9 @@
 use crate::upstream::Upstream;
-use std::process::Command;
+use std::{collections::BTreeSet, process::Command};
 
 use super::{
-    Checkout, Edge, Result, StackState, checkout, current, git, nav, replay, restore, run_git,
-    short, stack, store, validate_boundaries, validate_chain,
+    Edge, Result, Scope, StackState, checkout, current, git, nav, replay, restore, run_git, short,
+    stack, store, validate_boundaries, validate_replay,
 };
 
 pub(super) fn run(
@@ -21,6 +21,7 @@ pub(super) fn run(
     let trunk = inspection.tips.get_mut(&state.trunk).unwrap();
     if trunk.oid != fetched {
         fast_forward(trunk, &fetched, original)?;
+        println!("Fast-forwarded {} to {fetched}", short(&state.trunk));
         trunk.oid = fetched;
     }
     println!(
@@ -30,35 +31,36 @@ pub(super) fn run(
         upstream.base
     );
 
-    let count = upstream.landed_prefix(chain, &inspection)?;
-    if count == 0 {
+    let landed = upstream.landed_prefixes(state, chain, &inspection)?;
+    if landed.is_empty() {
         println!("No confirmed landing; stack unchanged");
         return Ok(());
     }
-    let (landed, survivors) = chain.split_at(count);
+    let survivors: Vec<_> = chain
+        .iter()
+        .copied()
+        .filter(|e| !landed.contains(e.child.as_str()))
+        .collect();
+    validate_saved_ranges(&survivors, &inspection, &inspection.tips[&state.trunk].oid)?;
     let mut updated = state.clone();
-    updated
-        .edges
-        .retain(|e| !landed.iter().any(|l| l.child == e.child));
-    let remaining = if let Some(first) = survivors.first() {
-        let row = updated
-            .edges
-            .iter_mut()
-            .find(|e| e.child == first.child)
-            .unwrap();
-        row.parent.clone_from(&state.trunk);
-        let remaining = updated
-            .chains()
-            .into_iter()
-            .find(|c| c[0].child == first.child)
-            .ok_or("cannot find surviving stack after reparenting")?;
-        validate_chain(&remaining, &inspection)?;
-        validate_saved_ranges(survivors, &inspection, &inspection.tips[&state.trunk].oid)?;
-        remaining
-    } else {
-        Vec::new()
+    updated.edges.retain(|e| !landed.contains(e.child.as_str()));
+    let mut roots = Vec::new();
+    for edge in &mut updated.edges {
+        if landed.contains(edge.parent.as_str()) {
+            edge.parent.clone_from(&state.trunk);
+            roots.push(edge.child.clone());
+        }
+    }
+    let scope = Scope {
+        branch: original,
+        landed: landed
+            .contains(original)
+            .then(|| inspection.tips[original].oid.as_str()),
+        roots,
     };
     stack::validate_graph(&updated)?;
+    let remaining = scope.edges(&updated);
+    validate_replay(&updated, &remaining, &inspection)?;
     let (dir, path) = stack::get_state_paths()?;
     store::transact(
         &dir,
@@ -75,23 +77,10 @@ pub(super) fn run(
             Ok(())
         },
     )?;
-    for edge in landed {
+    for edge in chain.iter().filter(|e| landed.contains(e.child.as_str())) {
         println!("Untracked landed {}; kept local branch", short(&edge.child));
     }
-    let Some(first) = remaining.first() else {
-        return Ok(());
-    };
-    let start = Checkout {
-        branch: original,
-        landed: landed
-            .iter()
-            .find(|e| e.child == original)
-            .map(|e| inspection.tips[&e.child].oid.as_str()),
-    };
-    replay(updated.clone(), &remaining, start).map_err(|error| format!(
-        "{error}\nTracking updated. After handling any active rebase, resume from trunk with `bs restack --stack {}`.",
-        nav::bash_quote(short(&first.child))
-    ))
+    replay(updated.clone(), &remaining, 0, &scope)
 }
 
 fn validate_saved_ranges(
@@ -186,33 +175,45 @@ impl Upstream {
         Ok(oid.to_owned())
     }
 
-    fn landed_prefix(&self, chain: &[&Edge], inspection: &stack::Inspection) -> Result<usize> {
-        let trunk = &inspection.tips[&chain[0].parent].oid;
-        for (index, edge) in chain.iter().enumerate() {
+    fn landed_prefixes<'a>(
+        &self,
+        state: &StackState,
+        chain: &[&'a Edge],
+        inspection: &stack::Inspection,
+    ) -> Result<BTreeSet<&'a str>> {
+        let trunk = &inspection.tips[&state.trunk].oid;
+        let mut landed = BTreeSet::new();
+        for edge in chain {
+            if edge.parent != state.trunk && !landed.contains(edge.parent.as_str()) {
+                continue;
+            }
             let tip = &inspection.tips[&edge.child].oid;
             let head = short(&edge.child);
-            if tip != &edge.cutoff {
-                if git::is_ancestor(tip, trunk)? {
-                    continue;
-                }
-                if let Some(repo) = &self.repo
-                    && verify_pr(repo, head, &self.base, tip, trunk)?
+            let is_landed = if tip == &edge.cutoff {
+                false
+            } else if git::is_ancestor(tip, trunk)? {
+                true
+            } else if let Some(repo) = &self.repo {
+                verify_pr(repo, head, &self.base, tip, trunk)?
+            } else {
+                false
+            };
+            if is_landed {
+                landed.insert(edge.child.as_str());
+                continue;
+            }
+            for child in state.children(&edge.child) {
+                if child.cutoff != *tip
+                    && child.cutoff != edge.cutoff
+                    && git::is_ancestor(&child.cutoff, trunk)?
                 {
-                    continue;
+                    return Err(format!(
+                        "{head}'s child cutoff landed but its local tip did not; reconcile local work before syncing"
+                    ));
                 }
             }
-            if let Some(child) = chain.get(index + 1)
-                && child.cutoff != *tip
-                && child.cutoff != edge.cutoff
-                && git::is_ancestor(&child.cutoff, trunk)?
-            {
-                return Err(format!(
-                    "{head}'s child cutoff landed but its local tip did not; reconcile local work before syncing"
-                ));
-            }
-            return Ok(index);
         }
-        Ok(chain.len())
+        Ok(landed)
     }
 }
 

@@ -1,6 +1,6 @@
 use super::{Fixture, commit_empty, fs, get_navigation_snapshot};
 
-fn setup() -> Fixture {
+pub(super) fn setup() -> Fixture {
     let f = Fixture::new();
     f.create_checkout(&f.root.join("repo"));
     git(&f, &["config", "user.name", "Butter Tests"]);
@@ -9,14 +9,14 @@ fn setup() -> Fixture {
     f
 }
 
-fn git(f: &Fixture, args: &[&str]) -> String {
+pub(super) fn git(f: &Fixture, args: &[&str]) -> String {
     String::from_utf8(f.run_git(&f.root.join("repo"), args).stdout)
         .unwrap()
         .trim_end()
         .to_owned()
 }
 
-fn bs(f: &Fixture, args: &[&str]) -> String {
+pub(super) fn bs(f: &Fixture, args: &[&str]) -> String {
     let output = f.run_butter(&f.root.join("repo"), args);
     assert!(
         output.status.success(),
@@ -26,13 +26,13 @@ fn bs(f: &Fixture, args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
-fn add_layer(f: &Fixture, branch: &str, parent: &str) {
+pub(super) fn add_layer(f: &Fixture, branch: &str, parent: &str) {
     git(f, &["checkout", "-b", branch, parent]);
     commit_empty(f, &f.root.join("repo"), &format!("work on {branch}"));
     bs(f, &["track", branch, "--parent", parent]);
 }
 
-fn reject(f: &Fixture, args: &[&str]) -> String {
+pub(super) fn reject(f: &Fixture, args: &[&str]) -> String {
     let repo = f.root.join("repo");
     let before = get_navigation_snapshot(f, &repo);
     let output = f.run_butter(&repo, args);

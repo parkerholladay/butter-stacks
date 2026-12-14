@@ -52,7 +52,9 @@ fn staged() -> Result<Vec<u8>> {
 }
 
 pub(super) fn record_pause(dir: &Path) -> Result<()> {
+    let head = git::run_git(&["rev-parse", "--verify", "HEAD"])?;
     fs::write(dir.join("butter-pause"), staged()?)
+        .and_then(|()| fs::write(dir.join("butter-head"), head))
         .map_err(|e| format!("cannot record paused paths: {e}. {}", super::RECOVERY))
 }
 
