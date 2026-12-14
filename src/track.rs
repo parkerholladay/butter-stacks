@@ -14,8 +14,8 @@ pub(super) const USAGE: &str = "Usage: bs track [<branch>] [--parent <parent> ..
        bs track --refresh [<branch>]
 
 Adopt a local branch, or correct one tracked link with --parent.
-Use --refresh to repair stale cutoffs in the named or current branch's stack
-using saved parents. Neither operation moves branches.";
+Use --refresh to repair stale cutoffs on the path to the named or current
+branch and below it using saved parents. Neither operation moves branches.";
 
 type GitResult<T> = Result<T, String>;
 
@@ -34,7 +34,6 @@ struct ParentChoice {
 
 enum EdgeRejection {
     ParentCreatesCycle,
-    ParentAlreadyHasChild,
     ParentIsNotStrictAncestor,
     TrunkMergeBaseCount,
 }
@@ -195,11 +194,13 @@ fn build_repair(
     if parents.len() > 1 {
         return Err("correct only one tracked parent at a time".to_owned());
     }
-    let chain = state
-        .chains()
-        .into_iter()
-        .find(|chain| chain.iter().any(|edge| edge.child == target.reference))
-        .ok_or_else(|| format!("`{}` is not a tracked non-trunk branch", target.reference))?;
+    let scope = state.relative(&target.reference);
+    if scope.is_empty() {
+        return Err(format!(
+            "`{}` is not a tracked non-trunk branch",
+            target.reference
+        ));
+    }
     if inspection.tips[&target.reference] != *target {
         return Err(format!(
             "selected branch ref `{}` changed during tracking",
@@ -209,7 +210,7 @@ fn build_repair(
     let requested = parents.first().map(|name| format!("refs/heads/{name}"));
     let mut observed_tips = BTreeMap::new();
     let mut new_edges = Vec::new();
-    for edge in chain {
+    for edge in scope {
         if requested.is_some() && edge.child != target.reference {
             continue;
         }
@@ -417,10 +418,6 @@ fn build_edge(
             "parent `{}` creates a cycle in the explicit parent chain",
             short_branch_name(&parent.reference)
         )),
-        Err(EdgeRejection::ParentAlreadyHasChild) => Err(format!(
-            "parent `{}` already has a child",
-            short_branch_name(&parent.reference)
-        )),
         Err(EdgeRejection::ParentIsNotStrictAncestor) => Err(format!(
             "parent `{}` is not an ancestor of `{}`",
             short_branch_name(&parent.reference),
@@ -454,14 +451,6 @@ fn evaluate_edge(
         }
         merge_bases[0].clone()
     } else {
-        if state
-            .edges
-            .iter()
-            .any(|edge| edge.parent == parent.reference && edge.child != child.reference)
-            || new_edges.iter().any(|edge| edge.parent == parent.reference)
-        {
-            return Ok(Err(EdgeRejection::ParentAlreadyHasChild));
-        }
         if parent.oid != child.oid && !git::is_ancestor(&parent.oid, &child.oid)? {
             return Ok(Err(EdgeRejection::ParentIsNotStrictAncestor));
         }

@@ -176,11 +176,20 @@ impl<'a> Github<'a> {
 const MARKER: &str = "<!-- butter-stacks:navigation:v1 -->";
 const CURRENT: &str = " ← current";
 
-pub(super) fn navigation(numbers: &[Option<u64>], index: usize) -> String {
+pub(super) struct Entry {
+    pub depth: usize,
+    pub number: Option<u64>,
+}
+
+pub(super) fn navigation(entries: &[Entry], index: usize) -> String {
     let mut body = format!("{MARKER}\n**Butter stack**\n");
-    for (i, number) in numbers.iter().enumerate() {
-        let link = number.map_or_else(|| "?".into(), |n| n.to_string());
-        body.push_str(&format!("\n- #{link}"));
+    let has_fork = entries
+        .windows(2)
+        .any(|pair| pair[1].depth <= pair[0].depth);
+    for (i, entry) in entries.iter().enumerate() {
+        let link = entry.number.map_or_else(|| "?".into(), |n| n.to_string());
+        let depth = if has_fork { entry.depth } else { 0 };
+        body.push_str(&format!("\n{}- #{link}", "  ".repeat(depth)));
         if i == index {
             body.push_str(CURRENT);
         }
@@ -189,21 +198,33 @@ pub(super) fn navigation(numbers: &[Option<u64>], index: usize) -> String {
 }
 
 fn is_navigation(body: &str, number: u64) -> bool {
-    let mut numbers = Vec::new();
+    let mut entries: Vec<Entry> = Vec::new();
     for line in body.lines().skip(3) {
-        let Some(link) = line.strip_prefix("- #") else {
+        let Some((indent, link)) = line.split_once("- #") else {
             return false;
         };
+        let depth = indent.len() / 2;
+        if depth > entries.last().map_or(0, |entry| entry.depth + 1) {
+            return false;
+        }
         let Ok(n) = link.strip_suffix(CURRENT).unwrap_or(link).parse::<u64>() else {
             return false;
         };
-        if n == 0 || numbers.contains(&Some(n)) {
+        if n == 0 || entries.iter().any(|entry| entry.number == Some(n)) {
             return false;
         }
-        numbers.push(Some(n));
+        entries.push(Entry {
+            depth,
+            number: Some(n),
+        });
     }
-    numbers
+    if entries.iter().any(|entry| entry.depth > 0)
+        && entries.iter().skip(1).any(|entry| entry.depth == 0)
+    {
+        return false;
+    }
+    entries
         .iter()
-        .position(|n| *n == Some(number))
-        .is_some_and(|i| navigation(&numbers, i) == body)
+        .position(|entry| entry.number == Some(number))
+        .is_some_and(|i| navigation(&entries, i) == body)
 }

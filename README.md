@@ -31,11 +31,11 @@ before publishing with `bs submit`.
 
 ### Create a branch
 
-From `trunk` or a tracked stack tip, create and switch to a child branch. Any
-staged changes are committed on the new branch.
+From `trunk` or any tracked branch, create and switch to a child branch. Any
+staged changes are committed on the new branch. Existing children stay put.
 
 ```sh
-bs create feature/login
+bs create login
 ```
 
 ## Navigating a stack
@@ -47,7 +47,10 @@ bs create feature/login
 | `bs top`    | Stack tip                |
 | `bs bottom` | First branch above trunk |
 
-If the destination is checked out elsewhere, `bs` can suggest a `cd` command.
+At a fork, `bs up` and `bs top` ask which child to follow. `bs top` resolves
+all choices before switching once. From trunk, `--stack <root-branch>` selects
+a stack, not an arm. If the destination is checked out elsewhere, `bs` can
+suggest a `cd` command.
 
 ## Restacking
 
@@ -56,6 +59,14 @@ If the destination is checked out elsewhere, `bs` can suggest a `cd` command.
 | `bs restack`  | Rebase each branch onto its parent, bottom up |
 | `bs continue` | Resume after staging conflict resolutions     |
 | `bs abort`    | Cancel only the current rebase                |
+
+Suppose `mobile` and `web` both branch from `api`, and `ui` branches from `web`.
+From `web`, `bs restack` visits `api`, `web`, then `ui`, leaving `mobile` alone.
+Run it from `api` to include both arms.
+
+`bs sync` updates trunk and checks for landings across the selected stack.
+Once `api` lands, syncing from `web` restacks both surviving arms onto trunk,
+then `ui` onto `web`. Butter stops tracking landed branches without deleting them.
 
 ## Installing
 

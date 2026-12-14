@@ -14,10 +14,10 @@ enum Direction {
     Bottom,
 }
 
-enum Target {
-    Branch(String),
+enum Target<'a> {
+    Branch(&'a str),
     Unchanged(String),
-    Ambiguous(Vec<String>),
+    Ambiguous(&'a str, Vec<&'a str>),
 }
 
 pub(super) enum NavigationArgs {
@@ -115,47 +115,86 @@ pub(super) fn navigate(command: &str, selected_root: Option<&str>) -> Result<(),
         return Err("--stack may only be used from the configured trunk".to_owned());
     }
     let direction = parse_direction(command)?;
-    let target = resolve_target(&state, &current, direction, selected_root)?;
-    match target {
-        Target::Unchanged(message) => {
-            println!("{message}");
-            Ok(())
-        }
-        Target::Ambiguous(roots) if !crate::terminal::is_interactive() => Err(format!(
-            "multiple stacks start at trunk: {}; use `bs ls` to inspect them, then `bs {command} --stack <root-branch>`",
-            roots
-                .iter()
-                .map(|root| escape_ref_name(root))
-                .collect::<Vec<_>>()
-                .join(", ")
-        )),
-        Target::Ambiguous(roots) => {
-            let labels = roots
-                .iter()
-                .map(|root| escape_ref_name(root))
-                .collect::<Vec<_>>();
-            let selected = inquire::Select::new("Choose a stack", labels)
-                .raw_prompt()
-                .map_err(|error| match error {
-                    inquire::InquireError::OperationCanceled => {
-                        "stack selection cancelled".to_owned()
-                    }
-                    inquire::InquireError::OperationInterrupted => {
-                        "stack selection interrupted".to_owned()
-                    }
-                    error => format!("could not select a stack: {error}"),
-                })?;
-            let root = roots
-                .get(selected.index)
-                .ok_or_else(|| "selected stack is no longer available".to_owned())?;
-            revalidate_selection(&path, &bytes, &current, &state)?;
-            match resolve_target(&state, &current, direction, Some(&root_name(root)))? {
-                Target::Branch(reference) => switch_to_branch(&reference),
-                _ => Err("selected stack no longer resolves to a destination".to_owned()),
+    let mut target = resolve_target(&state, &current, direction, selected_root)?;
+    let mut has_prompted = false;
+    loop {
+        match target {
+            Target::Unchanged(message) => {
+                println!("{message}");
+                return Ok(());
+            }
+            Target::Branch(reference) => {
+                if has_prompted {
+                    revalidate_selection(&path, &bytes, &current, &state)?;
+                }
+                return switch_to_branch(reference);
+            }
+            Target::Ambiguous(parent, choices) => {
+                let selected = choose_branch(command, parent, &state.trunk, &choices)?;
+                has_prompted = true;
+                target = if matches!(direction, Direction::Top) {
+                    resolve_ascent(&state, selected, direction)
+                } else {
+                    Target::Branch(selected)
+                };
             }
         }
-        Target::Branch(reference) => switch_to_branch(&reference),
     }
+}
+
+fn choose_branch<'a>(
+    command: &str,
+    parent: &str,
+    trunk: &str,
+    choices: &[&'a str],
+) -> Result<&'a str, String> {
+    let labels = choices
+        .iter()
+        .map(|name| escape_ref_name(name))
+        .collect::<Vec<_>>();
+    let names = labels.join(", ");
+    let (prompt, guidance) = if parent == trunk {
+        (
+            "Choose a stack".to_owned(),
+            format!(
+                "multiple stacks start at trunk: {}; use `bs ls` to inspect them, then `bs {command} --stack <root-branch>`",
+                names
+            ),
+        )
+    } else {
+        let parent = escape_ref_name(parent);
+        let next = if command == "top" {
+            ", then `bs top`"
+        } else {
+            ""
+        };
+        let example = choices
+            .iter()
+            .filter_map(|reference| reference.strip_prefix("refs/heads/"))
+            .find(|name| !matches!(*name, "-" | "@") && !name.chars().any(char::is_control))
+            .map(|name| format!("e.g. `git switch -- {}`{next}", bash_quote(name)))
+            .unwrap_or_else(|| format!("run `bs {command}` interactively"));
+        (
+            format!("Choose a child of {parent}"),
+            format!("multiple children of {parent}: {names}; choose one, {example}"),
+        )
+    };
+    if !crate::terminal::is_interactive() {
+        return Err(guidance);
+    }
+    let selected =
+        inquire::Select::new(&prompt, labels)
+            .raw_prompt()
+            .map_err(|error| match error {
+                inquire::InquireError::OperationCanceled => {
+                    format!("stack selection cancelled; {guidance}")
+                }
+                inquire::InquireError::OperationInterrupted => {
+                    format!("stack selection interrupted; {guidance}")
+                }
+                error => format!("could not select a stack: {error}"),
+            })?;
+    Ok(choices[selected.index])
 }
 
 fn escape_ref_name(reference: &str) -> String {
@@ -175,13 +214,6 @@ fn escape_display_name(name: &str) -> String {
             }
         })
         .collect()
-}
-
-fn root_name(reference: &str) -> String {
-    reference
-        .strip_prefix("refs/heads/")
-        .unwrap_or(reference)
-        .to_owned()
 }
 
 fn revalidate_selection(
@@ -218,92 +250,75 @@ fn parse_direction(command: &str) -> Result<Direction, String> {
     }
 }
 
-fn resolve_target(
-    state: &StackState,
-    current: &str,
+fn resolve_target<'a>(
+    state: &'a StackState,
+    current: &'a str,
     direction: Direction,
     requested_root: Option<&str>,
-) -> Result<Target, String> {
-    let mut parents = BTreeMap::new();
-    let mut children: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    for edge in &state.edges {
-        parents.insert(edge.child.as_str(), edge.parent.as_str());
-        children
-            .entry(edge.parent.as_str())
-            .or_default()
-            .push(edge.child.as_str());
-    }
-    let trunk = state.trunk.as_str();
-    let roots = children.get(trunk).cloned().unwrap_or_default();
-    if current == trunk {
-        let chosen_root = match requested_root {
-            Some(requested) => Some(
-                roots
-                    .iter()
-                    .copied()
-                    .find(|root| root_name(root) == requested)
-                    .ok_or_else(|| {
-                        format!(
-                            "`{}` is not a saved stack root",
-                            escape_display_name(requested)
-                        )
-                    })?,
-            ),
-            None => None,
-        };
-        let target = match direction {
-            Direction::Down => return Ok(Target::Unchanged("already at trunk".to_owned())),
-            Direction::Up | Direction::Bottom if chosen_root.is_some() => chosen_root.unwrap(),
-            Direction::Top if chosen_root.is_some() => get_tip(chosen_root.unwrap(), &children),
-            Direction::Up | Direction::Bottom if roots.len() == 1 => roots[0],
-            Direction::Top if roots.len() == 1 => get_tip(roots[0], &children),
-            Direction::Up | Direction::Bottom | Direction::Top if roots.len() > 1 => {
-                let mut sorted: Vec<_> = roots.iter().map(|root| (*root).to_owned()).collect();
-                sorted.sort();
-                return Ok(Target::Ambiguous(sorted));
-            }
-            _ => return Ok(Target::Unchanged("no tracked stacks".to_owned())),
-        };
-        return Ok(Target::Branch(target.to_owned()));
-    }
-    if !parents.contains_key(current) {
+) -> Result<Target<'a>, String> {
+    let path = state.path(current);
+    if current != state.trunk && path.is_empty() {
         return Err(format!(
             "current branch `{current}` is not tracked; switch to a tracked branch"
         ));
     }
-    let selected = match direction {
-        Direction::Up => match children.get(current).and_then(|branches| branches.first()) {
-            Some(child) => *child,
-            None => {
-                return Ok(Target::Unchanged(
-                    "already at the tip of this stack".to_owned(),
-                ));
-            }
-        },
-        Direction::Down => parents[current],
-        Direction::Top => get_tip(current, &children),
-        Direction::Bottom => {
-            let mut branch = current;
-            while parents[branch] != trunk {
-                branch = parents[branch];
-            }
-            branch
+    let target = match direction {
+        Direction::Down => {
+            return Ok(match path.last() {
+                Some(edge) => Target::Branch(&edge.parent),
+                None => Target::Unchanged("already at trunk".to_owned()),
+            });
         }
+        Direction::Bottom if !path.is_empty() => Target::Branch(&path[0].child),
+        _ if let Some(requested) = requested_root => {
+            let root = state
+                .children(current)
+                .into_iter()
+                .find(|edge| edge.child.strip_prefix("refs/heads/") == Some(requested))
+                .ok_or_else(|| {
+                    format!(
+                        "`{}` is not a saved stack root",
+                        escape_display_name(requested)
+                    )
+                })?;
+            if matches!(direction, Direction::Top) {
+                resolve_ascent(state, &root.child, direction)
+            } else {
+                Target::Branch(&root.child)
+            }
+        }
+        _ => resolve_ascent(state, current, direction),
     };
-    if selected == current {
-        return Ok(Target::Unchanged(
-            "already at the requested stack position".to_owned(),
-        ));
+    if matches!(target, Target::Branch(selected) if selected == current) {
+        let message = match direction {
+            _ if current == state.trunk => "no tracked stacks",
+            Direction::Up => "already at the tip of this stack",
+            _ => "already at the requested stack position",
+        };
+        return Ok(Target::Unchanged(message.to_owned()));
     }
-    Ok(Target::Branch(selected.to_owned()))
+    Ok(target)
 }
 
-fn get_tip<'a>(start: &'a str, children: &BTreeMap<&str, Vec<&'a str>>) -> &'a str {
-    let mut branch = start;
-    while let Some(child) = children.get(branch).and_then(|branches| branches.first()) {
-        branch = child;
+fn resolve_ascent<'a>(
+    state: &'a StackState,
+    mut branch: &'a str,
+    direction: Direction,
+) -> Target<'a> {
+    loop {
+        let children = state.children(branch);
+        match children.as_slice() {
+            [] => return Target::Branch(branch),
+            [child] if matches!(direction, Direction::Top) => branch = &child.child,
+            [child] => return Target::Branch(&child.child),
+            _ => {
+                return Target::Ambiguous(
+                    branch,
+                    children.iter().map(|edge| edge.child.as_str()).collect(),
+                );
+            }
+        }
     }
-    branch
 }
 
 pub(super) fn switch_to_branch(reference: &str) -> Result<(), String> {
@@ -693,7 +708,7 @@ mod tests {
         ));
         assert!(matches!(
             resolve_target(&state, "refs/heads/trunk", Direction::Up, None).unwrap(),
-            Target::Ambiguous(roots) if roots == ["refs/heads/a", "refs/heads/z"]
+            Target::Ambiguous(_, roots) if roots == ["refs/heads/a", "refs/heads/z"]
         ));
     }
 
