@@ -1,0 +1,412 @@
+# Butter Stacks command reference
+
+Use `bs` to manage local Git stacks and publish GitHub pull requests.
+Run `bs help` for a quick reference or `bs help --all` for the full command list.
+`bs submit help` explains how to publish; `bs submit --dry-run` previews
+what would change without publishing.
+
+- [Help and version](#help-and-version)
+- [Set up and build a stack](#set-up-and-build-a-stack)
+- [Inspect and navigate](#inspect-and-navigate)
+- [Restack and recover](#restack-and-recover)
+- [Sync and submit](#sync-and-submit)
+- [Shell completion](#shell-completion)
+
+## Concepts
+
+- **Trunk** is the local base branch, such as `main`. Each direct child of
+  trunk is the **root** of a separate stack.
+- **Stack** means a root and all its descendants. It can fork: in the example
+  below, `mobile` and `web` share a **parent**, `api`, but form separate arms.
+  A **tip** has no children.
+- **Layer** means the work a branch adds to its parent. A saved commit called
+  the **cutoff** marks where that work starts, even if you later amend the
+  parent. **Restacking** replays layers onto their updated parents.
+
+```text
+main ── api ── web ── ui
+           └── mobile
+```
+
+From `web`, these commands have different scopes:
+
+| Command | Branches considered |
+| --- | --- |
+| `bs submit` | `api`, `web` |
+| `bs submit --stack` | `api`, `web`, `ui` |
+| `bs restack` | `api`, `web`, `ui` |
+| `bs sync` | Updates `main` and checks the whole `api` stack, including `mobile`, for landings |
+
+Repository commands require Git 2.39 or newer and a checkout. `bs` shares
+tracking data across linked worktrees. Prompts require both standard input and
+standard error to be terminals. In usage lines, brackets mark optional arguments;
+replace names in angle brackets with your own values.
+
+## Help and version
+
+| Root invocation | Purpose | Default |
+| --- | --- | --- |
+| `bs`, `bs help`, `bs -h`, `bs --help` | Show the everyday workflow | Quick reference |
+| `bs -V`, `bs --version` | Print the installed version | Only when requested |
+
+### `help`
+
+Choose the quick reference, the full command list grouped by workflow, or
+help for one command. Help and version work outside a checkout without Git.
+They do not run the command or prompt for setup.
+
+| Argument or option | Purpose | Default |
+| --- | --- | --- |
+| `--all`, `all` | List every public command and its options | Quick reference |
+| `<command>` | Show one command's usage and examples, including `help` itself | Quick reference |
+| `-h`, `--help` | After `bs help`, show the help command's own page | Off |
+
+Use `help`, `-h`, or `--help` **before or after** a command name, with no
+other arguments. All three prefixes also accept `all` or `--all`.
+
+```sh
+bs help --all
+bs -h all
+bs help submit
+bs submit help
+bs submit --help
+```
+
+**A branch named `help`:** `bs create help` opens a help page. Use
+`bs create -- help`, `bs init -- help`, or `bs track -- help` to pass a single
+literal branch name. These forms still validate the name. With more arguments,
+`bs track help --parent main` already treats `help` as a branch. Values such as
+`-m help`, `--parent help`, and `--stack help` also stay literal.
+
+## Set up and build a stack
+
+### `init`
+
+`bs init [<local-trunk>]` or `bs init -- <local-trunk>`
+
+Record an existing local branch as trunk without switching to it. Repeating
+the same setup preserves tracked branches. You can't use `bs init` to
+replace an existing trunk.
+
+| Argument or option | Purpose | Default |
+| --- | --- | --- |
+| `<local-trunk>` | Name a local branch pointing to a commit | Choose in a terminal; required otherwise |
+| `-- <local-trunk>` | Pass a literal trunk name | Off |
+| `-h`, `--help` | Show usage instead of initializing | Off |
+
+```sh
+bs init main
+```
+
+### `create`
+
+`bs create <branch> [-m <message>] [-a | -u] [--no-interactive]` or `bs create -- <branch>`
+
+Create, track, and switch to a child of the current branch, which must be
+trunk or tracked. Existing children keep their parent. `bs create` commits
+staged changes on the new branch. With nothing staged, the branch starts at
+the parent's tip without an empty commit.
+
+| Argument or option | Purpose | Default |
+| --- | --- | --- |
+| `<branch>` | Name the new local branch | Required |
+| `-- <branch>` | Pass a literal branch name | Off |
+| `-m <message>` | Supply the commit message | Git editor interactively; required for a commit otherwise |
+| `-a`, `--all` | Stage all changes, including new non-ignored files | No automatic staging |
+| `-u`, `--update` | Stage tracked changes, including deletions | No automatic staging |
+| `--no-interactive` | Skip interactive setup and staging choices; require `-m` for a commit | Interactive when a terminal is available |
+| `-h`, `--help` | Show usage instead of creating a branch | Off |
+
+Choose at most one staging flag. Without one, you'll get a staging prompt
+if you have unstaged changes and a terminal. Otherwise, the index stays
+as is. Interactive creation can prompt for initialization. For scripts,
+initialize first.
+
+```sh
+# From main, with the API changes already staged:
+bs create api -m "Add the API" --no-interactive
+bs create web
+```
+
+### `track`
+
+```text
+bs track [<branch>] [--parent <parent> ...]
+bs track --refresh [<branch>]
+bs track -- <branch>
+```
+
+Adopt existing local branches or repair tracking data. Neither operation
+switches branches or rewrites commits.
+
+| Argument or option | Purpose | Default |
+| --- | --- | --- |
+| `<branch>` | Select the branch to adopt or repair | Current branch; name one if detached |
+| `-- <branch>` | Pass a literal branch name | Off |
+| `--parent <parent>` | Name the immediate parent; repeat toward trunk when adopting a chain | Choose interactively; required for new tracking without a terminal |
+| `--refresh` | Repair stale cutoffs using saved parents on the path to the branch and in its descendants | Off; cannot combine with `--parent` |
+| `-h`, `--help` | Show usage instead of updating tracking | Off |
+
+End an explicit chain at trunk or an already tracked branch. A non-trunk
+parent must be an ancestor of its child or point to the same commit. Trunk
+must have a single merge base with its child. Interactive adoption can prompt
+for initialization; `--refresh` needs existing tracking.
+
+```sh
+# Adopt existing branches in one step, starting at the tip.
+bs track ui --parent web --parent api --parent main
+bs track mobile --parent api
+```
+
+For an already tracked branch, use one `--parent` to correct its link to a
+tracked branch or trunk. After rewriting history outside Butter Stacks,
+inspect `bs ls --long` before refreshing stale cutoffs. Repair requires
+linear replacement ranges and doesn't change sibling arms.
+
+```sh
+bs track web --refresh
+```
+
+## Inspect and navigate
+
+### `ls`
+
+`bs ls [--long]`
+
+Show saved relationships without changing the checkout. The filled marker
+identifies the branch checked out here. With no tracking data or no stacks,
+`bs ls` reports `No tracked stacks.`
+
+| Option | Purpose | Default |
+| --- | --- | --- |
+| `--long` | Include commit details for each saved range | Compact branch view |
+| `-h`, `--help` | Show usage instead of listing stacks | Off |
+
+```sh
+bs ls --long
+```
+
+### `up`
+
+`bs up [--stack <root-branch>]`
+
+Switch to a direct child. At a tip, stay there. From trunk, a child is a
+stack root.
+
+| Option | Purpose | Default |
+| --- | --- | --- |
+| `--stack <root-branch>` | From trunk only, select a specific root | Follow the only child or prompt at a fork |
+| `-h`, `--help` | Show usage instead of switching | Off |
+
+```sh
+# From main:
+bs up --stack api
+```
+
+### `down`
+
+`bs down`
+
+Switch to the saved parent. From a stack root this goes to trunk; on trunk
+it leaves you there.
+
+| Option | Purpose | Default |
+| --- | --- | --- |
+| `-h`, `--help` | Show usage instead of switching | Off |
+
+```sh
+bs down
+```
+
+### `top`
+
+`bs top [--stack <root-branch>]`
+
+Follow children to a tip, resolving every fork before switching once.
+Selecting a root does not choose an arm within that stack.
+
+| Option | Purpose | Default |
+| --- | --- | --- |
+| `--stack <root-branch>` | From trunk only, begin at this root | Follow the current branch's children; prompt at forks |
+| `-h`, `--help` | Show usage instead of switching | Off |
+
+```sh
+# From web, switch directly to ui.
+bs top
+```
+
+### `bottom`
+
+`bs bottom [--stack <root-branch>]`
+
+Switch to the first branch above trunk, not to trunk itself.
+
+| Option | Purpose | Default |
+| --- | --- | --- |
+| `--stack <root-branch>` | From trunk only, switch to this root | Current stack's root; from trunk, use the only root or prompt |
+| `-h`, `--help` | Show usage instead of switching | Off |
+
+```sh
+# From ui, return to api.
+bs bottom
+```
+
+Navigation never guesses between multiple choices without a terminal. From
+trunk, pass `--stack`; inside a stack, use `git switch web` to pick an arm.
+If another worktree holds the destination, `bs` can suggest a `cd` command
+instead of switching here.
+
+## Restack and recover
+
+### `restack`
+
+`bs restack [--stack <root-branch>]`
+
+Rebase each selected branch onto its saved parent, bottom up, then return
+to the starting branch. This rewrites local history without fetching or
+pushing. Run from a fork to include all its arms.
+
+| Option | Purpose | Default |
+| --- | --- | --- |
+| `--stack <root-branch>` | Select a whole stack from trunk | Required on trunk; elsewhere omit it to select the path through the current branch and all its descendants |
+| `-h`, `--help` | Show usage instead of rebasing | Off |
+
+Before `restack` or `sync`, finish any Git operation and commit or stash
+tracked changes. Move aside files that would be overwritten. Ranges to be
+replayed must be linear.
+
+```sh
+# From main, restack both arms.
+bs restack --stack api
+```
+
+### `continue`
+
+`bs continue`
+
+Resume a rebase paused by `restack` or `sync`. Resolve conflicts and stage
+the resolutions first. Repeat for any further conflicts as `bs continue`
+works through the remaining layers.
+
+| Option | Purpose | Default |
+| --- | --- | --- |
+| `-h`, `--help` | Show usage instead of resuming | Off |
+
+```sh
+git status
+# After resolving conflicts in README.md:
+git add README.md
+bs continue
+```
+
+### `abort`
+
+`bs abort`
+
+Cancel **only the current rebase** and return to the starting branch.
+Completed layers stay restacked. This does not undo trunk updates or
+tracking changes made by `sync`. Save unrelated edits before aborting.
+
+| Option | Purpose | Default |
+| --- | --- | --- |
+| `-h`, `--help` | Show usage instead of aborting | Off |
+
+```sh
+bs abort
+bs ls --long
+```
+
+To finish later, restack the unfinished branches. If `bs continue` can't
+resume a rebase, inspect `git status` and handle any outstanding Git
+operation first. Use `bs track --refresh` only for stale cutoffs.
+
+## Sync and submit
+
+Both commands use trunk's configured upstream. If unset, the remote defaults
+to `origin` and the branch name defaults to the local trunk name.
+
+### `sync`
+
+`bs sync [--stack <root-branch>]`
+
+Fetch upstream trunk and fast-forward local trunk without resetting divergent
+local work. `bs sync` checks the selected stack from the root outward,
+including sibling arms. **If nothing has landed, the stack stays unchanged**;
+use `bs restack` to replay it onto a newer trunk.
+
+| Option | Purpose | Default |
+| --- | --- | --- |
+| `--stack <root-branch>` | Select a stack from trunk | Required on trunk; elsewhere omit it to check the current stack |
+| `-h`, `--help` | Show usage instead of syncing | Off |
+
+Git history identifies tips already in trunk. On GitHub.com, verifying a
+merged PR may also require an authenticated GitHub CLI (`gh`), for example
+after a squash merge. `bs sync` stops tracking confirmed landed layers
+**without deleting their branches**, attaches the first survivors to trunk,
+and restacks their descendants with them. It does not push.
+
+```sh
+# From web, check the whole api stack.
+bs sync
+bs ls
+```
+
+### `submit`
+
+`bs submit [--stack] [--dry-run]`
+
+Publish one GitHub PR per selected layer, starting at the root. Each PR
+targets its parent; the root targets remote trunk. Start on a tracked
+non-trunk branch with commits to publish. Finish outstanding Git operations
+and restack if a child is missing its non-trunk parent's commits.
+
+| Option | Purpose | Default |
+| --- | --- | --- |
+| `--stack` | Also publish all descendants of the current branch; takes **no value** | Root through current branch only |
+| `--dry-run` | Preview pushes, PR actions, and comments using authenticated reads | Publish immediately |
+| `-h`, `--help` | Show usage without contacting GitHub | Off |
+
+Even previews require authenticated `gh` access to GitHub.com and a
+non-mirror remote with exactly one push URL matching the fetch repository.
+To publish, you also need Git push access.
+
+```sh
+# From api, preview both arms, then publish them.
+bs submit --stack --dry-run
+bs submit --stack
+```
+
+`bs submit` pushes with `--force-with-lease` and `--force-if-includes`,
+creates PRs using tip commit subjects or retargets existing PRs, and maintains
+stack navigation comments. Other open PRs can appear in the navigation
+without being published. If publication stops partway through, inspect any
+remote changes, resolve the problem, and rerun the same command.
+
+## Shell completion
+
+### `completion`
+
+`bs completion <shell> [--print]`
+
+Install a loader for command, option, and branch suggestions. Put `bs` on
+your `PATH`, run the installer once, and start a new shell.
+
+| Argument or option | Purpose | Default |
+| --- | --- | --- |
+| `<shell>` | Choose `bash`, `zsh`, `fish`, or `powershell` | Required |
+| `--print` | Print the script without editing configuration | Install in the selected shell's configuration |
+| `-h`, `--help` | Show usage instead of installing | Off |
+
+```sh
+bs completion bash        # ~/.bashrc
+bs completion zsh         # ${ZDOTDIR:-$HOME}/.zshrc
+bs completion fish        # ${XDG_CONFIG_HOME:-$HOME/.config}/fish/completions/bs.fish
+bs completion powershell  # $PROFILE.CurrentUserAllHosts
+```
+
+PowerShell installation needs `pwsh` 7.3 or newer on `PATH` to find the
+profile. Printing the script does not.
+
+```sh
+bs completion powershell --print
+```

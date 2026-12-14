@@ -13,6 +13,8 @@ use std::{
 mod completion;
 #[path = "cli/forks.rs"]
 mod forks;
+#[path = "cli/help.rs"]
+mod help;
 #[path = "cli/repair.rs"]
 mod repair;
 #[path = "cli/restack.rs"]
@@ -1151,7 +1153,7 @@ fn ls_preserves_metadata_git_state_dirty_files_and_existing_lock() {
 #[test]
 fn help_and_version_work_without_git() {
     let fixture = Fixture::new();
-    let help = fixture.run_butter_without_git(&fixture.root, &["--help"]);
+    let help = fixture.run_butter_without_git(&fixture.root, &["help", "--all"]);
     assert!(help.status.success());
     let help_text = String::from_utf8_lossy(&help.stdout);
     assert!(help_text.starts_with("Usage: bs <COMMAND>\n"));
@@ -1554,7 +1556,7 @@ fn commit_empty(fixture: &Fixture, checkout: &Path, message: &str) {
 #[test]
 fn nav_help_lists_commands_without_git() {
     let fixture = Fixture::new();
-    let help = fixture.run_butter_without_git(&fixture.root, &["--help"]);
+    let help = fixture.run_butter_without_git(&fixture.root, &["help", "--all"]);
     assert!(help.status.success());
     let text = String::from_utf8_lossy(&help.stdout);
     for command in ["up", "down", "top", "bottom"] {

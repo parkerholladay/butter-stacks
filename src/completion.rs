@@ -1,4 +1,4 @@
-use crate::{git, stack, track};
+use crate::{create, git, help, stack, track};
 use std::{
     env, fs,
     io::{self, Read, Write},
@@ -14,7 +14,6 @@ Install completion in .bashrc, .zshrc, fish/completions/bs.fish,
 or $PROFILE.CurrentUserAllHosts (PowerShell 7.3+).
 Use --print to output the script without changing any files.";
     match args {
-        [flag] if matches!(flag.as_str(), "--help" | "-h") => println!("{USAGE}"),
         [shell] if SHELLS.contains(&shell.as_str()) => install(shell)?,
         [shell, flag] if flag == "--print" => {
             let script = match shell.as_str() {
@@ -186,7 +185,14 @@ pub(super) fn print_candidates(words: &[String]) {
     let Some((prefix, previous)) = words.split_last() else {
         return;
     };
-    for option in options(previous) {
+    if let [command, separator, _, ..] = previous
+        && matches!(command.as_str(), "init" | "create" | "track")
+        && separator == "--"
+    {
+        return;
+    }
+    let options = options(previous);
+    for option in &options {
         if option.starts_with(prefix) {
             println!("{option}");
         }
@@ -195,7 +201,10 @@ pub(super) fn print_candidates(words: &[String]) {
         && let Ok(names) = branches(previous)
     {
         for name in names {
-            if name.starts_with(prefix) && !name.starts_with('-') {
+            if name.starts_with(prefix)
+                && !name.starts_with('-')
+                && !options.contains(&name.as_str())
+            {
                 println!("{name}");
             }
         }
@@ -208,33 +217,28 @@ fn accepts_stack(command: &str) -> bool {
 
 fn options(previous: &[String]) -> Vec<&'static str> {
     let Some((command, args)) = previous.split_first() else {
-        return vec![
-            "init",
-            "track",
-            "create",
-            "ls",
-            "restack",
-            "sync",
-            "submit",
-            "continue",
-            "abort",
-            "up",
-            "down",
-            "top",
-            "bottom",
-            "completion",
-            "help",
-            "--help",
-            "-h",
-            "--version",
-            "-V",
-        ];
+        return help::names()
+            .chain(["--help", "-h", "--version", "-V"])
+            .collect();
     };
+    if help::ALIASES.contains(&command.as_str()) {
+        if !args.is_empty() {
+            return vec![];
+        }
+        let mut topics: Vec<_> = help::names().chain(help::INDEX_TOPICS).collect();
+        if command == "help" {
+            topics.extend(["-h", "--help"]);
+        }
+        return topics;
+    }
+    if args.first().is_some_and(|arg| arg == "--") {
+        return vec![];
+    }
     let mut flags = match command.as_str() {
         "completion" if args.is_empty() => SHELLS.to_vec(),
         "completion" if args.len() == 1 && SHELLS.contains(&args[0].as_str()) => vec!["--print"],
         "ls" if args.is_empty() => vec!["--long"],
-        "continue" | "abort" if args.is_empty() => vec![],
+        "continue" | "abort" | "down" | "init" if args.is_empty() => vec![],
         name if accepts_stack(name) && args.is_empty() => vec!["--stack"],
         "submit" if args.is_empty() => vec!["--stack", "--dry-run"],
         "submit" if args == ["--stack"] => vec!["--dry-run"],
@@ -262,11 +266,7 @@ fn options(previous: &[String]) -> Vec<&'static str> {
             }
         }
         "create" => {
-            if args.last().is_some_and(|arg| arg == "-m")
-                || args
-                    .iter()
-                    .any(|arg| matches!(arg.as_str(), "-h" | "--help"))
-            {
+            if create::parse_args(args).is_err() {
                 return vec![];
             }
             let stage = ["-a", "--all", "-u", "--update"];
@@ -280,18 +280,24 @@ fn options(previous: &[String]) -> Vec<&'static str> {
         _ => return vec![],
     };
     if args.is_empty() {
-        flags.extend(["-h", "--help"]);
+        if matches!(command.as_str(), "init" | "create" | "track") {
+            flags.push("--");
+        }
+        flags.extend(help::ALIASES);
     }
     flags
 }
 
 fn branches(previous: &[String]) -> Result<Vec<String>, String> {
     match previous {
-        [command] if command == "init" => Ok(local_names()?
-            .into_iter()
-            .filter(|name| !name.starts_with("refs/"))
-            .collect()),
+        [command, args @ ..] if command == "init" && (args.is_empty() || args == ["--"]) => {
+            Ok(local_names()?
+                .into_iter()
+                .filter(|name| !name.starts_with("refs/"))
+                .collect())
+        }
         [command, args @ ..] if command == "track" => {
+            let args = if args == ["--"] { &[][..] } else { args };
             if let [before @ .., flag] = args
                 && flag == "--parent"
             {
