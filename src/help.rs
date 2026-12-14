@@ -1,0 +1,278 @@
+use std::fmt::Write;
+
+pub(super) const ALIASES: [&str; 3] = ["help", "--help", "-h"];
+pub(super) const INDEX_TOPICS: [&str; 2] = ["--all", "all"];
+
+const QUICK_REFERENCE: &str = "Usage: bs <COMMAND>
+
+Butter Stacks helps you review and land Git branches one layer at a time.
+
+Start a stack
+  bs init [<local-trunk>]      Set the local trunk
+  bs create <branch>           Add a branch above the current one
+  bs track [<branch>]          Adopt a branch; optionally use --parent <parent>
+
+Explore
+  bs ls                        See tracked stacks
+  bs up / bs down              Switch to a child or parent
+  bs top / bs bottom           Jump to a tip or the first branch above trunk
+
+Update and publish
+  bs restack                   Rebase branches onto their parents
+  bs sync                      Update trunk and reconcile landed changes
+  bs submit                    Publish GitHub PRs through the current branch
+
+  bs help --all                Browse all commands and options
+  bs help <command>            Read details and examples, e.g. bs help submit";
+
+struct Command {
+    name: &'static str,
+    arguments: &'static [&'static str],
+    purpose: &'static str,
+    details: &'static str,
+    examples: &'static str,
+}
+
+const STACK: &[&str] = &["[--stack <root-branch>]"];
+const GROUPS: &[(&str, &[Command])] = &[
+    (
+        "Start a stack",
+        &[
+            Command {
+                name: "init",
+                arguments: &["[<local-trunk>]", "-- <local-trunk>"],
+                purpose: "Set the local trunk for this repository.",
+                details: "Choose an existing local branch. Omit it to pick in a terminal.
+Use -- before a branch named help. An existing trunk cannot be replaced.",
+                examples: "bs init main\n  bs init -- help",
+            },
+            Command {
+                name: "create",
+                arguments: &[
+                    "<branch> [-m <message>] [-a|--all | -u|--update] [--no-interactive]",
+                    "-- <branch>",
+                ],
+                purpose: "Create and switch to a child of trunk or a tracked branch.",
+                details: "Give a new branch name. Use -- before a branch named help.
+Staged changes become a commit; with none, the branch starts at HEAD.
+
+  -m <message>      Set the commit message instead of opening an editor.
+  -a, --all         Stage all changes, including new files.
+  -u, --update      Stage tracked changes only, not new files.
+  --no-interactive  Skip setup and staging prompts. Supply -m for a commit.
+
+Without a staging flag, choose in a terminal or keep the current index
+when non-interactive. Use at most one staging flag.",
+                examples: "bs create api -m \"Add the API\"\n  bs create -- help",
+            },
+            Command {
+                name: "track",
+                arguments: &[
+                    "[<branch>] [--parent <parent> ...]",
+                    "--refresh [<branch>]",
+                    "-- <branch>",
+                ],
+                purpose: "Adopt a local branch or repair tracked links.",
+                details: "Defaults to the current branch. No branches move.
+Use -- before a branch named help.
+
+  --parent <parent>  Name the immediate parent. Repeat toward trunk to
+                     adopt a chain, or give one to correct a tracked link.
+                     For adoption, omit to choose in a terminal.
+  --refresh          Repair stale cutoffs on the path to the branch and
+                     below it using saved parents. Do not use with --parent.",
+                examples: "bs track api --parent main\n  bs track --refresh api",
+            },
+        ],
+    ),
+    (
+        "Explore",
+        &[
+            Command {
+                name: "ls",
+                arguments: &["[--long]"],
+                purpose: "List tracked stacks as a tree.",
+                details: "The default view is compact. --long includes commit details.",
+                examples: "bs ls\n  bs ls --long",
+            },
+            Command {
+                name: "up",
+                arguments: STACK,
+                purpose: "Switch to a child of the current branch.",
+                details: "Choose at a fork in a terminal. From trunk only, use --stack to name
+the child directly.",
+                examples: "bs up\n  bs up --stack api",
+            },
+            Command {
+                name: "down",
+                arguments: &[],
+                purpose: "Switch to the saved parent.",
+                details: "Move one level toward trunk. At trunk, stay there.",
+                examples: "bs down",
+            },
+            Command {
+                name: "top",
+                arguments: STACK,
+                purpose: "Follow children to a tip of the stack.",
+                details: "Choose at each fork in a terminal. From trunk only, use --stack to
+name the first child. Later forks can still require a choice.",
+                examples: "bs top\n  bs top --stack api",
+            },
+            Command {
+                name: "bottom",
+                arguments: STACK,
+                purpose: "Switch to the first branch above trunk.",
+                details: "Follow the current branch's parents. From trunk, choose a root at a
+fork in a terminal or name it with --stack (trunk only).",
+                examples: "bs bottom\n  bs bottom --stack api",
+            },
+        ],
+    ),
+    (
+        "Update and recover",
+        &[
+            Command {
+                name: "restack",
+                arguments: STACK,
+                purpose: "Rebase branches onto their saved parents.",
+                details: "Start clean. By default, rebase the path to the current tracked branch
+and its descendants. From trunk only, --stack is required and selects
+the whole stack rooted at that branch.
+
+If a rebase stops, resolve and stage conflicts, then run bs continue.",
+                examples: "bs restack\n  bs restack --stack api",
+            },
+            Command {
+                name: "sync",
+                arguments: STACK,
+                purpose: "Update trunk and restack branches affected by landings.",
+                details: "Start clean. Fetch and fast-forward trunk from its upstream. Check the
+entire current stack for landed branches; untrack them but keep local
+branches. From trunk only, --stack is required to select a stack root.",
+                examples: "bs sync\n  bs sync --stack api",
+            },
+            Command {
+                name: "continue",
+                arguments: &[],
+                purpose: "Resume a stopped restack or sync.",
+                details: "Resolve conflicts and stage the resolutions with git add first.",
+                examples: "git add api.rs\n  bs continue",
+            },
+            Command {
+                name: "abort",
+                arguments: &[],
+                purpose: "Cancel only the current restack rebase.",
+                details: "Earlier completed steps of restack or sync are not rolled back.",
+                examples: "bs abort",
+            },
+        ],
+    ),
+    (
+        "Publish",
+        &[Command {
+            name: "submit",
+            arguments: &["[--stack] [--dry-run]"],
+            purpose: "Push branches and publish GitHub pull requests.",
+            details: "By default, publish the path through the current tracked branch.
+Authenticate the GitHub CLI (gh) first. bs uses trunk's upstream.
+The remote defaults to origin and the base branch to trunk's local name.
+
+  --stack    Include descendants of the current branch.
+  --dry-run  Preview with authenticated reads, without pushing or writing.",
+            examples: "bs submit --dry-run\n  bs submit --stack",
+        }],
+    ),
+    (
+        "Shell and help",
+        &[
+            Command {
+                name: "completion",
+                arguments: &["<bash|zsh|fish|powershell> [--print]"],
+                purpose: "Install shell completion or print the script.",
+                details: "Choose a shell. By default, install a loader in .bashrc, .zshrc,
+fish/completions/bs.fish or $PROFILE.CurrentUserAllHosts (PowerShell 7.3+).
+Open a new session after installation.
+
+  --print  Write the script to stdout without editing your configuration.",
+                examples: "bs completion zsh\n  bs completion bash --print",
+            },
+            Command {
+                name: "help",
+                arguments: &["[<command>]", "--all", "all"],
+                purpose: "Show the quick reference, a command page or the full index.",
+                details: "With no topic, bs help shows the same quick reference as bs.
+Use --all or all for the full index. For details on one command,
+put help, -h or --help before or after its name.",
+                examples: "bs help --all\n  bs help submit\n  bs submit -h",
+            },
+        ],
+    ),
+];
+
+fn commands() -> impl Iterator<Item = &'static Command> {
+    GROUPS.iter().flat_map(|(_, group)| group.iter())
+}
+
+pub(super) fn names() -> impl Iterator<Item = &'static str> {
+    commands().map(|command| command.name)
+}
+
+fn render_index() -> String {
+    let mut index = String::from("Usage: bs <COMMAND>\n\nButter Stacks commands and options");
+    for (heading, group) in GROUPS {
+        write!(index, "\n\n{heading}").unwrap();
+        for command in *group {
+            write!(index, "\n  {:12}{}", command.name, command.purpose).unwrap();
+            for arguments in command.arguments {
+                write!(index, "\n    bs {} {arguments}", command.name).unwrap();
+            }
+        }
+    }
+    index.push_str(
+        "\n\n  -h, --help     Same as help, including all and --all
+  -V, --version  Show the installed version
+
+Put help, -h or --help before or after a command for details and examples.
+Use -- before a literal branch named help with init, create or track.",
+    );
+    index
+}
+
+fn render_topic(name: &str) -> Result<String, String> {
+    let command = commands()
+        .find(|command| command.name == name)
+        .ok_or_else(|| format!("unknown command `{name}`; run `bs help --all` for commands"))?;
+    let mut page = format!("Usage: bs {name}");
+    if let Some((first, rest)) = command.arguments.split_first() {
+        write!(page, " {first}").unwrap();
+        for arguments in rest {
+            write!(page, "\n       bs {name} {arguments}").unwrap();
+        }
+    }
+    write!(
+        page,
+        "\n\n{}\n\n{}\n\nExamples:\n  {}",
+        command.purpose, command.details, command.examples
+    )
+    .unwrap();
+    Ok(page)
+}
+
+pub(super) fn render(args: &[String]) -> Result<Option<String>, String> {
+    let is_help = |word: &String| ALIASES.contains(&word.as_str());
+    let page = match args {
+        [] => QUICK_REFERENCE.to_owned(),
+        [word] if is_help(word) => QUICK_REFERENCE.to_owned(),
+        [prefix, topic] if is_help(prefix) && INDEX_TOPICS.contains(&topic.as_str()) => {
+            render_index()
+        }
+        [command, suffix] if is_help(suffix) && command == "help" => render_topic(command)?,
+        [prefix, topic] if is_help(prefix) => render_topic(topic)?,
+        [command, suffix] if is_help(suffix) => render_topic(command)?,
+        [prefix, ..] if is_help(prefix) => {
+            return Err("Usage: bs help [<command> | --all | all]".into());
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(page))
+}
