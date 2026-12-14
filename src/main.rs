@@ -18,6 +18,7 @@ Commands:
   down                  Switch to the saved parent
   top [--stack <root-branch>]  Switch to a tip, choosing at each fork
   bottom [--stack <root-branch>]  Switch to the first branch above trunk or select one from trunk
+  completion <bash|zsh|fish|powershell> [--print]  Install shell completion or print the script
   help                  Show this help
   --help                Show this help
   --version             Show version
@@ -45,6 +46,11 @@ fn run(args: Vec<String>) -> Result<(), String> {
         }
         [arg] if arg == "--version" || arg == "-V" => {
             println!("bs {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
+        [command, rest @ ..] if command == "completion" => completion::run(rest),
+        [command, words @ ..] if command == "__complete" => {
+            completion::print_candidates(words);
             Ok(())
         }
         [command, rest @ ..]
@@ -115,6 +121,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
     }
 }
 
+mod completion;
 mod create;
 mod git;
 mod init;

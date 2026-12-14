@@ -1,0 +1,709 @@
+use super::*;
+use std::os::unix::fs::symlink;
+
+fn assert_linked_install(rc: &Path, shell: &str, install: impl Fn() -> Output) {
+    let link = rc.with_file_name("intermediate");
+    let target = rc.with_file_name("actual config");
+    fs::write(&target, b"# existing").unwrap();
+    symlink("actual config", &link).unwrap();
+    symlink("intermediate", rc).unwrap();
+
+    for status in ["installed in", "already installed in"] {
+        let output = install();
+
+        assert!(
+            output.status.success() && output.stderr.is_empty(),
+            "{output:?}"
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stdout)
+                .contains(&format!("{status} {}", target.display())),
+            "{output:?}"
+        );
+        assert_eq!(fs::read_link(rc).unwrap(), Path::new("intermediate"));
+        assert_eq!(fs::read_link(&link).unwrap(), Path::new("actual config"));
+        let content = fs::read_to_string(&target).unwrap();
+        assert!(content.starts_with("# existing\n"));
+        assert_eq!(
+            content
+                .matches(&format!("bs completion {shell} --print"))
+                .count(),
+            1
+        );
+    }
+}
+
+fn run_completion(fixture: &Fixture, cwd: &Path, script: &str) -> String {
+    let generated =
+        fixture.run_butter_without_git(&fixture.root, &["completion", "bash", "--print"]);
+    assert!(generated.status.success(), "{generated:?}");
+    assert!(generated.stderr.is_empty());
+    assert!(!fixture.home.join(".bashrc").exists());
+    let adapter = fixture.root.join("completion.bash");
+    fs::write(&adapter, generated.stdout).unwrap();
+    let bin = Path::new(env!("CARGO_BIN_EXE_bs")).parent().unwrap();
+    let output = Command::new("bash")
+        .args(["--noprofile", "--norc", "-ec"])
+        .arg(format!(
+            r#"
+            source "$1"
+            complete -p bs | grep -q -- '-F _bs bs'
+            tab() {{
+                COMP_WORDS=(bs "$@")
+                COMP_CWORD=$#
+                _bs
+                printf '[%s]\n' "${{COMPREPLY[*]}}"
+            }}
+            {script}"#
+        ))
+        .arg("bash")
+        .arg(adapter)
+        .current_dir(cwd)
+        .env_clear()
+        .env(
+            "PATH",
+            format!("{}:{}", bin.display(), fixture.path.display()),
+        )
+        .env("HOME", &fixture.home)
+        .env("TMPDIR", &fixture.root)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success() && output.stderr.is_empty(),
+        "{output:?}"
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn completes_commands_and_flags_without_a_repository() {
+    let fixture = Fixture::new();
+
+    let replies = run_completion(
+        &fixture,
+        &fixture.root,
+        "
+        tab tr
+        tab completion b
+        tab completion bash --p
+        tab completion z
+        tab completion fish --p
+        tab completion p
+        tab completion powershell --p
+        tab track --r
+        tab ls --l
+        tab create foo -a --u
+        tab submit --stack --d
+        tab down --s
+        tab init ''
+        tab track feature/
+        tab top --stack ''
+    ",
+    );
+
+    assert_eq!(
+        replies,
+        "[track]\n[bash]\n[--print]\n[zsh]\n[--print]\n[powershell]\n[--print]\n[--refresh]\n[--long]\n[]\n[--dry-run]\n[]\n[]\n[]\n[]\n"
+    );
+}
+
+#[test]
+fn prints_powershell_without_pwsh_and_explains_missing_runtime_on_install() {
+    let fixture = Fixture::new();
+
+    let printed =
+        fixture.run_butter_without_git(&fixture.root, &["completion", "powershell", "--print"]);
+    let install = fixture.run_butter_without_git(&fixture.root, &["completion", "powershell"]);
+
+    assert!(
+        printed.status.success() && printed.stderr.is_empty(),
+        "{printed:?}"
+    );
+    assert!(String::from_utf8_lossy(&printed.stdout).contains("Register-ArgumentCompleter"));
+    assert!(!install.status.success());
+    let error = String::from_utf8_lossy(&install.stderr);
+    assert!(error.contains("pwsh") && error.contains("7.3"), "{error}");
+    assert_eq!(fs::read_dir(&fixture.home).unwrap().count(), 0);
+}
+
+fn run_with_powershell(fixture: &Fixture, program: &str, args: &[&str]) -> Output {
+    let bin = Path::new(env!("CARGO_BIN_EXE_bs")).parent().unwrap();
+    Command::new("timeout")
+        .args(["20s", program])
+        .args(args)
+        .env_clear()
+        .env("POWERSHELL_TELEMETRY_OPTOUT", "1")
+        .env(
+            "PATH",
+            format!("{}:{}", bin.display(), fixture.path.display()),
+        )
+        .env("HOME", &fixture.home)
+        .env("TMPDIR", &fixture.root)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .current_dir(&fixture.root)
+        .output()
+        .unwrap()
+}
+
+#[test]
+#[ignore = "requires PowerShell 7.3+"]
+fn preserves_powershell_profile_bytes_and_rejects_unsafe_targets() {
+    let fixture = Fixture::new();
+    let discovery = run_with_powershell(
+        &fixture,
+        "pwsh",
+        &[
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "$PROFILE.CurrentUserAllHosts",
+        ],
+    );
+    assert!(discovery.status.success(), "{discovery:?}");
+    let profile = PathBuf::from(String::from_utf8(discovery.stdout).unwrap().trim_end());
+    assert!(profile.starts_with(&fixture.home));
+    fs::create_dir_all(profile.parent().unwrap()).unwrap();
+    let original = b"\xef\xbb\xbf# user profile\r\n# last line";
+    fs::write(&profile, original).unwrap();
+    let install = || run_with_powershell(&fixture, "bs", &["completion", "powershell"]);
+
+    let first = install();
+    assert!(first.status.success(), "{first:?}");
+    let installed = fs::read(&profile).unwrap();
+    let repeated = install();
+
+    assert!(repeated.status.success(), "{repeated:?}");
+    assert!(installed.starts_with(original));
+    assert!(installed[original.len()..].starts_with(b"\r\n"));
+    assert!(installed.ends_with(b"\r\n"));
+    assert_eq!(fs::read(&profile).unwrap(), installed);
+
+    for invalid in [b"\xff\xfe#\0".as_slice(), b"#\0x\0", b"#\x80"] {
+        fs::write(&profile, invalid).unwrap();
+        let output = install();
+        assert!(!output.status.success());
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("UTF-8"),
+            "{output:?}"
+        );
+        assert_eq!(fs::read(&profile).unwrap(), invalid);
+    }
+    fs::remove_file(&profile).unwrap();
+    assert_linked_install(&profile, "powershell", install);
+    let target = fs::canonicalize(&profile).unwrap();
+    fs::write(&target, b"#\x80").unwrap();
+    let rejected = install();
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("UTF-8"));
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("--print"));
+    assert_eq!(fs::read(target).unwrap(), b"#\x80");
+}
+
+#[test]
+#[ignore = "requires PowerShell 7.3+"]
+fn loads_powershell_profile_and_completes_literal_live_refs() {
+    let fixture = Fixture::new();
+    let repo = fixture.root.join("repo");
+    fixture.create_checkout(&repo);
+    fs::write(fixture.root.join("profile.ps1"), "").unwrap();
+    fs::write(repo.join("base.txt"), "").unwrap();
+    for branch in ["base", "feature/auth", "literal/O'Brien$name"] {
+        fixture.run_git(&repo, &["branch", branch]);
+    }
+    assert!(
+        fixture
+            .run_butter(&repo, &["init", "trunk"])
+            .status
+            .success()
+    );
+    assert!(
+        fixture
+            .run_butter(&repo, &["track", "base", "--parent", "trunk"])
+            .status
+            .success()
+    );
+    let installed = run_with_powershell(&fixture, "bs", &["completion", "powershell"]);
+    assert!(installed.status.success(), "{installed:?}");
+
+    let output = run_with_powershell(
+        &fixture,
+        "pwsh",
+        &[
+            "-NoLogo",
+            "-NonInteractive",
+            "-Command",
+            r#"
+        function Tab($line) {
+            $matches = (TabExpansion2 $line $line.Length).CompletionMatches
+            '[' + ($matches.CompletionText -join ',') + ']'
+        }
+        Tab 'bs tr'
+        Tab 'bs ls --l'
+        Tab 'bs init pro'
+        Set-Location repo
+        Tab 'bs track feature/'
+        Tab 'bs track b'
+        Tab 'bs track --refresh '
+        Tab 'bs init literal/'
+        Tab 'bs track ''literal/O''''Brien$name'' --parent t'
+        git branch -m feature/auth feature/login
+        Tab 'bs init feature/'
+    "#,
+        ],
+    );
+
+    assert!(
+        output.status.success() && output.stderr.is_empty(),
+        "{output:?}"
+    );
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "[track]\n[--long]\n[]\n[feature/auth]\n[]\n[base]\n['literal/O''Brien$name']\n[trunk]\n[feature/login]\n"
+    );
+}
+
+#[test]
+fn installs_zsh_and_fish_once_and_prints_without_touching_config() {
+    for (shell, variable, relative, custom) in [
+        ("zsh", "ZDOTDIR", ".zshrc", ".zshrc"),
+        (
+            "fish",
+            "XDG_CONFIG_HOME",
+            ".config/fish/completions/bs.fish",
+            "fish/completions/bs.fish",
+        ),
+    ] {
+        let fixture = Fixture::new();
+        let path = fixture.home.join(relative);
+        let config = fixture.root.join("custom config");
+        let target = config.join(custom);
+        let run = |args: &[&str], is_custom: bool| {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_bs"));
+            command
+                .env_clear()
+                .env("HOME", &fixture.home)
+                .env("PATH", "")
+                .current_dir(&fixture.root);
+            if is_custom {
+                command.env(variable, &config);
+            }
+            command
+                .args(["completion", shell])
+                .args(args)
+                .output()
+                .unwrap()
+        };
+
+        let printed = run(&["--print"], false);
+
+        assert!(
+            printed.status.success() && printed.stderr.is_empty(),
+            "{printed:?}"
+        );
+        assert!(String::from_utf8_lossy(&printed.stdout).contains("bs __complete"));
+        assert!(!path.exists());
+        assert!(run(&[], false).status.success());
+        let loader = fs::read(&path).unwrap();
+        assert!(
+            String::from_utf8_lossy(&loader).contains(&format!("bs completion {shell} --print"))
+        );
+        assert!(run(&[], false).status.success());
+        assert_eq!(fs::read(&path).unwrap(), loader);
+
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::write(&target, b"# existing").unwrap();
+        for _ in 0..2 {
+            assert!(run(&[], true).status.success());
+        }
+        assert_eq!(
+            fs::read(&target).unwrap(),
+            [b"# existing\n".as_slice(), &loader].concat()
+        );
+        fs::remove_file(&target).unwrap();
+        assert_linked_install(&target, shell, || run(&[], true));
+        assert_eq!(fs::read(&path).unwrap(), loader);
+    }
+}
+
+fn run_shell(fixture: &Fixture, shell: &str, script: &str) -> String {
+    let repo = fixture.root.join("repo");
+    fixture.create_checkout(&repo);
+    fixture.run_git(&repo, &["branch", "feature/auth"]);
+    fixture.run_git(&repo, &["branch", "literal/$name"]);
+    fixture.run_git(&repo, &["branch", "base"]);
+    for args in [
+        &["init", "trunk"][..],
+        &["track", "base", "--parent", "trunk"],
+    ] {
+        assert!(fixture.run_butter(&repo, args).status.success());
+    }
+    fs::write(fixture.root.join("missing-file"), "").unwrap();
+    let installed = fixture.run_butter_without_git(&fixture.root, &["completion", shell]);
+    assert!(installed.status.success(), "{installed:?}");
+    let bin = Path::new(env!("CARGO_BIN_EXE_bs")).parent().unwrap();
+
+    let output = Command::new("timeout")
+        .args(["10s", shell, "-c", script])
+        .env_clear()
+        .env(
+            "PATH",
+            format!("{}:{}", bin.display(), fixture.path.display()),
+        )
+        .env("HOME", &fixture.home)
+        .env("TMPDIR", &fixture.root)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("TERM", "xterm")
+        .current_dir(&fixture.root)
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success() && output.stderr.is_empty(),
+        "{output:?}"
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+#[ignore = "requires Fish"]
+fn loads_fish_completions_and_tracks_live_refs() {
+    let fixture = Fixture::new();
+
+    let replies = run_shell(
+        &fixture,
+        "fish",
+        "
+        complete -C 'bs tr'
+        complete -C 'bs ls --l'
+        complete -C 'bs init missing'
+        cd repo
+        complete -C 'bs track feature/'
+        complete -C 'bs track b'
+        complete -C 'bs init literal/'
+        complete -C 'bs track --refresh '
+        git branch -m feature/auth feature/login
+        complete -C 'bs init feature/'
+    ",
+    );
+
+    assert_eq!(
+        replies,
+        "track\n--long\nfeature/auth\nliteral/$name\nbase\nfeature/login\n"
+    );
+}
+
+#[test]
+#[ignore = "requires Zsh with zpty"]
+fn loads_zsh_completions_and_tracks_live_refs() {
+    let fixture = Fixture::new();
+    fs::write(fixture.home.join(".zshrc"), r#"
+        lines=('bs tr' 'bs ls --l' 'bs init missing' 'bs track feature/' 'bs track b' 'bs init literal/' 'bs track --refresh ' 'bs init feature/')
+        zle-line-init() {
+            if (( ! $#lines )); then
+                BUFFER=exit
+            else
+                BUFFER=$lines[1]
+                [[ $BUFFER == 'bs track feature/' ]] && cd repo
+                [[ $BUFFER == 'bs init feature/' ]] && git branch -m feature/auth feature/login
+                CURSOR=$#BUFFER
+                shift lines
+                zle complete-word
+                print -r -- "${BUFFER% }" >> "$HOME/replies"
+                BUFFER=''
+            fi
+            zle accept-line
+        }
+        zle -N zle-line-init
+    "#).unwrap();
+
+    let terminal = run_shell(
+        &fixture,
+        "zsh",
+        r#"
+        zmodload zsh/zpty
+        zpty session zsh -i
+        while zpty -r session line; do print -r -- "$line"; done
+    "#,
+    );
+
+    assert!(
+        !terminal.contains("bs:") && !terminal.contains("not a git repository"),
+        "{terminal}"
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.home.join("replies")).unwrap(),
+        "bs track\nbs ls --long\nbs init missing\nbs track feature/auth\nbs track b\nbs init literal/\\$name\nbs track --refresh base\nbs init feature/login\n"
+    );
+}
+
+fn install(fixture: &Fixture) -> Output {
+    fixture.run_butter_without_git(&fixture.root, &["completion", "bash"])
+}
+
+fn run_interactive(fixture: &Fixture, path: &Path, script: &str) -> String {
+    let output = Command::new("bash")
+        .args([
+            "--noprofile",
+            "--norc",
+            "-c",
+            r#"PATH=$1; exec "$BASH" --noprofile -ic "$2""#,
+            "bash",
+        ])
+        .arg(path)
+        .arg(script)
+        .env_clear()
+        .env("PATH", &fixture.path)
+        .env("HOME", &fixture.home)
+        .env("TMPDIR", &fixture.root)
+        .env("LC_ALL", "C")
+        .current_dir(&fixture.root)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    for line in String::from_utf8_lossy(&output.stderr).lines() {
+        assert!(
+            line.contains("cannot set terminal process group")
+                || line.contains("no job control in this shell"),
+            "{line}"
+        );
+    }
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn installs_for_new_interactive_shells_and_stays_quiet_without_bs() {
+    let fixture = Fixture::new();
+    let bin = Path::new(env!("CARGO_BIN_EXE_bs")).parent().unwrap();
+    fs::write(fixture.home.join(".hushlogin"), "").unwrap();
+
+    let installed = install(&fixture);
+
+    assert!(
+        installed.status.success() && installed.stderr.is_empty(),
+        "{installed:?}"
+    );
+    assert!(String::from_utf8_lossy(&installed.stdout).contains("new Bash"));
+    assert!(fixture.home.join(".bashrc").is_file());
+    assert_eq!(
+        run_interactive(
+            &fixture,
+            bin,
+            r#"complete -p bs && COMP_WORDS=(bs tr) && COMP_CWORD=1 && _bs && printf '%s' "${COMPREPLY[@]}""#
+        ),
+        "complete -F _bs bs\ntrack"
+    );
+    assert_eq!(
+        run_interactive(&fixture, &fixture.root.join("empty-bin"), ":"),
+        ""
+    );
+}
+
+#[test]
+fn appends_once_preserving_existing_bytes_and_only_matching_an_exact_line() {
+    let fixture = Fixture::new();
+    let rc = fixture.home.join(".bashrc");
+    let original = b"# \xff\n# if command -v bs >/dev/null 2>&1; then source <(bs completion bash --print); fi";
+    fs::write(&rc, original).unwrap();
+
+    assert!(install(&fixture).status.success());
+    let first = fs::read(&rc).unwrap();
+    let repeated = install(&fixture);
+
+    assert!(repeated.status.success());
+    assert!(first.starts_with(original));
+    assert_eq!(
+        &first[original.len()..],
+        b"\nif command -v bs >/dev/null 2>&1; then source <(bs completion bash --print); fi\n"
+    );
+    assert_eq!(fs::read(&rc).unwrap(), first);
+}
+
+#[test]
+fn refuses_missing_or_empty_home_without_falling_back_to_cwd() {
+    let fixture = Fixture::new();
+    for home in [None, Some("")] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_bs"));
+        command
+            .env_clear()
+            .current_dir(&fixture.root)
+            .args(["completion", "bash"]);
+        if let Some(value) = home {
+            command.env("HOME", value);
+        }
+
+        let output = command.output().unwrap();
+
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("HOME"));
+        assert!(!fixture.root.join(".bashrc").exists());
+    }
+}
+
+#[test]
+fn follows_existing_bash_config_links() {
+    let fixture = Fixture::new();
+
+    assert_linked_install(&fixture.home.join(".bashrc"), "bash", || install(&fixture));
+}
+
+#[test]
+fn refuses_invalid_config_targets_with_manual_setup_instructions() {
+    let fixture = Fixture::new();
+    let rc = fixture.home.join(".bashrc");
+    let missing = fixture.home.join("missing");
+    let fifo = fixture.home.join("fifo");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    fs::create_dir(&rc).unwrap();
+
+    let assert_rejected = || {
+        let printed = fixture.run_butter_bounded(&fixture.root, &["completion", "bash", "--print"]);
+        let output = fixture.run_butter_bounded(&fixture.root, &["completion", "bash"]);
+
+        assert!(printed.status.success() && printed.stderr.is_empty());
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            error.contains(".bashrc") && error.contains("bs completion bash --print"),
+            "{error}"
+        );
+    };
+    assert_rejected();
+    fs::remove_dir(&rc).unwrap();
+    for target in [&missing, &rc, &fixture.home, &fifo] {
+        symlink(target, &rc).unwrap();
+        assert_rejected();
+        assert_eq!(fs::read_link(&rc).unwrap(), *target);
+        assert!(!missing.exists());
+        fs::remove_file(&rc).unwrap();
+    }
+}
+
+#[test]
+fn reads_live_local_names_from_nested_directories_without_resourcing() {
+    let fixture = Fixture::new();
+    let repo = fixture.root.join("repo");
+    fixture.create_checkout(&repo);
+    fixture.run_git(&repo, &["tag", "feature/tag"]);
+    fs::create_dir(repo.join("nested")).unwrap();
+
+    let replies = run_completion(
+        &fixture,
+        &repo.join("nested"),
+        "
+        git branch feature/auth
+        tab init feature/
+        git branch -m feature/auth feature/login
+        tab init feature/
+        tab track feature/
+        tab create feature/
+        tab create new -m feature/
+        tab submit --stack feature/
+    ",
+    );
+
+    assert_eq!(
+        replies,
+        "[feature/auth]\n[feature/login]\n[feature/login]\n[]\n[]\n[]\n"
+    );
+    assert!(!repo.join(".git/butter-stacks").exists());
+}
+
+#[test]
+fn filters_adoption_repair_and_stack_roots_without_changing_state() {
+    let fixture = Fixture::new();
+    let repo = fixture.root.join("repo");
+    fixture.create_checkout(&repo);
+    for name in ["base", "child", "middle", "leaf", "x$(touch${IFS}oops)"] {
+        fixture.run_git(&repo, &["branch", name]);
+    }
+    fixture.run_git(&repo, &["switch", "-c", "later"]);
+    commit_empty(&fixture, &repo, "later");
+    fixture.run_git(&repo, &["switch", "trunk"]);
+    assert!(
+        fixture
+            .run_butter(&repo, &["init", "trunk"])
+            .status
+            .success()
+    );
+    assert!(
+        fixture
+            .run_butter(
+                &repo,
+                &["track", "child", "--parent", "base", "--parent", "trunk"]
+            )
+            .status
+            .success()
+    );
+    let before = get_navigation_snapshot(&fixture, &repo);
+
+    let replies = run_completion(
+        &fixture,
+        &repo,
+        r#"
+        tab track b
+        tab track l
+        tab track --refresh ''
+        tab track leaf --parent m
+        tab track leaf --parent later --parent ''
+        tab track leaf --parent middle --parent l
+        tab track leaf --parent middle --parent b
+        tab track leaf --parent middle --p
+        tab track leaf --parent base --p
+        tab track leaf --parent base --parent ''
+        tab track base --parent ''
+        tab track child --parent ''
+        tab track child --parent base --parent ''
+        for cmd in up top bottom restack sync; do tab "$cmd" --stack ''; done
+        tab init x
+    "#,
+    );
+
+    assert_eq!(
+        replies,
+        concat!(
+            "[]\n[later leaf]\n[base child]\n[middle]\n[]\n[]\n[base]\n[--parent]\n[]\n[]\n",
+            "[trunk]\n[base trunk]\n[]\n[base]\n[base]\n[base]\n[base]\n[base]\n",
+            "[x\\$\\(touch\\$\\{IFS\\}oops\\)]\n"
+        )
+    );
+    assert_eq!(get_navigation_snapshot(&fixture, &repo), before);
+}
+
+#[test]
+fn uses_shared_metadata_and_worktree_head_even_with_stale_cutoffs() {
+    let fixture = Fixture::new();
+    let repo = fixture.root.join("repo");
+    fixture.create_checkout(&repo);
+    fixture.run_git(&repo, &["branch", "base"]);
+    fixture.run_git(&repo, &["worktree", "add", "../linked", "base"]);
+    assert!(
+        fixture
+            .run_butter(&repo, &["init", "trunk"])
+            .status
+            .success()
+    );
+    assert!(
+        fixture
+            .run_butter(&repo, &["track", "base", "--parent", "trunk"])
+            .status
+            .success()
+    );
+    let linked = fixture.root.join("linked");
+
+    let replies = run_completion(&fixture, &linked, "
+        tab top --stack ''
+        tab track --parent ''
+        git -c user.name=test -c user.email=test@example.invalid commit --amend --allow-empty -qm amended
+        tab track --refresh b
+    ");
+
+    assert_eq!(replies, "[]\n[trunk]\n[base]\n");
+}

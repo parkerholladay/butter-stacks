@@ -90,6 +90,20 @@ cargo install --locked --git https://github.com/parkerholladay/butter-stacks --t
 
 See [Contributing](CONTRIBUTING.md) for developer setup.
 
+### Shell completion
+
+With `bs` on your `PATH`, run the command for your shell once:
+
+```sh
+bs completion bash  # ~/.bashrc
+bs completion zsh   # ${ZDOTDIR:-$HOME}/.zshrc
+bs completion fish  # ${XDG_CONFIG_HOME:-$HOME/.config}/fish/completions/bs.fish
+bs completion powershell  # PowerShell 7.3+: $PROFILE.CurrentUserAllHosts
+```
+
+If you manage your own configuration, add `--print` to the command to print
+the script without installing it.
+
 ## License
 
 Butter Stacks is licensed under the [Mozilla Public License 2.0](LICENSE).

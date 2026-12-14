@@ -8,6 +8,9 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
+#[cfg(unix)]
+#[path = "cli/completion.rs"]
+mod completion;
 #[path = "cli/forks.rs"]
 mod forks;
 #[path = "cli/repair.rs"]
