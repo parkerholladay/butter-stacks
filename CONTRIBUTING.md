@@ -8,6 +8,20 @@
 
 Before offline checks, run `cargo fetch --locked`.
 
+### Shell completion
+
+With Bash, Zsh, Fish and PowerShell 7.3+ (`pwsh`) installed, run the full
+completion tests with
+`cargo test --locked --offline --test cli completion -- --include-ignored`.
+
+Use completions with locally built `bs` by running the following in the repo root:
+
+```sh
+cargo build
+export PATH="$PWD/target/debug:$PATH"
+source <(bs completion bash --print)
+```
+
 ## Pull requests and commits
 
 Pull requests targeting `main` must pass the required **Conventional PR title**

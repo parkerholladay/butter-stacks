@@ -44,10 +44,10 @@ impl fmt::Display for ParentChoice {
     }
 }
 
-struct ParsedArgs {
-    branch: Option<String>,
-    parents: Vec<String>,
-    refresh: bool,
+pub(super) struct ParsedArgs {
+    pub(super) branch: Option<String>,
+    pub(super) parents: Vec<String>,
+    pub(super) refresh: bool,
 }
 
 pub(super) fn track(args: &[String]) -> GitResult<()> {
@@ -151,7 +151,7 @@ fn ensure_worktree() -> GitResult<()> {
     Ok(())
 }
 
-fn parse_args(args: &[String]) -> GitResult<ParsedArgs> {
+pub(super) fn parse_args(args: &[String]) -> GitResult<ParsedArgs> {
     let mut branch = None;
     let mut parents = Vec::new();
     let mut refresh = false;
@@ -273,6 +273,68 @@ fn build_selection(
     state: &StackState,
     trunk_tip: &BranchTip,
 ) -> GitResult<Selection> {
+    let (selection, _, reached_anchor) = follow_parents(target, parent_names, state, trunk_tip)?;
+    if !reached_anchor {
+        return Err(
+            "explicit parent chain must end at the trunk or an already tracked branch".to_owned(),
+        );
+    }
+    Ok(selection)
+}
+
+pub(super) fn complete_parents(args: &[String], state: &StackState) -> GitResult<Vec<String>> {
+    let parsed = parse_args(args)?;
+    if parsed.refresh {
+        return Ok(vec![]);
+    }
+    let name = match parsed.branch {
+        Some(name) => name,
+        None => current_branch(false)?,
+    };
+    let target = git::resolve_branch(&name)?;
+    if target.reference == state.trunk {
+        return Ok(vec![]);
+    }
+    let inspection = crate::stack::inspect_state(state)?;
+    if inspection.tips.contains_key(&target.reference) {
+        if !parsed.parents.is_empty() {
+            return Ok(vec![]);
+        }
+        let descendants = state.subtree(&target.reference);
+        let mut choices = Vec::new();
+        for reference in inspection.tips.keys() {
+            if descendants.iter().any(|edge| edge.child == *reference) {
+                continue;
+            }
+            let name = short_branch_name(reference).to_owned();
+            if build_repair(&target, std::slice::from_ref(&name), state, &inspection).is_ok() {
+                choices.push(name);
+            }
+        }
+        choices.sort_unstable();
+        return Ok(choices);
+    }
+    inspection.require_fresh()?;
+    let trunk = &inspection.tips[&state.trunk];
+    let (selection, child, reached_anchor) =
+        follow_parents(&target, &parsed.parents, state, trunk)?;
+    if reached_anchor {
+        return Ok(vec![]);
+    }
+    Ok(
+        get_parent_choices(&child, state, &selection.new_edges, trunk)?
+            .into_iter()
+            .map(|choice| short_branch_name(&choice.tip.reference).to_owned())
+            .collect(),
+    )
+}
+
+fn follow_parents(
+    target: &BranchTip,
+    parent_names: &[String],
+    state: &StackState,
+    trunk_tip: &BranchTip,
+) -> GitResult<(Selection, BranchTip, bool)> {
     let mut observed_tips = BTreeMap::new();
     observed_tips.insert(target.reference.clone(), target.oid.clone());
     observed_tips.insert(trunk_tip.reference.clone(), trunk_tip.oid.clone());
@@ -307,15 +369,14 @@ fn build_selection(
         }
         child = parent;
     }
-    if !reached_anchor {
-        return Err(
-            "explicit parent chain must end at the trunk or an already tracked branch".to_owned(),
-        );
-    }
-    Ok(Selection {
-        new_edges,
-        observed_tips,
-    })
+    Ok((
+        Selection {
+            new_edges,
+            observed_tips,
+        },
+        child,
+        reached_anchor,
+    ))
 }
 
 fn build_interactive_selection(
