@@ -12,24 +12,12 @@ pub(super) enum ListStyle {
     Compact,
 }
 
-pub(super) enum ListArgs {
-    Help,
-    Run(ListStyle),
-}
-
-pub(super) fn usage() -> &'static str {
-    "Usage: bs ls [--long]\n\nList tracked stacks. --long includes commit details.\n"
-}
-
-pub(super) fn parse_args(args: &[String]) -> Result<ListArgs, String> {
+pub(super) fn parse_args(args: &[String]) -> Result<ListStyle, String> {
     if args.is_empty() {
-        return Ok(ListArgs::Run(ListStyle::Compact));
-    }
-    if args == ["--help"] || args == ["-h"] {
-        return Ok(ListArgs::Help);
+        return Ok(ListStyle::Compact);
     }
     if args == ["--long"] {
-        return Ok(ListArgs::Run(ListStyle::Long));
+        return Ok(ListStyle::Long);
     }
     Err(format!(
         "invalid ls arguments; run `{}` for usage",

@@ -21,11 +21,6 @@ pub(super) struct Options {
     no_interactive: bool,
 }
 
-pub(super) enum PreparedCreate {
-    Help,
-    Run(Options),
-}
-
 struct IndexSnapshot {
     path: PathBuf,
     bytes: Option<Vec<u8>>,
@@ -71,15 +66,12 @@ impl Drop for RefTransaction {
     }
 }
 
-pub(super) fn prepare(args: &[String]) -> Result<PreparedCreate, String> {
-    if args == ["--help"] || args == ["-h"] {
-        return Ok(PreparedCreate::Help);
-    }
+pub(super) fn prepare(args: &[String]) -> Result<Options, String> {
     let options = parse_args(args)?;
     if options.branch.is_none() {
         return Err(usage());
     }
-    Ok(PreparedCreate::Run(options))
+    Ok(options)
 }
 
 pub(super) fn create(options: Options) -> Result<(), String> {
@@ -191,13 +183,20 @@ enum StageSelection {
     Update,
 }
 
-pub(super) fn usage() -> String {
+fn usage() -> String {
     "usage: bs create <branch> [-m <message>] [-a|--all | -u|--update] [--no-interactive]"
         .to_owned()
 }
 
-fn parse_args(args: &[String]) -> Result<Options, String> {
+pub(super) fn parse_args(args: &[String]) -> Result<Options, String> {
     let mut options = Options::default();
+    if let [separator, branch] = args
+        && separator == "--"
+        && !branch.starts_with('-')
+    {
+        options.branch = Some(branch.clone());
+        return Ok(options);
+    }
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {

@@ -285,11 +285,11 @@ fn distinguishes_missing_cutoffs_from_corrupt_objects_and_wrong_types() {
 }
 
 #[test]
-fn explains_refresh_without_git() {
+fn help_explains_refresh_without_git() {
     let f = Fixture::new();
 
     let help = f.run_butter_without_git(&f.root, &["track", "--help"]);
-    let global = f.run_butter_without_git(&f.root, &["--help"]);
+    let global = f.run_butter_without_git(&f.root, &["help", "--all"]);
 
     assert!(help.status.success());
     assert!(String::from_utf8_lossy(&help.stdout).contains("--refresh"));

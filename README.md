@@ -4,6 +4,9 @@ Butter Stacks helps you manage local branch stacks with regular Git.
 
 Repository commands require Git 2.39 or newer.
 
+Run `bs help` for a quick reference or `bs help --all` for the full command list.
+See the [CLI reference](CLI.md) for options, examples, and recovery steps.
+
 ## Quick start
 
 From a Git checkout where `trunk` and `feature` are existing local branches,
@@ -26,8 +29,8 @@ bs up # Switch to `feature`
 The filled marker identifies the branch checked out in this worktree. Run
 `bs ls` again after `bs up` to see it move to `feature`.
 
-Run `bs sync` to update trunk, then `bs submit --dry-run` to preview changes
-before publishing with `bs submit`.
+[Ready to publish?](CLI.md#sync-and-submit) Run `bs sync` to update trunk, then
+`bs submit --dry-run` to preview changes before publishing with `bs submit`.
 
 ### Create a branch
 
@@ -60,13 +63,19 @@ suggest a `cd` command.
 | `bs continue` | Resume after staging conflict resolutions     |
 | `bs abort`    | Cancel only the current rebase                |
 
-Suppose `mobile` and `web` both branch from `api`, and `ui` branches from `web`.
+Consider this forked stack:
+
+```text
+main ── api ── web ── ui
+           └── mobile
+```
+
 From `web`, `bs restack` visits `api`, `web`, then `ui`, leaving `mobile` alone.
 Run it from `api` to include both arms.
 
 `bs sync` updates trunk and checks for landings across the selected stack.
 Once `api` lands, syncing from `web` restacks both surviving arms onto trunk,
-then `ui` onto `web`. Butter stops tracking landed branches without deleting them.
+then `ui` onto `web`. Landed branches stay local but are no longer tracked.
 
 ## Installing
 

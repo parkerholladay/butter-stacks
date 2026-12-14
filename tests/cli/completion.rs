@@ -85,6 +85,10 @@ fn completes_commands_and_flags_without_a_repository() {
         &fixture.root,
         "
         tab tr
+        tab help su
+        tab -h al
+        tab --help --a
+        tab down he
         tab completion b
         tab completion bash --p
         tab completion z
@@ -97,6 +101,7 @@ fn completes_commands_and_flags_without_a_repository() {
         tab submit --stack --d
         tab down --s
         tab init ''
+        tab init --h
         tab track feature/
         tab top --stack ''
     ",
@@ -104,8 +109,65 @@ fn completes_commands_and_flags_without_a_repository() {
 
     assert_eq!(
         replies,
-        "[track]\n[bash]\n[--print]\n[zsh]\n[--print]\n[powershell]\n[--print]\n[--refresh]\n[--long]\n[]\n[--dry-run]\n[]\n[]\n[]\n[]\n"
+        concat!(
+            "[track]\n[submit]\n[all]\n[--all]\n[help]\n[bash]\n[--print]\n[zsh]\n",
+            "[--print]\n[powershell]\n[--print]\n[--refresh]\n[--long]\n[]\n",
+            "[--dry-run]\n[]\n[-- help --help -h]\n[--help]\n[]\n[]\n"
+        )
     );
+}
+
+#[test]
+fn completes_help_once_and_distinguishes_literal_branch_positions() {
+    let f = Fixture::new();
+    let repo = f.root.join("repo");
+    f.create_checkout(&repo);
+    f.run_git(&repo, &["branch", "help"]);
+    let candidates = |words: &[&str]| {
+        let args = [&["__complete"][..], words].concat();
+        let output = f.run_butter(&repo, &args);
+        assert!(output.status.success() && output.stderr.is_empty());
+        String::from_utf8(output.stdout).unwrap()
+    };
+
+    for prefix in ["help", "--help", "-h"] {
+        let topics = candidates(&[prefix, ""]);
+        for topic in super::help::COMMANDS.into_iter().chain(["all", "--all"]) {
+            assert_eq!(
+                topics.lines().filter(|&line| line == topic).count(),
+                1,
+                "{topics}"
+            );
+        }
+        let expected = if prefix == "help" { 19 } else { 17 };
+        assert_eq!(topics.lines().count(), expected);
+    }
+    assert_eq!(candidates(&["help"]), "help\n");
+    for command in super::help::COMMANDS {
+        assert_eq!(candidates(&[command, "he"]), "help\n", "{command}");
+        assert_eq!(candidates(&[command, "--h"]), "--help\n", "{command}");
+        assert_eq!(candidates(&[command, "-h"]), "-h\n", "{command}");
+    }
+    for command in ["init", "track"] {
+        assert_eq!(candidates(&[command, "--", "he"]), "help\n");
+        assert_eq!(candidates(&[command, "--", "-"]), "");
+    }
+    assert!(f.run_butter(&repo, &["init", "trunk"]).status.success());
+    assert_eq!(candidates(&["track", "help", "--parent", ""]), "trunk\n");
+    for words in [
+        &["help", "create", ""][..],
+        &["-h", "all", ""],
+        &["down", "--help", ""],
+        &["create", "--", ""],
+        &["create", "--", "help", ""],
+        &["track", "--", "help", ""],
+        &["track", "--", "help", "--parent", ""],
+        &["create", "a", "b", ""],
+        &["create", "-m", ""],
+        &["submit", "--stack", "he"],
+    ] {
+        assert_eq!(candidates(words), "", "{words:?}");
+    }
 }
 
 #[test]
@@ -240,6 +302,8 @@ fn loads_powershell_profile_and_completes_literal_live_refs() {
             '[' + ($matches.CompletionText -join ',') + ']'
         }
         Tab 'bs tr'
+        Tab 'bs help su'
+        Tab 'bs down --h'
         Tab 'bs ls --l'
         Tab 'bs init pro'
         Set-Location repo
@@ -260,7 +324,7 @@ fn loads_powershell_profile_and_completes_literal_live_refs() {
     );
     assert_eq!(
         String::from_utf8(output.stdout).unwrap(),
-        "[track]\n[--long]\n[]\n[feature/auth]\n[]\n[base]\n['literal/O''Brien$name']\n[trunk]\n[feature/login]\n"
+        "[track]\n[submit]\n[--help]\n[--long]\n[]\n[feature/auth]\n[]\n[base]\n['literal/O''Brien$name']\n[trunk]\n[feature/login]\n"
     );
 }
 
@@ -376,6 +440,8 @@ fn loads_fish_completions_and_tracks_live_refs() {
         "fish",
         "
         complete -C 'bs tr'
+        complete -C 'bs help su'
+        complete -C 'bs down --h'
         complete -C 'bs ls --l'
         complete -C 'bs init missing'
         cd repo
@@ -390,7 +456,7 @@ fn loads_fish_completions_and_tracks_live_refs() {
 
     assert_eq!(
         replies,
-        "track\n--long\nfeature/auth\nliteral/$name\nbase\nfeature/login\n"
+        "track\nsubmit\n--help\n--long\nfeature/auth\nliteral/$name\nbase\nfeature/login\n"
     );
 }
 
@@ -399,7 +465,7 @@ fn loads_fish_completions_and_tracks_live_refs() {
 fn loads_zsh_completions_and_tracks_live_refs() {
     let fixture = Fixture::new();
     fs::write(fixture.home.join(".zshrc"), r#"
-        lines=('bs tr' 'bs ls --l' 'bs init missing' 'bs track feature/' 'bs track b' 'bs init literal/' 'bs track --refresh ' 'bs init feature/')
+        lines=('bs tr' 'bs help su' 'bs down --h' 'bs ls --l' 'bs init missing' 'bs track feature/' 'bs track b' 'bs init literal/' 'bs track --refresh ' 'bs init feature/')
         zle-line-init() {
             if (( ! $#lines )); then
                 BUFFER=exit
@@ -434,7 +500,7 @@ fn loads_zsh_completions_and_tracks_live_refs() {
     );
     assert_eq!(
         fs::read_to_string(fixture.home.join("replies")).unwrap(),
-        "bs track\nbs ls --long\nbs init missing\nbs track feature/auth\nbs track b\nbs init literal/\\$name\nbs track --refresh base\nbs init feature/login\n"
+        "bs track\nbs help submit\nbs down --help\nbs ls --long\nbs init missing\nbs track feature/auth\nbs track b\nbs init literal/\\$name\nbs track --refresh base\nbs init feature/login\n"
     );
 }
 

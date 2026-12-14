@@ -15,10 +15,6 @@ Publish GitHub PRs through the current tracked branch. --stack adds its descenda
 --dry-run previews changes using authenticated gh reads without pushing or writing.";
 
 pub(super) fn run(args: &[String]) -> Result<()> {
-    if matches!(args, [flag] if flag == "-h" || flag == "--help") {
-        println!("{USAGE}");
-        return Ok(());
-    }
     let (mut include_descendants, mut preview) = (false, false);
     for arg in args {
         match arg.as_str() {

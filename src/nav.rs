@@ -20,12 +20,7 @@ enum Target<'a> {
     Ambiguous(&'a str, Vec<&'a str>),
 }
 
-pub(super) enum NavigationArgs {
-    Help,
-    Run { selected_root: Option<String> },
-}
-
-pub(super) fn usage(command: &str) -> String {
+fn usage(command: &str) -> String {
     if command == "down" {
         "Usage: bs down".to_owned()
     } else {
@@ -33,17 +28,9 @@ pub(super) fn usage(command: &str) -> String {
     }
 }
 
-pub(super) fn parse_args(command: &str, args: &[String]) -> Result<NavigationArgs, String> {
+pub(super) fn parse_args<'a>(command: &str, args: &'a [String]) -> Result<Option<&'a str>, String> {
     if args.is_empty() {
-        return Ok(NavigationArgs::Run {
-            selected_root: None,
-        });
-    }
-    if matches!(command, "up" | "top" | "bottom" | "restack" | "sync")
-        && args.len() == 1
-        && matches!(args[0].as_str(), "-h" | "--help")
-    {
-        return Ok(NavigationArgs::Help);
+        return Ok(None);
     }
     if args.len() == 2 && args[0] == "--stack" {
         if command == "down" {
@@ -59,9 +46,7 @@ pub(super) fn parse_args(command: &str, args: &[String]) -> Result<NavigationArg
                 escape_bytes(root.as_bytes())
             ));
         }
-        return Ok(NavigationArgs::Run {
-            selected_root: Some(root.to_owned()),
-        });
+        return Ok(Some(root));
     }
     if command == "up" && args.len() == 1 && args[0] != "--stack" {
         return Err("unknown command; run `bs --help` for usage".to_owned());

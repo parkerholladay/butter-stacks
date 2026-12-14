@@ -1,0 +1,206 @@
+use super::*;
+
+pub(super) const COMMANDS: [&str; 15] = [
+    "init",
+    "create",
+    "track",
+    "ls",
+    "up",
+    "down",
+    "top",
+    "bottom",
+    "restack",
+    "sync",
+    "continue",
+    "abort",
+    "submit",
+    "completion",
+    "help",
+];
+const ALIASES: [&str; 3] = ["help", "--help", "-h"];
+
+fn get_help(fixture: &Fixture, args: &[&str]) -> String {
+    let output = fixture.run_butter_without_git(&fixture.root, args);
+    assert!(
+        output.status.success() && output.stderr.is_empty(),
+        "{args:?}: {output:?}"
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn distinguishes_the_quick_reference_from_the_full_index() {
+    let f = Fixture::new();
+
+    let quick = get_help(&f, &[]);
+    let full = get_help(&f, &["help", "--all"]);
+
+    for alias in ALIASES {
+        assert_eq!(get_help(&f, &[alias]), quick);
+        for all in ["all", "--all"] {
+            assert_eq!(get_help(&f, &[alias, all]), full);
+        }
+    }
+    assert!(quick.starts_with("Usage: bs "));
+    assert!(full.contains("quick reference"));
+    assert!(
+        !quick
+            .split_whitespace()
+            .any(|word| matches!(word, "main" | "api"))
+    );
+    for item in [
+        "bs init [<local-trunk>]",
+        "bs create <branch>",
+        "bs track [<branch>]",
+        "--parent <parent>",
+        "ls",
+        "up",
+        "down",
+        "restack",
+        "sync",
+        "submit",
+        "bs help --all",
+        "bs help <command>",
+    ] {
+        assert!(quick.contains(item), "{item}");
+    }
+    for option in [
+        "--refresh",
+        "--stack",
+        "--no-interactive",
+        "--dry-run",
+        "--print",
+    ] {
+        assert!(!quick.contains(option) && full.contains(option), "{option}");
+    }
+    for command in COMMANDS {
+        assert!(
+            full.lines()
+                .any(|line| line.split_whitespace().next() == Some(command)),
+            "{command}"
+        );
+    }
+    for flag in [
+        "-V",
+        "--version",
+        "-h",
+        "--help",
+        "--long",
+        "-m",
+        "-a",
+        "--all",
+        "-u",
+        "--update",
+    ] {
+        assert!(full.contains(flag), "{flag}");
+    }
+    assert!(!full.contains("__complete"));
+}
+
+#[test]
+fn shows_the_same_topic_in_both_orders_without_setup() {
+    let f = Fixture::new();
+    for command in COMMANDS {
+        let topic = get_help(&f, &["help", command]);
+
+        assert!(
+            topic.starts_with(&format!("Usage: bs {command}")),
+            "{topic}"
+        );
+        assert!(
+            topic
+                .split_once("Examples:")
+                .is_some_and(|(_, examples)| examples.contains(&format!("bs {command}"))),
+            "{topic}"
+        );
+        for alias in ALIASES {
+            assert_eq!(get_help(&f, &[alias, command]), topic);
+            assert_eq!(get_help(&f, &[command, alias]), topic);
+        }
+    }
+    assert_eq!(fs::read_dir(&f.home).unwrap().count(), 0);
+}
+
+#[test]
+fn rejects_unknown_topics_and_malformed_calls() {
+    let f = Fixture::new();
+    for args in [
+        &["help", "missing"][..],
+        &["missing", "--help"],
+        &["help", "-all"],
+        &["help", "__complete"],
+        &["-h", "ls", "extra"],
+        &["help", "all", "submit"],
+        &["submit", "--stack", "help"],
+        &["create", "--help", "name"],
+        &["down", "help", "extra"],
+    ] {
+        let output = f.run_butter_without_git(&f.root, args);
+
+        assert!(
+            !output.status.success() && output.stdout.is_empty(),
+            "{args:?}"
+        );
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            error.starts_with("bs: ") && !error.contains("Git 2.39"),
+            "{args:?}: {error}"
+        );
+    }
+}
+
+#[test]
+fn accepts_literal_help_branches_and_values_without_reinterpreting_options() {
+    let f = Fixture::new();
+    let repo = f.root.join("repo");
+    f.create_checkout(&repo);
+    f.run_git(&repo, &["config", "user.name", "Butter Stacks Tests"]);
+    f.run_git(
+        &repo,
+        &["config", "user.email", "butter-tests@example.invalid"],
+    );
+    let run = |args: &[&str]| {
+        let output = f.run_butter(&repo, args);
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+
+    run(&["init", "trunk"]);
+    run(&["create", "--", "help"]);
+    assert_eq!(
+        f.run_git(&repo, &["branch", "--show-current"]).stdout,
+        b"help\n"
+    );
+    assert!(run(&["track", "--", "help"]).contains("already tracked"));
+    assert!(run(&["track", "help", "--parent", "trunk"]).contains("already up to date"));
+    f.run_git(&repo, &["branch", "child"]);
+    run(&["track", "child", "--parent", "help"]);
+    assert_eq!(run(&["ls"]), "◯ child\n◉ help\n◯ trunk\n");
+    f.run_git(&repo, &["switch", "trunk"]);
+    run(&["up", "--stack", "help"]);
+    assert_eq!(
+        f.run_git(&repo, &["branch", "--show-current"]).stdout,
+        b"help\n"
+    );
+    fs::write(repo.join("change"), "new").unwrap();
+    run(&["create", "work", "-a", "-m", "help"]);
+
+    assert_eq!(
+        f.run_git(&repo, &["log", "-1", "--format=%s"]).stdout,
+        b"help\n"
+    );
+    let before = get_navigation_snapshot(&f, &repo);
+    for command in ["init", "create", "track"] {
+        for value in ["--refresh", "--all", "--help", "bad..name"] {
+            let output = f.run_butter(&repo, &[command, "--", value]);
+            assert!(!output.status.success(), "{command}: {value}");
+        }
+    }
+    assert_eq!(get_navigation_snapshot(&f, &repo), before);
+
+    let other = f.root.join("other");
+    f.create_checkout(&other);
+    f.run_git(&other, &["branch", "help"]);
+    let init = f.run_butter(&other, &["init", "--", "help"]);
+    assert!(init.status.success() && String::from_utf8_lossy(&init.stdout).contains("`help`"));
+}

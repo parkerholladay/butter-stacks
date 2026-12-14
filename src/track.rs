@@ -10,13 +10,6 @@ use crate::{
 
 const LOCK_FILE: &str = "butter-stacks.lock";
 
-pub(super) const USAGE: &str = "Usage: bs track [<branch>] [--parent <parent> ...]
-       bs track --refresh [<branch>]
-
-Adopt a local branch, or correct one tracked link with --parent.
-Use --refresh to repair stale cutoffs on the path to the named or current
-branch and below it using saved parents. Neither operation moves branches.";
-
 type GitResult<T> = Result<T, String>;
 
 #[derive(Clone, Debug)]
@@ -152,6 +145,16 @@ fn ensure_worktree() -> GitResult<()> {
 }
 
 pub(super) fn parse_args(args: &[String]) -> GitResult<ParsedArgs> {
+    if let [separator, name] = args
+        && separator == "--"
+        && !name.starts_with('-')
+    {
+        return Ok(ParsedArgs {
+            branch: Some(name.clone()),
+            parents: Vec::new(),
+            refresh: false,
+        });
+    }
     let mut branch = None;
     let mut parents = Vec::new();
     let mut refresh = false;
