@@ -1,0 +1,362 @@
+use crate::{git, stack, track};
+use std::{
+    env, fs,
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+const SHELLS: [&str; 4] = ["bash", "zsh", "fish", "powershell"];
+
+pub(super) fn run(args: &[String]) -> Result<(), String> {
+    const USAGE: &str = "Usage: bs completion <bash|zsh|fish|powershell> [--print]
+Install completion in .bashrc, .zshrc, fish/completions/bs.fish,
+or $PROFILE.CurrentUserAllHosts (PowerShell 7.3+).
+Use --print to output the script without changing any files.";
+    match args {
+        [flag] if matches!(flag.as_str(), "--help" | "-h") => println!("{USAGE}"),
+        [shell] if SHELLS.contains(&shell.as_str()) => install(shell)?,
+        [shell, flag] if flag == "--print" => {
+            let script = match shell.as_str() {
+                "bash" => include_str!("completion.bash"),
+                "zsh" => include_str!("completion.zsh"),
+                "fish" => include_str!("completion.fish"),
+                "powershell" => include_str!("completion.ps1"),
+                _ => return Err(USAGE.to_owned()),
+            };
+            print!("{script}");
+        }
+        _ => return Err(USAGE.to_owned()),
+    }
+    Ok(())
+}
+
+fn get_directory(variable: &str) -> Option<PathBuf> {
+    env::var_os(variable)
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+}
+
+fn discover_powershell_profile() -> Result<PathBuf, String> {
+    const ERROR: &str =
+        "could not discover $PROFILE.CurrentUserAllHosts; ensure PowerShell 7.3+ (pwsh) is on PATH";
+    let output = Command::new("pwsh")
+        .args([
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "if ($PSVersionTable.PSVersion -lt '7.3.0') { exit 1 }; [Console]::Write($PROFILE.CurrentUserAllHosts)",
+        ])
+        .output()
+        .map_err(|error| format!("{ERROR}: {error}"))?;
+    let path = String::from_utf8(output.stdout).map_err(|_| ERROR)?;
+    if !output.status.success()
+        || path.contains(['\r', '\n', '\0'])
+        || !Path::new(&path).is_absolute()
+        || Path::new(&path).file_name().is_none()
+    {
+        return Err(ERROR.to_owned());
+    }
+    Ok(path.into())
+}
+
+fn install(shell: &str) -> Result<(), String> {
+    let home = || get_directory("HOME");
+    let missing = "set HOME to your home directory before installing shell completion";
+    let (name, rc, loader) = match shell {
+        "bash" => (
+            "Bash",
+            home().ok_or(missing)?.join(".bashrc"),
+            "if command -v bs >/dev/null 2>&1; then source <(bs completion bash --print); fi",
+        ),
+        "zsh" => (
+            "Zsh",
+            get_directory("ZDOTDIR")
+                .or_else(home)
+                .ok_or(missing)?
+                .join(".zshrc"),
+            "if command -v bs >/dev/null 2>&1; then source <(bs completion zsh --print); fi",
+        ),
+        "fish" => {
+            let config = get_directory("XDG_CONFIG_HOME")
+                .or_else(|| home().map(|dir| dir.join(".config")))
+                .ok_or(missing)?;
+            (
+                "Fish",
+                config.join("fish/completions/bs.fish"),
+                "if type -q bs; bs completion fish --print | source; end",
+            )
+        }
+        "powershell" => (
+            "PowerShell",
+            discover_powershell_profile()?,
+            "if (Get-Command bs -CommandType Application -ErrorAction SilentlyContinue) { . ([scriptblock]::Create((bs completion powershell --print | Out-String))) }",
+        ),
+        _ => unreachable!(),
+    };
+    let result = if matches!(shell, "fish" | "powershell") {
+        fs::create_dir_all(rc.parent().unwrap())
+    } else {
+        Ok(())
+    };
+    let (target, added) = result.and_then(|()| append_loader(&rc, loader, shell == "powershell")).map_err(|error| {
+        format!(
+            "could not install completion in {}: {error}. Add `{loader}` to your {name} configuration manually.",
+            rc.display()
+        )
+    })?;
+    let status = if added {
+        "installed"
+    } else {
+        "already installed"
+    };
+    println!(
+        "{name} completion {status} in {}. Open a new {name} session to use it.",
+        target.display()
+    );
+    Ok(())
+}
+
+fn append_loader(rc: &Path, loader: &str, is_powershell: bool) -> io::Result<(PathBuf, bool)> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true).append(true);
+    let target = match fs::symlink_metadata(rc) {
+        Ok(metadata) => {
+            let path = if metadata.is_symlink() {
+                fs::canonicalize(rc)?
+            } else {
+                rc.to_owned()
+            };
+            if !fs::symlink_metadata(&path)?.is_file() {
+                return Err(io::Error::other("expected a regular file"));
+            }
+            path
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            options.create_new(true);
+            rc.to_owned()
+        }
+        Err(error) => return Err(error),
+    };
+    let mut file = options.open(&target)?;
+    file.lock()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let opened = file.metadata()?;
+        let current = fs::symlink_metadata(&target)?;
+        if !opened.is_file() || (opened.dev(), opened.ino()) != (current.dev(), current.ino()) {
+            return Err(io::Error::other("file changed during installation"));
+        }
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    if is_powershell && (bytes.contains(&0) || std::str::from_utf8(&bytes).is_err()) {
+        return Err(io::Error::other(
+            "convert the profile to UTF-8 before installing",
+        ));
+    }
+    let bytes = if is_powershell {
+        bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes)
+    } else {
+        &bytes
+    };
+    if bytes
+        .split(|&byte| byte == b'\n')
+        .any(|line| line.strip_suffix(b"\r").unwrap_or(line) == loader.as_bytes())
+    {
+        return Ok((target, false));
+    }
+    let newline = if is_powershell && bytes.windows(2).any(|pair| pair == b"\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let separator = if bytes.is_empty() || bytes.ends_with(b"\n") {
+        ""
+    } else {
+        newline
+    };
+    file.write_all(format!("{separator}{loader}{newline}").as_bytes())?;
+    Ok((target, true))
+}
+
+pub(super) fn print_candidates(words: &[String]) {
+    let Some((prefix, previous)) = words.split_last() else {
+        return;
+    };
+    for option in options(previous) {
+        if option.starts_with(prefix) {
+            println!("{option}");
+        }
+    }
+    if !prefix.starts_with('-')
+        && let Ok(names) = branches(previous)
+    {
+        for name in names {
+            if name.starts_with(prefix) && !name.starts_with('-') {
+                println!("{name}");
+            }
+        }
+    }
+}
+
+fn accepts_stack(command: &str) -> bool {
+    matches!(command, "up" | "top" | "bottom" | "restack" | "sync")
+}
+
+fn options(previous: &[String]) -> Vec<&'static str> {
+    let Some((command, args)) = previous.split_first() else {
+        return vec![
+            "init",
+            "track",
+            "create",
+            "ls",
+            "restack",
+            "sync",
+            "submit",
+            "continue",
+            "abort",
+            "up",
+            "down",
+            "top",
+            "bottom",
+            "completion",
+            "help",
+            "--help",
+            "-h",
+            "--version",
+            "-V",
+        ];
+    };
+    let mut flags = match command.as_str() {
+        "completion" if args.is_empty() => SHELLS.to_vec(),
+        "completion" if args.len() == 1 && SHELLS.contains(&args[0].as_str()) => vec!["--print"],
+        "ls" if args.is_empty() => vec!["--long"],
+        "continue" | "abort" if args.is_empty() => vec![],
+        name if accepts_stack(name) && args.is_empty() => vec!["--stack"],
+        "submit" if args.is_empty() => vec!["--stack", "--dry-run"],
+        "submit" if args == ["--stack"] => vec!["--dry-run"],
+        "submit" if args == ["--dry-run"] => vec!["--stack"],
+        "track" => {
+            let Ok(parsed) = track::parse_args(args) else {
+                return vec![];
+            };
+            if parsed.refresh {
+                return vec![];
+            }
+            if let Some(parent) = parsed.parents.last() {
+                let Ok(Some(state)) = read_state() else {
+                    return vec![];
+                };
+                let reference = format!("refs/heads/{parent}");
+                if state.trunk == reference
+                    || state.edges.iter().any(|edge| edge.child == reference)
+                {
+                    return vec![];
+                }
+                vec!["--parent"]
+            } else {
+                vec!["--parent", "--refresh"]
+            }
+        }
+        "create" => {
+            if args.last().is_some_and(|arg| arg == "-m")
+                || args
+                    .iter()
+                    .any(|arg| matches!(arg.as_str(), "-h" | "--help"))
+            {
+                return vec![];
+            }
+            let stage = ["-a", "--all", "-u", "--update"];
+            let mut flags = vec!["-m", "--no-interactive"];
+            if !args.iter().any(|arg| stage.contains(&arg.as_str())) {
+                flags.extend(stage);
+            }
+            flags.retain(|flag| !args.iter().any(|arg| arg == flag));
+            flags
+        }
+        _ => return vec![],
+    };
+    if args.is_empty() {
+        flags.extend(["-h", "--help"]);
+    }
+    flags
+}
+
+fn branches(previous: &[String]) -> Result<Vec<String>, String> {
+    match previous {
+        [command] if command == "init" => Ok(local_names()?
+            .into_iter()
+            .filter(|name| !name.starts_with("refs/"))
+            .collect()),
+        [command, args @ ..] if command == "track" => {
+            if let [before @ .., flag] = args
+                && flag == "--parent"
+            {
+                let Some(state) = read_state()? else {
+                    return Ok(vec![]);
+                };
+                return track::complete_parents(before, &state);
+            }
+            let parsed = track::parse_args(args)?;
+            if parsed.branch.is_some() {
+                return Ok(vec![]);
+            }
+            let state = read_state()?;
+            Ok(local_names()?
+                .into_iter()
+                .filter(|name| {
+                    let Some(state) = &state else {
+                        return !parsed.refresh;
+                    };
+                    let reference = format!("refs/heads/{name}");
+                    reference != state.trunk
+                        && state.edges.iter().any(|edge| edge.child == reference) == parsed.refresh
+                })
+                .collect())
+        }
+        [command, flag] if accepts_stack(command) && flag == "--stack" => {
+            let Some(state) = read_state()? else {
+                return Ok(vec![]);
+            };
+            let head = git::run_git(&["symbolic-ref", "--quiet", "--no-recurse", "HEAD"])?;
+            if head.trim_end() != state.trunk {
+                return Ok(vec![]);
+            }
+            let roots = state.children(&state.trunk);
+            Ok(local_names()?
+                .into_iter()
+                .filter(|name| {
+                    roots
+                        .iter()
+                        .any(|edge| edge.child.strip_prefix("refs/heads/") == Some(name))
+                })
+                .collect())
+        }
+        _ => Ok(vec![]),
+    }
+}
+
+fn local_names() -> Result<Vec<String>, String> {
+    Ok(
+        git::run_git(&["for-each-ref", "--format=%(refname:strip=2)", "refs/heads"])?
+            .lines()
+            .map(str::to_owned)
+            .collect(),
+    )
+}
+
+fn read_state() -> Result<Option<stack::StackState>, String> {
+    let (_, path) = stack::get_state_paths()?;
+    match fs::read(path) {
+        Ok(bytes) => {
+            let state = stack::parse_state(&bytes)?;
+            stack::validate_graph(&state)?;
+            Ok(Some(state))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.to_string()),
+    }
+}
