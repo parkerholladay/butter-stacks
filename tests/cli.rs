@@ -8,6 +8,8 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
+#[path = "cli/forks.rs"]
+mod forks;
 #[path = "cli/repair.rs"]
 mod repair;
 #[path = "cli/restack.rs"]
@@ -4862,11 +4864,6 @@ fn local_track_same_tip_rejects_invalid_choices_without_writing() {
             "creates a cycle",
         ),
         (
-            "occupied",
-            vec!["track", "target", "--parent", "occupied"],
-            "already has a child",
-        ),
-        (
             "cycle",
             vec![
                 "track", "target", "--parent", "loop", "--parent", "target", "--parent", "trunk",
@@ -4894,21 +4891,8 @@ fn local_track_same_tip_rejects_invalid_choices_without_writing() {
         let checkout = fixture.root.join(format!("invalid-{name}"));
         fixture.create_checkout(&checkout);
         fixture.run_butter(&checkout, &["init", "trunk"]);
-        for branch in ["target", "occupied", "loop", "lonely", "occupant"] {
+        for branch in ["target", "loop", "lonely"] {
             fixture.run_git(&checkout, &["branch", branch]);
-        }
-        if name == "occupied" {
-            let setup = fixture.run_butter(
-                &checkout,
-                &[
-                    "track", "occupant", "--parent", "occupied", "--parent", "trunk",
-                ],
-            );
-            assert!(
-                setup.status.success(),
-                "{}",
-                String::from_utf8_lossy(&setup.stderr)
-            );
         }
         if name == "non-ancestor" {
             fixture.run_git(&checkout, &["checkout", "--orphan", "unrelated"]);
@@ -5297,14 +5281,14 @@ fn local_track_explicit_chain_uses_cutoffs_and_shared_worktree_metadata() {
     assert!(linked_read.status.success());
     assert_eq!(fs::read_to_string(&metadata).unwrap(), expected);
 
-    let fork = fixture.run_butter(
+    let redundant_parent = fixture.run_butter(
         &checkout,
         &[
             "track", "sibling", "--parent", "middle", "--parent", "trunk",
         ],
     );
-    assert!(!fork.status.success());
-    assert!(String::from_utf8_lossy(&fork.stderr).contains("already has a child"));
+    assert!(!redundant_parent.status.success());
+    assert!(String::from_utf8_lossy(&redundant_parent.stderr).contains("below a tracked anchor"));
     assert_eq!(fs::read_to_string(&metadata).unwrap(), expected);
     let tracked_against_anchor =
         fixture.run_butter(&checkout, &["track", "sibling", "--parent", "topic"]);
@@ -5491,7 +5475,7 @@ fn local_track_refuses_malformed_and_stale_stored_rows_without_repair() {
             "butter-stacks-v0\nrefs/heads/trunk\nrefs/heads/topic\trefs/heads/missing\t{trunk_oid}\n"
         ),
         format!(
-            "butter-stacks-v0\nrefs/heads/trunk\nrefs/heads/middle\trefs/heads/trunk\t{trunk_oid}\nrefs/heads/other\trefs/heads/middle\t{trunk_oid}\nrefs/heads/topic\trefs/heads/middle\t{trunk_oid}\n"
+            "butter-stacks-v0\nrefs/heads/trunk\nrefs/heads/middle\trefs/heads/trunk\t{trunk_oid}\nrefs/heads/topic\trefs/heads/middle\t{trunk_oid}\nrefs/heads/topic\trefs/heads/trunk\t{trunk_oid}\n"
         ),
         format!(
             "butter-stacks-v0\nrefs/heads/trunk\nrefs/heads/other\trefs/heads/topic\t{trunk_oid}\nrefs/heads/topic\trefs/heads/other\t{trunk_oid}\n"
@@ -10108,7 +10092,7 @@ fn create_rejects_malformed_duplicate_and_conflicting_arguments_without_mutation
 }
 
 #[test]
-fn create_refuses_detached_untracked_non_tip_and_active_operation_sources() {
+fn create_refuses_detached_untracked_and_active_operation_sources() {
     let fixture = Fixture::new();
     let checkout = fixture.root.join("create-invalid-sources");
     fixture.create_checkout(&checkout);
@@ -10130,11 +10114,6 @@ fn create_refuses_detached_untracked_non_tip_and_active_operation_sources() {
         "{}",
         String::from_utf8_lossy(&child.stderr)
     );
-
-    fixture.run_git(&checkout, &["switch", "--quiet", "root"]);
-    let non_tip = fixture.run_butter(&checkout, &["create", "blocked", "--no-interactive"]);
-    assert!(!non_tip.status.success());
-    assert!(String::from_utf8_lossy(&non_tip.stderr).contains("not the tip"));
 
     fixture.run_git(&checkout, &["switch", "--quiet", "-c", "untracked"]);
     let untracked = fixture.run_butter(&checkout, &["create", "blocked", "--no-interactive"]);

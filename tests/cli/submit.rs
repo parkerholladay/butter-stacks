@@ -135,6 +135,108 @@ fi
     f
 }
 
+fn setup_fork() -> Fixture {
+    let f = setup();
+    git(&f, &["switch", "a"]);
+    run(&f, &["create", "arm", "--no-interactive"], true);
+    git(&f, &["commit", "--allow-empty", "-m", "Add arm"]);
+    git(&f, &["switch", "a"]);
+    f
+}
+
+#[test]
+fn fork_d_publishes_both_arms_from_root_and_protects_tree_comments() {
+    let f = setup_fork();
+    git(&f, &["config", "branch.trunk.remote", "origin"]);
+    git(&f, &["config", "branch.trunk.merge", "refs/heads/main"]);
+    git(&f, &["push", "origin", "trunk:main"]);
+
+    run(&f, &["submit"], true);
+
+    assert_eq!(state(&f)["prs"].as_array().unwrap().len(), 1);
+
+    run(&f, &["submit", "--stack"], true);
+    let mut data = state(&f);
+    let prs = data["prs"].as_array().unwrap();
+
+    assert_eq!(prs.len(), 4);
+    for (pr, (head, base)) in prs
+        .iter()
+        .zip([("a", "main"), ("arm", "a"), ("b", "a"), ("c", "b")])
+    {
+        assert_eq!(pr["head"]["ref"], head);
+        assert_eq!(pr["base"]["ref"], base);
+    }
+    assert_eq!(data["comments"].as_array().unwrap().len(), 4);
+    let body = data["comments"][2]["body"].as_str().unwrap();
+    assert!(
+        body.ends_with("- #1\n  - #2\n  - #3 ← current\n    - #4"),
+        "{body}"
+    );
+
+    calls(&f);
+    run(&f, &["submit", "--stack"], true);
+    let log = calls(&f);
+
+    assert!(!log.contains("POST") && !log.contains("PATCH"));
+    assert_eq!(state(&f), data);
+
+    data["comments"][2]["body"] = json!(format!("{body}\n  - human notes"));
+    save(&f, &data);
+
+    let error = run(&f, &["submit", "--stack"], false);
+
+    assert!(error.contains("conflicting Butter comment on #3"));
+    assert_eq!(state(&f), data);
+}
+
+#[test]
+fn fork_d_reads_sibling_context_without_publishing_it_from_an_arm() {
+    let f = setup_fork();
+    git(&f, &["switch", "arm"]);
+    run(&f, &["submit"], true);
+    git(&f, &["commit", "--allow-empty", "-m", "unpublished"]);
+    git(&f, &["switch", "b"]);
+    let mut before = state(&f);
+    before["prs"][1]["base"]["ref"] = json!("trunk");
+    save(&f, &before);
+    calls(&f);
+
+    let preview = run(&f, &["submit", "--stack", "--dry-run"], true);
+    let log = calls(&f);
+
+    assert!(
+        preview.contains("- #1 ← current\n  - #2\n  - #?\n    - #?"),
+        "{preview}"
+    );
+    assert!(!log.contains("git push") && !log.contains("POST") && !log.contains("PATCH"));
+    assert_eq!(state(&f), before);
+
+    run(&f, &["submit"], true);
+
+    assert_eq!(state(&f)["prs"].as_array().unwrap().len(), 3);
+    assert_eq!(state(&f)["prs"][2]["head"]["ref"], "b");
+
+    run(&f, &["submit", "--stack"], true);
+    let data = state(&f);
+    let log = calls(&f);
+
+    assert_eq!(data["prs"][3]["head"]["ref"], "c");
+    assert_eq!(data["prs"][1], before["prs"][1]);
+    assert_eq!(data["comments"][1], before["comments"][1]);
+    assert!(
+        data["comments"][0]["body"]
+            .as_str()
+            .unwrap()
+            .ends_with("- #1 ← current\n  - #2\n  - #3\n    - #4")
+    );
+    assert!(!log.contains("issues/2/") && !log.contains("team:other"));
+    assert!(
+        !log.lines()
+            .any(|line| line.starts_with("git push") && line.contains("refs/heads/arm"))
+    );
+}
+
 #[test]
 fn previews_then_publishes_only_through_current_without_touching_local_work() {
     let f = setup();

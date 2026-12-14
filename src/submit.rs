@@ -4,13 +4,14 @@ use crate::{
     nav, stack,
     upstream::Upstream,
 };
-use github::Github;
+use github::{Entry, Github};
+use std::collections::HashMap;
 
 mod github;
 
 type Result<T> = std::result::Result<T, String>;
 const USAGE: &str = "Usage: bs submit [--stack] [--dry-run]
-Publish GitHub PRs through the current tracked branch, or the whole stack with --stack.
+Publish GitHub PRs through the current tracked branch. --stack adds its descendants.
 --dry-run previews changes using authenticated gh reads without pushing or writing.";
 
 pub(super) fn run(args: &[String]) -> Result<()> {
@@ -18,17 +19,17 @@ pub(super) fn run(args: &[String]) -> Result<()> {
         println!("{USAGE}");
         return Ok(());
     }
-    let (mut whole, mut preview) = (false, false);
+    let (mut include_descendants, mut preview) = (false, false);
     for arg in args {
         match arg.as_str() {
-            "--stack" if !whole => whole = true,
+            "--stack" if !include_descendants => include_descendants = true,
             "--dry-run" if !preview => preview = true,
             _ => return Err(USAGE.into()),
         }
     }
     git::require_supported_version()?;
     let retry = format!("bs submit {}", args.join(" "));
-    submit(whole, preview).map_err(|error| {
+    submit(include_descendants, preview).map_err(|error| {
         format!(
             "{error}\nResolve the issue and rerun `{}`.",
             retry.trim_end()
@@ -41,6 +42,7 @@ fn short(reference: &str) -> &str {
 }
 
 struct Layer<'a> {
+    index: usize,
     head: &'a str,
     base: &'a str,
     action: PullAction,
@@ -52,7 +54,7 @@ enum PullAction {
     Keep(u64),
 }
 
-fn submit(whole: bool, preview: bool) -> Result<()> {
+fn submit(include_descendants: bool, preview: bool) -> Result<()> {
     create::ensure_no_operation_files()?;
     let current = run_git(&["symbolic-ref", "--quiet", "--no-recurse", "HEAD"])
         .map_err(|_| "switch to a tracked branch before submitting")?;
@@ -62,30 +64,34 @@ fn submit(whole: bool, preview: bool) -> Result<()> {
         .map_err(|e| format!("cannot read stack metadata: {e}; check `bs init`"))?;
     let state = stack::parse_state(&bytes)?;
     let inspection = stack::inspect_state(&state)?;
-    let (chain, through_current) = state
-        .chains()
-        .into_iter()
-        .find_map(|chain| {
-            let index = chain.iter().position(|e| e.child == current)?;
-            Some((chain, index + 1))
-        })
+    let selected = if include_descendants {
+        state.relative(current)
+    } else {
+        state.path(current)
+    };
+    let root = selected
+        .first()
         .ok_or("switch to a tracked branch or run `bs track`")?;
-    let count = if whole { chain.len() } else { through_current };
     let upstream = Upstream::resolve(&state.trunk)?;
-    validate(&chain[..count], &inspection, &upstream.base)?;
+    validate(&selected, &inspection, &upstream.base)?;
     let gh = Github::connect(upstream.publish_repo()?)?;
-    let (layers, descendants) = prepare(&chain, count, &inspection, &upstream.base, &gh)?;
+    let (layers, mut entries) = prepare(
+        &state.subtree(&root.child),
+        &selected,
+        &inspection,
+        &upstream.base,
+        &gh,
+    )?;
     if preview {
         println!("Dry run (no writes):");
     }
-    let mut numbers = Vec::new();
     for layer in &layers {
-        numbers.push(layer.publish(&gh, &upstream.remote, preview)?);
+        entries[layer.index].number = layer.publish(&gh, &upstream.remote, preview)?;
     }
-    numbers.extend(descendants.into_iter().map(Some));
-    for (index, layer) in layers.iter().enumerate() {
-        let body = github::navigation(&numbers, index);
-        let existing = match numbers[index] {
+    for layer in &layers {
+        let body = github::navigation(&entries, layer.index);
+        let number = entries[layer.index].number;
+        let existing = match number {
             Some(number) => gh.find_comment(number)?,
             None => None,
         };
@@ -98,7 +104,7 @@ fn submit(whole: bool, preview: bool) -> Result<()> {
         if preview {
             println!("{body}");
         } else if action != "keep" {
-            gh.write_comment(numbers[index].unwrap(), existing.as_ref(), &body)?;
+            gh.write_comment(number.unwrap(), existing.as_ref(), &body)?;
         }
     }
     Ok(())
@@ -145,26 +151,35 @@ fn validate(
 }
 
 fn prepare<'a>(
-    chain: &[&'a stack::Edge],
-    count: usize,
+    tree: &[&'a stack::Edge],
+    selected: &[&stack::Edge],
     inspection: &stack::Inspection,
     remote_trunk: &'a str,
     gh: &Github,
-) -> Result<(Vec<Layer<'a>>, Vec<u64>)> {
+) -> Result<(Vec<Layer<'a>>, Vec<Entry>)> {
     let mut layers = Vec::new();
-    let mut descendants = Vec::new();
-    for (index, edge) in chain.iter().enumerate() {
+    let mut entries = Vec::new();
+    let mut depths = HashMap::new();
+    for edge in tree {
         let head = short(&edge.child);
         let tip = &inspection.tips[&edge.child].oid;
-        let selected = index < count;
-        let pr = gh.find_pr(head, selected.then_some(tip.as_str()))?;
-        if !selected {
-            if let Some(pr) = pr {
-                descendants.push(pr.number);
-            }
+        let publish = selected.iter().any(|e| e.child == edge.child);
+        let pr = gh.find_pr(head, publish.then_some(tip.as_str()))?;
+        let depth = depths.get(&edge.parent).copied().unwrap_or(0);
+        let visible = publish || pr.is_some();
+        depths.insert(&edge.child, depth + usize::from(visible));
+        if !visible {
             continue;
         }
-        let base = if index == 0 {
+        let index = entries.len();
+        entries.push(Entry {
+            depth,
+            number: pr.as_ref().map(|pr| pr.number),
+        });
+        if !publish {
+            continue;
+        }
+        let base = if edge.parent == selected[0].parent {
             remote_trunk
         } else {
             short(&edge.parent)
@@ -182,9 +197,14 @@ fn prepare<'a>(
                 PullAction::Create(title.trim_end().to_owned())
             }
         };
-        layers.push(Layer { head, base, action });
+        layers.push(Layer {
+            index,
+            head,
+            base,
+            action,
+        });
     }
-    Ok((layers, descendants))
+    Ok((layers, entries))
 }
 
 impl Layer<'_> {

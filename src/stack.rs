@@ -20,21 +20,38 @@ pub(super) struct StackState {
 }
 
 impl StackState {
-    pub(super) fn chains(&self) -> Vec<Vec<&Edge>> {
-        let children: HashMap<_, _> = self
-            .edges
-            .iter()
-            .filter(|edge| edge.parent != self.trunk)
-            .map(|edge| (&edge.parent, edge))
-            .collect();
+    pub(super) fn children(&self, parent: &str) -> Vec<&Edge> {
         self.edges
             .iter()
-            .filter(|edge| edge.parent == self.trunk)
-            .map(|root| {
-                std::iter::successors(Some(root), |edge| children.get(&edge.child).copied())
-                    .collect()
-            })
+            .filter(|edge| edge.parent == parent)
             .collect()
+    }
+
+    pub(super) fn subtree(&self, branch: &str) -> Vec<&Edge> {
+        let mut pending = Vec::from_iter(self.edges.iter().find(|edge| edge.child == branch));
+        let mut result = Vec::new();
+        while let Some(edge) = pending.pop() {
+            result.push(edge);
+            pending.extend(self.children(&edge.child).into_iter().rev());
+        }
+        result
+    }
+
+    pub(super) fn path(&self, branch: &str) -> Vec<&Edge> {
+        let mut result = Vec::new();
+        let mut current = branch;
+        while let Some(edge) = self.edges.iter().find(|edge| edge.child == current) {
+            result.push(edge);
+            current = &edge.parent;
+        }
+        result.reverse();
+        result
+    }
+
+    pub(super) fn relative(&self, branch: &str) -> Vec<&Edge> {
+        let mut result = self.path(branch);
+        result.extend(self.subtree(branch).into_iter().skip(1));
+        result
     }
 }
 
@@ -147,15 +164,9 @@ pub(super) fn validate_graph(state: &StackState) -> GitResult<()> {
         .iter()
         .map(|edge| (edge.child.as_str(), edge.parent.as_str()))
         .collect();
-    let mut occupied_parents = BTreeSet::new();
     for edge in &state.edges {
         if edge.child == state.trunk || edge.child == edge.parent {
             return Err("malformed tracked stacks metadata: invalid child or self edge".to_owned());
-        }
-        if edge.parent != state.trunk && !occupied_parents.insert(edge.parent.as_str()) {
-            return Err(
-                "malformed tracked stacks metadata: parent has multiple children".to_owned(),
-            );
         }
         if edge.parent != state.trunk && !parents.contains_key(edge.parent.as_str()) {
             return Err("malformed tracked stacks metadata: dangling non-trunk parent".to_owned());
