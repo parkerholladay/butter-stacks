@@ -1,6 +1,6 @@
 use std::{fs, io};
 
-use crate::git;
+use crate::{git, stack};
 
 const LANE_COLORS: [u8; 5] = [36, 32, 33, 34, 35];
 
@@ -40,8 +40,9 @@ pub(super) fn list_stacks(style: ListStyle) -> Result<(), String> {
         }
         Err(error) => return Err(format!("could not read tracked stacks metadata: {error}")),
     };
-    let state = crate::stack::parse_state(&bytes)?;
-    let inspection = crate::stack::inspect_state(&state)?;
+    let state = stack::parse_state(&bytes).map_err(format_diagnostic)?;
+    let inventory = stack::inventory(&state).map_err(format_diagnostic)?;
+    let stale = stack::find_stale(&state, &inventory.tips).map_err(format_diagnostic)?;
     if state.edges.is_empty() {
         println!("No tracked stacks.");
         return Ok(());
@@ -64,12 +65,23 @@ pub(super) fn list_stacks(style: ListStyle) -> Result<(), String> {
         ));
     };
 
+    let mut visible = std::collections::BTreeSet::new();
+    for edge in state.leaf_first() {
+        if inventory.tips.contains_key(&edge.child) || visible.contains(&edge.child) {
+            visible.insert(&edge.child);
+            visible.insert(&edge.parent);
+        }
+    }
     // Reverse a right-first walk so each parent joins its children below them.
-    let mut pending = vec![(&state.trunk, None)];
+    let mut pending = Vec::new();
+    if !visible.is_empty() {
+        pending.push((&state.trunk, None));
+    }
     let mut rows = Vec::new();
     let mut width = 1;
     while let Some((branch, cutoff)) = pending.pop() {
-        let children = state.children(branch);
+        let mut children = state.children(branch);
+        children.retain(|edge| visible.contains(&edge.child));
         rows.push((branch, cutoff, children.len()));
         pending.extend(
             children
@@ -84,9 +96,15 @@ pub(super) fn list_stacks(style: ListStyle) -> Result<(), String> {
     for (branch, cutoff, children) in rows.into_iter().rev() {
         let lane = prefix.len() - children;
         prefix.truncate(lane);
-        let color = cutoff.map(|_| lane);
+        let is_missing = !inventory.tips.contains_key(branch);
+        let color = cutoff.filter(|_| !is_missing).map(|_| lane);
         let mut row = prefix.clone();
-        row.push((color, get_marker(current_ref.as_deref(), branch).to_owned()));
+        let marker = if is_missing {
+            "×"
+        } else {
+            get_marker(current_ref.as_deref(), branch)
+        };
+        row.push((color, marker.to_owned()));
         for offset in 1..children {
             row.push((
                 Some(lane + offset),
@@ -101,19 +119,26 @@ pub(super) fn list_stacks(style: ListStyle) -> Result<(), String> {
         let padding = " ".repeat((width - lane - children.max(1)) * 2);
         row.push((
             color,
-            format!(" {padding}{}", get_short_branch_name(branch)),
+            format!(
+                " {padding}{}",
+                if is_missing {
+                    "(missing)"
+                } else {
+                    get_short_branch_name(branch)
+                }
+            ),
         ));
         lines.push(row);
         let Some(cutoff) = cutoff else { continue };
         if children == 0 {
             stale_paths.push(Vec::new());
         }
-        if inspection.stale.contains(branch) {
+        if stale.contains(branch) {
             stale_paths
                 .last_mut()
                 .expect("a leaf starts each path")
-                .push(get_short_branch_name(branch));
-        } else if style == ListStyle::Long {
+                .push(branch.clone());
+        } else if style == ListStyle::Long && !is_missing && !inventory.blockers.contains(branch) {
             for (oid, subject) in get_branch_commits(cutoff, branch)? {
                 let mut detail = prefix.clone();
                 detail.push((color, format!("│ {}", " ".repeat((width - lane - 1) * 2))));
@@ -124,12 +149,33 @@ pub(super) fn list_stacks(style: ListStyle) -> Result<(), String> {
         prefix.push((color, "│ ".to_owned()));
     }
     let mut warnings = Vec::new();
+    let inspection = if inventory.missing.is_empty() {
+        Some(stack::Inspection {
+            tips: inventory.tips,
+            stale,
+        })
+    } else {
+        let occupied = crate::untrack::occupied_branches(!inventory.blockers.is_empty())?;
+        warnings.push(format!(
+            "Missing local branches:\n{}{}",
+            stack::bullets(&inventory.missing),
+            stack::missing_advice(&state, &inventory, &occupied)
+        ));
+        None
+    };
     for affected in stale_paths {
         if let Some(branch) = affected.first() {
-            let quoted = crate::nav::bash_quote(branch);
+            let advice = match &inspection {
+                Some(inspection) if crate::track::can_refresh(&state, inspection, branch) => {
+                    let quoted = crate::nav::bash_quote(get_short_branch_name(branch));
+                    format!("Run bs track --refresh {quoted}")
+                }
+                Some(_) => "Inspect the branch history and saved parents; see bs help track for parent correction.".to_owned(),
+                None => "Resolve missing branches first, then rerun bs ls.".to_owned(),
+            };
             warnings.push(format!(
-                "missing or unreachable cutoff for {}; run bs track --refresh {quoted}",
-                affected.join(", ")
+                "stale tracked stacks metadata (missing or unreachable cutoff):\n{}{advice}",
+                stack::bullets(&affected)
             ));
         }
     }
@@ -153,12 +199,19 @@ pub(super) fn list_stacks(style: ListStyle) -> Result<(), String> {
         println!();
     }
     if !warnings.is_empty() {
-        return Err(format!(
-            "stale tracked stacks metadata: {}",
-            warnings.join("\n")
-        ));
+        return Err(warnings.join("\n"));
     }
     Ok(())
+}
+
+fn format_diagnostic(error: String) -> String {
+    let reason = error
+        .strip_prefix("malformed tracked stacks metadata: ")
+        .unwrap_or(&error);
+    format!(
+        "Cannot inspect tracked stacks metadata:\n  - {}",
+        sanitize_text(reason)
+    )
 }
 
 fn get_branch_commits(cutoff: &str, branch: &str) -> Result<Vec<(String, String)>, String> {

@@ -100,6 +100,26 @@ fn distinguishes_the_quick_reference_from_the_full_index() {
 }
 
 #[test]
+fn explains_leaf_first_recovery_and_read_only_inspection() {
+    let f = Fixture::new();
+
+    let untrack = get_help(&f, &["help", "untrack"]);
+    let ls = get_help(&f, &["help", "ls"]);
+
+    for text in [
+        "current branch",
+        "leaf",
+        "bs untrack --missing --dry-run",
+        "bs untrack -- help",
+        "Restore",
+    ] {
+        assert!(untrack.contains(text), "{untrack}");
+    }
+    assert!(ls.contains("bs untrack --missing --dry-run"));
+    assert!(ls.contains("stale"));
+}
+
+#[test]
 fn shows_the_same_topic_in_both_orders_without_setup() {
     let f = Fixture::new();
     for command in COMMANDS {

@@ -36,6 +36,24 @@ mod missing {
             .map(|name| format!("  - {name}\n"))
             .collect();
 
+        for args in [&["ls"][..], &["ls", "--long"]] {
+            let listing = f.run_butter(&repo, args);
+
+            assert!(!listing.status.success());
+            assert!(
+                listing.stdout.is_empty(),
+                "{}",
+                String::from_utf8_lossy(&listing.stdout)
+            );
+            assert_eq!(
+                String::from_utf8(listing.stderr).unwrap(),
+                format!(
+                    "bs: Missing local branches:\n{bullets}Preview cleanup: bs untrack --missing --dry-run\n"
+                )
+            );
+            assert_eq!(get_navigation_snapshot(&f, &repo), expected);
+        }
+
         let preview = bs(&f, &["untrack", "--missing", "--dry-run"]);
 
         assert_eq!(preview, format!("Would untrack:\n{bullets}"));
@@ -83,6 +101,10 @@ mod missing {
 
         assert_eq!(applied, "Untracked:\n  - tip\n  - lost\n");
         assert_eq!(fs::read_to_string(path).unwrap(), expected);
+        let error = reject(&f, &["ls"]);
+        assert!(error.contains("  - live\nInspect"), "{error}");
+        assert!(!error.contains("--refresh"));
+        assert!(reject(&f, &["track", "--refresh", "live"]).contains("not an ancestor"));
     }
 
     #[test]
@@ -106,6 +128,9 @@ mod missing {
             assert!(error.contains("leaves first"));
         }
         bs(&f, &["untrack"]);
+        let error = reject(&f, &["ls"]);
+        assert!(error.contains("Restore"));
+        assert!(!error.contains("bs untrack"));
         assert!(reject(&f, &["untrack", "left"]).contains("lost"));
     }
 }
@@ -127,6 +152,7 @@ mod leaf {
         assert_eq!(preview, "Would untrack:\n  - leaf\n");
         assert_eq!(bs(&f, &["untrack"]), "Untracked:\n  - leaf\n");
         assert_eq!(bs(&f, &["untrack", "--", "help"]), "Untracked:\n  - help\n");
+        assert!(reject(&f, &["ls"]).contains("  - parent\n"));
     }
 
     #[test]
@@ -265,7 +291,7 @@ mod safety {
         ] {
             fs::write(repo.join(".git/refs/heads/leaf"), contents).unwrap();
 
-            for args in [&["untrack", "--missing"][..], &["untrack", "leaf"]] {
+            for args in [&["untrack", "--missing"][..], &["untrack", "leaf"], &["ls"]] {
                 let output = f.run_butter(&repo, args);
 
                 assert!(!output.status.success(), "{args:?} {contents}");
@@ -320,6 +346,128 @@ mod safety {
                 }
             );
             assert!(!repo.join(".git/butter-stacks.lock").exists());
+        }
+    }
+}
+
+mod inspect {
+    use super::*;
+
+    #[test]
+    fn avoids_recommending_an_occupied_live_leaf() {
+        let f = setup();
+        add_layer(&f, "base", "trunk");
+        add_layer(&f, "leaf", "base");
+        git(&f, &["switch", "trunk"]);
+        git(&f, &["worktree", "add", "../linked", "leaf"]);
+        git(&f, &["branch", "-D", "base"]);
+
+        for args in [&["ls"][..], &["ls", "--long"], &["untrack", "--missing"]] {
+            let error = reject(&f, args);
+
+            assert!(error.contains("  - leaf\n"), "{error}");
+            assert!(
+                error.contains("worktree") && error.contains("Restore"),
+                "{error}"
+            );
+            assert!(!error.contains("bs untrack"), "{error}");
+        }
+    }
+
+    #[test]
+    fn avoids_recommending_cleanup_of_a_missing_worktree_head() {
+        let f = setup();
+        add_layer(&f, "leaf", "trunk");
+        git(&f, &["switch", "trunk"]);
+        git(&f, &["worktree", "add", "../linked", "leaf"]);
+        git(&f, &["update-ref", "-d", "refs/heads/leaf"]);
+
+        for args in [&["ls"][..], &["ls", "--long"]] {
+            let error = reject(&f, args);
+
+            assert!(error.contains("  - leaf\n"), "{error}");
+            assert!(
+                error.contains("worktree") && error.contains("Restore"),
+                "{error}"
+            );
+            assert!(!error.contains("bs untrack"), "{error}");
+        }
+        assert!(reject(&f, &["untrack", "--missing"]).contains("worktree"));
+    }
+
+    #[test]
+    fn lists_healthy_stacks_beside_missing_fork_and_stale_rows() {
+        let f = setup();
+        add_layer(&f, "base", "trunk");
+        for branch in ["web", "api", "gone"] {
+            add_layer(&f, branch, "base");
+        }
+        add_layer(&f, "healthy", "trunk");
+        git(&f, &["branch", "-f", "api", "trunk"]);
+        git(&f, &["branch", "-D", "base", "gone"]);
+        let repo = f.root.join("repo");
+        let before = get_navigation_snapshot(&f, &repo);
+
+        for args in [&["ls"][..], &["ls", "--long"]] {
+            let output = f.run_butter(&repo, args);
+
+            assert!(!output.status.success());
+            let rows = String::from_utf8(output.stdout).unwrap();
+            let errors = String::from_utf8(output.stderr).unwrap();
+            assert!(rows.contains("healthy"), "{rows}");
+            assert_eq!(rows.matches('×').count(), 1, "{rows}");
+            assert!(rows.contains("api") && rows.contains("web"));
+            assert_eq!(rows.contains("work on healthy"), args.len() == 2);
+            assert!(!rows.contains("work on web"));
+            assert!(!rows.contains("work on api"));
+            assert!(
+                errors.starts_with("bs: Missing local branches:\n  - gone\n  - base\n"),
+                "{errors}"
+            );
+            assert!(errors.contains("  - api\n  - web\n"));
+            assert!(errors.contains("stale tracked stacks metadata"));
+            assert!(errors.contains("Restore"));
+            assert!(!errors.contains("--refresh"));
+            assert!(!errors.contains("--missing"));
+            assert!(!errors.contains('\x1b'));
+            assert_eq!(get_navigation_snapshot(&f, &repo), before);
+        }
+        assert!(reject(&f, &["track", "--refresh"]).contains("bs ls"));
+    }
+
+    #[test]
+    fn suggests_preview_only_for_confirmed_absence() {
+        let f = setup();
+        add_layer(&f, "base", "trunk");
+        add_layer(&f, "tip", "base");
+        git(&f, &["switch", "trunk"]);
+        git(&f, &["branch", "-D", "base", "tip"]);
+
+        let error = reject(&f, &["ls"]);
+
+        assert!(
+            error.contains("  - tip\n  - base\nPreview cleanup: bs untrack --missing --dry-run"),
+            "{error}"
+        );
+        for reason in ["bad ref", "invalid cutoff"] {
+            let path = f.root.join("repo/.git/butter-stacks");
+            let saved = fs::read_to_string(&path).unwrap();
+            let invalid = if reason == "bad ref" {
+                saved.replace("tip", "ti\x1bp")
+            } else {
+                saved.replace(&git(&f, &["rev-parse", "trunk"]), "oops")
+            };
+            fs::write(&path, invalid).unwrap();
+
+            let output = f.run_butter(&f.root.join("repo"), &["ls", "--long"]);
+
+            assert!(!output.status.success());
+            assert!(output.stdout.is_empty());
+            let errors = String::from_utf8(output.stderr).unwrap();
+            assert!(errors.contains("\n  - "), "{errors}");
+            assert!(!errors.contains(['\x1b']));
+            assert!(!errors.contains("untrack"));
+            fs::write(path, saved).unwrap();
         }
     }
 }

@@ -212,6 +212,12 @@ Show saved relationships without changing the checkout. The filled marker
 identifies the branch checked out here. With no tracking data or no stacks,
 `bs ls` reports `No tracked stacks.`
 
+Missing branches and stale cutoffs produce diagnostics on stderr and
+a nonzero exit. The graph omits entirely missing subtrees and marks missing
+ancestors of live branches with `×`. `--long` omits uncertain
+ranges. Resolve missing branches before refreshing stale cutoffs. Listing
+never repairs tracking automatically.
+
 | Option | Purpose | Default |
 | --- | --- | --- |
 | `--long` | Include commit details for each saved range | Compact branch view |

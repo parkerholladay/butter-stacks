@@ -51,9 +51,22 @@ fn fork_b_listing_reports_stale_arms_separately_and_keeps_healthy_history() {
     let rows = String::from_utf8(output.stdout).unwrap();
     let errors = String::from_utf8(output.stderr).unwrap();
     assert!(rows.contains("work on other"));
+    assert!(!errors.contains("bs track --refresh"));
     for branch in ["mobile", "web"] {
         assert!(rows.lines().any(|line| line.ends_with(branch)));
+        assert!(
+            errors.contains(&format!("  - {branch}\nInspect")),
+            "{errors}"
+        );
+    }
+
+    git(&f, &["branch", "-f", "api", "trunk"]);
+
+    let errors = reject(&f, &["ls"]);
+
+    for branch in ["mobile", "web"] {
         assert!(errors.contains(&format!("bs track --refresh '{branch}'")));
+        bs(&f, &["track", "--refresh", branch]);
     }
 }
 
