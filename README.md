@@ -6,8 +6,12 @@ Repository commands require Git 2.39 or newer.
 
 ## Quick start
 
+From a Git checkout where `trunk` and `feature` are existing local branches,
+check out `trunk`, then initialize and track `feature`:
+
 ```sh
 butter init trunk
+butter track feature --parent trunk
 ```
 
 ## Installing

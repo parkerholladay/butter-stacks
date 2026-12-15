@@ -1,14 +1,8 @@
 use inquire::Select;
-use std::{
-    fs,
-    io::{self, IsTerminal, Write},
-    path::PathBuf,
-    process::Command,
-};
+use std::{fs, io, path::PathBuf};
 
 const STATE_FILE: &str = "butter-stacks";
 const LOCK_FILE: &str = "butter-stacks.lock";
-const STATE_HEADER: &str = "butter-stacks-v0\n";
 
 struct Branch {
     name: String,
@@ -24,7 +18,7 @@ pub(super) fn initialize(explicit_trunk: Option<&String>) -> Result<(), String> 
 
     let trunk = match explicit_trunk {
         Some(name) => validate_branch(name)?,
-        None if io::stdin().is_terminal() => select_branch()?,
+        None if crate::terminal::is_interactive() => select_branch()?,
         None => {
             return Err(
                 "usage: butter init <local-trunk> (interactive selection requires a terminal)"
@@ -33,19 +27,7 @@ pub(super) fn initialize(explicit_trunk: Option<&String>) -> Result<(), String> 
         }
     };
     let state = common_dir.join(STATE_FILE);
-    let lock = common_dir.join(LOCK_FILE);
-    fs::create_dir(&lock).map_err(|error| {
-        if error.kind() == io::ErrorKind::AlreadyExists {
-            "another butter init is in progress (lock exists)".to_owned()
-        } else {
-            format!("could not create init lock: {error}")
-        }
-    })?;
-
-    let result = write_state(&common_dir, &state, &trunk);
-    let cleanup = fs::remove_dir(&lock);
-    result?;
-    cleanup.map_err(|error| format!("could not remove init lock: {error}"))?;
+    write_state(&common_dir, &state, &trunk)?;
     println!(
         "Initialized tracked stacks with local trunk `{}`.",
         trunk.name
@@ -54,17 +36,8 @@ pub(super) fn initialize(explicit_trunk: Option<&String>) -> Result<(), String> 
 }
 
 fn git(args: &[&str]) -> Result<String, String> {
-    let output = Command::new("git")
-        .args(args)
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_INDEX_FILE")
-        .output()
-        .map_err(|error| format!("could not run Git: {error}"))?;
-    if !output.status.success() {
-        return Err("not inside a Git working tree; run `butter init` from a checkout".to_owned());
-    }
-    String::from_utf8(output.stdout).map_err(|error| format!("Git returned invalid text: {error}"))
+    crate::git::run_git(args)
+        .map_err(|_| "not inside a Git working tree; run `butter init` from a checkout".to_owned())
 }
 
 fn strip_line_ending(value: &str) -> &str {
@@ -125,49 +98,40 @@ fn write_state(
     state: &std::path::Path,
     trunk: &Branch,
 ) -> Result<(), String> {
-    let desired = format!("{STATE_HEADER}refs/heads/{}\n", trunk.name);
-    match fs::read_to_string(state) {
-        Ok(existing) if existing == desired => {
+    let prefix = format!("{}refs/heads/{}\n", crate::store::STATE_HEADER, trunk.name);
+    let existing = match fs::read(state) {
+        Ok(existing) if existing.starts_with(prefix.as_bytes()) => Some(existing),
+        Ok(existing) if existing.starts_with(crate::store::STATE_HEADER.as_bytes()) => {
+            return Err(format!(
+                "tracked stacks already initialized for {}; refusing replacement",
+                String::from_utf8_lossy(&existing)
+                    .lines()
+                    .nth(1)
+                    .unwrap_or("malformed metadata")
+            ));
+        }
+        Ok(_) => return Err("malformed tracked stacks metadata; refusing replacement".to_owned()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(format!("could not read tracked stacks metadata: {error}")),
+    };
+    let desired = existing.as_deref().unwrap_or(prefix.as_bytes()).to_vec();
+    crate::store::transact(
+        common_dir,
+        state,
+        LOCK_FILE,
+        existing.as_deref(),
+        &desired,
+        || {
             if resolve_branch_oid(&trunk.name)? != trunk.oid {
                 return Err(
                     "selected trunk ref is stale; it changed during initialization".to_owned(),
                 );
             }
-            return Ok(());
-        }
-        Ok(existing) if existing.starts_with(STATE_HEADER) => {
-            return Err(format!(
-                "tracked stacks already initialized for {}; refusing replacement",
-                existing.lines().nth(1).unwrap_or("malformed metadata")
-            ));
-        }
-        Ok(_) => return Err("malformed tracked stacks metadata; refusing replacement".to_owned()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(format!("could not read tracked stacks metadata: {error}")),
-    }
-    if resolve_branch_oid(&trunk.name)? != trunk.oid {
-        return Err("selected trunk ref is stale; it changed during initialization".to_owned());
-    }
-    if git(&["cat-file", "-e", &format!("{}^{{commit}}", trunk.oid)]).is_err() {
-        return Err("selected trunk no longer names a commit".to_owned());
-    }
-    let temp = common_dir.join(format!(".butter-stacks-{}.tmp", std::process::id()));
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temp)
-        .map_err(|error| format!("could not create temporary metadata: {error}"))?;
-    let result = (|| {
-        file.write_all(desired.as_bytes())
-            .map_err(|error| error.to_string())?;
-        file.sync_all().map_err(|error| error.to_string())?;
-        if resolve_branch_oid(&trunk.name)? != trunk.oid {
-            return Err("selected trunk ref is stale; it changed during initialization".to_owned());
-        }
-        fs::rename(&temp, state).map_err(|error| error.to_string())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(temp);
-    }
-    result.map_err(|error| format!("could not write tracked stacks metadata: {error}"))
+            if git(&["cat-file", "-e", &format!("{}^{{commit}}", trunk.oid)]).is_err() {
+                return Err("selected trunk no longer names a commit".to_owned());
+            }
+            Ok(())
+        },
+    )?;
+    Ok(())
 }

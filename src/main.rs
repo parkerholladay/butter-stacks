@@ -3,7 +3,7 @@ use std::{
     process::{Command, ExitCode},
 };
 
-const HELP: &str = "Usage: butter <COMMAND>\n\nCommands:\n  init [<local-trunk>]  Initialize tracked stacks\n  ls                    List tracked stacks\n  help                  Show this help\n  --help                Show this help\n  --version             Show version\n";
+const HELP: &str = "Usage: butter <COMMAND>\n\nCommands:\n  init [<local-trunk>]  Initialize tracked stacks\n  track [<branch>] [--parent <parent> ...]  Adopt an existing local stack\n  ls                    List tracked stacks\n  help                  Show this help\n  --help                Show this help\n  --version             Show version\n";
 
 fn main() -> ExitCode {
     match run(env::args().skip(1).collect()) {
@@ -18,6 +18,7 @@ fn main() -> ExitCode {
 fn should_check_git_version(args: &[String]) -> bool {
     matches!(args, [command] if matches!(command.as_str(), "init" | "ls"))
         || matches!(args, [command, _] if command == "init")
+        || matches!(args, [command, ..] if command == "track")
 }
 
 mod git_version;
@@ -43,11 +44,16 @@ fn run(args: Vec<String>) -> Result<(), String> {
         [arg] if arg == "ls" => list_stacks(),
         [arg] if arg == "init" => init::initialize(None),
         [command, trunk] if command == "init" => init::initialize(Some(trunk)),
+        [command, rest @ ..] if command == "track" => track::track(rest),
         _ => Err("unknown command; run `butter --help` for usage".to_owned()),
     }
 }
 
+mod git;
 mod init;
+mod store;
+mod terminal;
+mod track;
 
 fn list_stacks() -> Result<(), String> {
     let output = Command::new("git")

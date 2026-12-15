@@ -166,6 +166,7 @@ fn help_and_version_work_without_git() {
     let help_text = String::from_utf8_lossy(&help.stdout);
     assert!(help_text.contains("ls"));
     assert!(help_text.contains("init [<local-trunk>]"));
+    assert!(help_text.contains("track [<branch>]"));
     assert!(help_text.contains("--version"));
 
     let version = fixture.run_butter_without_git(&fixture.root, &["--version"]);
@@ -220,7 +221,13 @@ fn local_init_persists_and_reuses_the_selected_local_branch() {
 fn git_requirement_guards_repository_commands_but_not_help_or_invalid_requests() {
     let fixture = Fixture::new();
 
-    for args in [vec!["ls"], vec!["init"], vec!["init", "trunk"]] {
+    for args in [
+        vec!["ls"],
+        vec!["init"],
+        vec!["init", "trunk"],
+        vec!["track"],
+        vec!["track", "feature", "--parent", "trunk"],
+    ] {
         let output = fixture.run_butter_without_git(&fixture.root, &args);
         assert!(!output.status.success(), "{args:?}");
         assert!(
@@ -379,6 +386,1546 @@ fn local_init_rejects_a_stale_trunk_ref_when_metadata_already_matches() {
         String::from_utf8(current_oid.stdout).unwrap().trim(),
         moved_oid
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn local_track_same_trunk_init_preserves_populated_rows_and_detects_stale_trunk() {
+    let fixture = Fixture::new();
+    let checkout = fixture.root.join("track-populated-init");
+    fixture.create_checkout(&checkout);
+    fixture.run_git(&checkout, &["branch", "topic"]);
+    fixture.run_git(
+        &checkout,
+        &[
+            "-c",
+            "user.name=Butter Tests",
+            "-c",
+            "user.email=butter-tests@example.invalid",
+            "commit",
+            "--allow-empty",
+            "--quiet",
+            "-m",
+            "topic",
+        ],
+    );
+    let cutoff = String::from_utf8(
+        fixture
+            .run_git(&checkout, &["merge-base", "topic", "trunk"])
+            .stdout,
+    )
+    .unwrap()
+    .trim()
+    .to_owned();
+    let topic_tip = String::from_utf8(fixture.run_git(&checkout, &["rev-parse", "topic"]).stdout)
+        .unwrap()
+        .trim()
+        .to_owned();
+    let metadata = checkout.join(".git/butter-stacks");
+    let original = format!(
+        "butter-stacks-v0\nrefs/heads/trunk\nrefs/heads/topic\trefs/heads/trunk\t{cutoff}\n"
+    );
+    fs::write(&metadata, &original).expect("write populated fixture metadata");
+
+    let repeated = fixture.run_butter(&checkout, &["init", "trunk"]);
+    assert!(repeated.status.success());
+    assert_eq!(fs::read_to_string(&metadata).unwrap(), original);
+
+    fixture.run_git(
+        &checkout,
+        &[
+            "-c",
+            "user.name=Butter Tests",
+            "-c",
+            "user.email=butter-tests@example.invalid",
+            "commit",
+            "--allow-empty",
+            "--quiet",
+            "-m",
+            "moved trunk tip",
+        ],
+    );
+    let moved_oid = String::from_utf8(fixture.run_git(&checkout, &["rev-parse", "trunk"]).stdout)
+        .unwrap()
+        .trim()
+        .to_owned();
+    fixture.run_git(&checkout, &["update-ref", "refs/heads/trunk", &cutoff]);
+
+    let shim_dir = fixture.root.join("populated-init-git-shim");
+    fs::create_dir(&shim_dir).expect("create controlled Git shim directory");
+    let real_git = std::env::split_paths(&fixture.path)
+        .map(|directory| directory.join("git"))
+        .find(|candidate| candidate.is_file())
+        .expect("find real Git executable in test PATH");
+    let marker = fixture.root.join("populated-init-git-shim-marker");
+    let script = format!(
+        "#!/bin/sh\n\
+         if [ \"$1\" = show-ref ] && [ \"$2\" = --verify ] && [ \"$3\" = --hash ] && [ \"$4\" = refs/heads/trunk ] && [ ! -e {marker} ]; then\n\
+           output=$({real_git} \"$@\") || exit $?\n\
+           printf '%s\\n' \"$output\"\n\
+           {real_git} update-ref refs/heads/trunk {moved_oid} \"$output\" || exit $?\n\
+           : > {marker}\n\
+           exit 0\n\
+         fi\n\
+         exec {real_git} \"$@\"\n",
+        marker = shell_quote(marker.as_os_str()),
+        real_git = shell_quote(real_git.as_os_str()),
+        moved_oid = shell_quote(OsStr::new(&moved_oid)),
+    );
+    let shim = shim_dir.join("git");
+    fs::write(&shim, script).expect("write narrow Git PATH shim");
+    let mut permissions = fs::metadata(&shim).unwrap().permissions();
+    permissions.set_mode(0o700);
+    fs::set_permissions(&shim, permissions).expect("make Git shim executable");
+
+    let raced = fixture.run_butter_with_path(&checkout, &["init", "trunk"], shim_dir.as_os_str());
+
+    assert!(
+        marker.exists(),
+        "shim must move trunk after observed old OID"
+    );
+    assert!(!raced.status.success());
+    assert!(String::from_utf8_lossy(&raced.stderr).contains("stale"));
+    assert_eq!(fs::read(&metadata).unwrap(), original.as_bytes());
+    assert_eq!(
+        String::from_utf8(
+            fixture
+                .run_git(&checkout, &["rev-parse", "refs/heads/trunk"])
+                .stdout
+        )
+        .unwrap()
+        .trim(),
+        moved_oid
+    );
+    assert_eq!(
+        String::from_utf8(
+            fixture
+                .run_git(&checkout, &["rev-parse", "refs/heads/topic"])
+                .stdout
+        )
+        .unwrap()
+        .trim(),
+        topic_tip
+    );
+}
+
+#[test]
+fn local_init_ignores_inherited_git_common_dir_overrides() {
+    const PROBE_MARKER: &str = "BUTTER_TEST_INIT_GIT_COMMON_DIR_PROBE";
+    if std::env::var_os(PROBE_MARKER).is_some() {
+        let fixture = Fixture::new();
+        let checkout = fixture.root.join("checkout");
+        fixture.create_checkout(&checkout);
+        let initialized = Command::new(env!("CARGO_BIN_EXE_butter"))
+            .args(["init", "trunk"])
+            .current_dir(&checkout)
+            .env("PATH", &fixture.path)
+            .env("HOME", &fixture.home)
+            .env("TMPDIR", &fixture.root)
+            .output()
+            .expect("run init with inherited Git selectors");
+        assert!(initialized.status.success());
+        assert!(checkout.join(".git/butter-stacks").is_file());
+        return;
+    }
+
+    let fixture = Fixture::new();
+    let unrelated = fixture.root.join("unrelated-common-dir");
+    fs::create_dir(&unrelated).expect("create controlled Git common-dir override");
+    for is_combined_override in [false, true] {
+        let mut probe = Command::new(std::env::current_exe().expect("resolve test binary"));
+        probe
+            .args([
+                "--exact",
+                "local_init_ignores_inherited_git_common_dir_overrides",
+                "--nocapture",
+            ])
+            .env_clear()
+            .env("PATH", &fixture.path)
+            .env("HOME", &fixture.home)
+            .env("TMPDIR", &fixture.root)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env(PROBE_MARKER, "1")
+            .env("GIT_COMMON_DIR", &unrelated);
+        if is_combined_override {
+            probe
+                .env("GIT_DIR", &unrelated)
+                .env("GIT_WORK_TREE", &unrelated)
+                .env("GIT_INDEX_FILE", unrelated.join("index"));
+        }
+        let output = probe
+            .output()
+            .expect("run controlled inherited-Git-selector probe");
+        assert!(
+            output.status.success(),
+            "probe failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    assert!(
+        fs::read_dir(&unrelated).unwrap().next().is_none(),
+        "unrelated common directory must remain unchanged"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn local_track_init_preserves_trailing_space_in_common_directory() {
+    let fixture = Fixture::new();
+    let checkout = fixture.root.join("checkout-with-separate-git-dir");
+    fs::create_dir(&checkout).expect("create checkout");
+    let common_dir = fixture.root.join("git common dir ");
+    fixture.run_git(
+        &checkout,
+        &[
+            "init",
+            "--quiet",
+            "--separate-git-dir",
+            common_dir.to_str().expect("UTF-8 common directory"),
+        ],
+    );
+    fixture.run_git(
+        &checkout,
+        &[
+            "-c",
+            "user.name=Butter Tests",
+            "-c",
+            "user.email=butter-tests@example.invalid",
+            "commit",
+            "--allow-empty",
+            "--quiet",
+            "-m",
+            "fixture",
+        ],
+    );
+    fixture.run_git(&checkout, &["branch", "-m", "trunk"]);
+
+    let initialized = fixture.run_butter(&checkout, &["init", "trunk"]);
+
+    assert!(
+        initialized.status.success(),
+        "{}",
+        String::from_utf8_lossy(&initialized.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(common_dir.join("butter-stacks")).unwrap(),
+        "butter-stacks-v0\nrefs/heads/trunk\n"
+    );
+    fixture.run_git(&checkout, &["branch", "topic"]);
+    let tracked = fixture.run_butter(&checkout, &["track", "topic", "--parent", "trunk"]);
+    assert!(
+        tracked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&tracked.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(common_dir.join("butter-stacks"))
+            .unwrap()
+            .lines()
+            .count(),
+        3
+    );
+    assert!(!fixture.root.join("git common dir/butter-stacks").exists());
+}
+
+#[test]
+fn local_track_resolves_attached_branch_when_tag_has_the_same_short_name() {
+    let fixture = Fixture::new();
+    let checkout = fixture.root.join("branch-tag-name-collision");
+    fixture.create_checkout(&checkout);
+    fixture.run_git(&checkout, &["branch", "topic"]);
+    fixture.run_git(&checkout, &["checkout", "--quiet", "topic"]);
+    fixture.run_git(
+        &checkout,
+        &[
+            "-c",
+            "user.name=Butter Tests",
+            "-c",
+            "user.email=butter-tests@example.invalid",
+            "tag",
+            "-a",
+            "topic",
+            "-m",
+            "same short tag name",
+            "trunk",
+        ],
+    );
+    fixture.run_butter(&checkout, &["init", "trunk"]);
+    let trunk_oid = String::from_utf8(fixture.run_git(&checkout, &["rev-parse", "trunk"]).stdout)
+        .unwrap()
+        .trim()
+        .to_owned();
+
+    let tracked = fixture.run_butter(&checkout, &["track", "--parent", "trunk"]);
+
+    assert!(
+        tracked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&tracked.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(checkout.join(".git/butter-stacks")).unwrap(),
+        format!(
+            "butter-stacks-v0\nrefs/heads/trunk\nrefs/heads/topic\trefs/heads/trunk\t{trunk_oid}\n"
+        )
+    );
+}
+
+#[test]
+fn local_track_rejects_annotated_tag_object_as_stored_cutoff() {
+    let fixture = Fixture::new();
+    let checkout = fixture.root.join("tag-object-cutoff");
+    fixture.create_checkout(&checkout);
+    fixture.run_git(&checkout, &["branch", "topic"]);
+    fixture.run_git(&checkout, &["checkout", "--quiet", "topic"]);
+    fixture.run_git(
+        &checkout,
+        &[
+            "-c",
+            "user.name=Butter Tests",
+            "-c",
+            "user.email=butter-tests@example.invalid",
+            "commit",
+            "--allow-empty",
+            "--quiet",
+            "-m",
+            "topic",
+        ],
+    );
+    fixture.run_butter(&checkout, &["init", "trunk"]);
+    fixture.run_git(
+        &checkout,
+        &[
+            "-c",
+            "user.name=Butter Tests",
+            "-c",
+            "user.email=butter-tests@example.invalid",
+            "tag",
+            "-a",
+            "cutoff-tag",
+            "-m",
+            "annotated cutoff object",
+            "trunk",
+        ],
+    );
+    let tag_oid = String::from_utf8(
+        fixture
+            .run_git(&checkout, &["rev-parse", "refs/tags/cutoff-tag"])
+            .stdout,
+    )
+    .unwrap()
+    .trim()
+    .to_owned();
+    let tag_type = String::from_utf8(
+        fixture
+            .run_git(&checkout, &["cat-file", "-t", &tag_oid])
+            .stdout,
+    )
+    .unwrap()
+    .trim()
+    .to_owned();
+    assert_eq!(tag_type, "tag");
+    assert!(
+        fixture
+            .run_git(
+                &checkout,
+                &["cat-file", "-e", &format!("{tag_oid}^{{commit}}")],
+            )
+            .status
+            .success()
+    );
+    assert!(
+        fixture
+            .run_git(
+                &checkout,
+                &["merge-base", "--is-ancestor", &tag_oid, "topic"],
+            )
+            .status
+            .success()
+    );
+    let metadata = checkout.join(".git/butter-stacks");
+    let invalid = format!(
+        "butter-stacks-v0\nrefs/heads/trunk\nrefs/heads/topic\trefs/heads/trunk\t{tag_oid}\n"
+    );
+    fs::write(&metadata, &invalid).expect("write annotated-tag cutoff fixture");
+
+    let rejected = fixture.run_butter(&checkout, &["track", "topic"]);
+
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("not a commit"));
+    assert_eq!(fs::read(&metadata).unwrap(), invalid.as_bytes());
+}
+
+#[test]
+fn local_track_same_tip_accepts_a_distinct_tracked_parent() {
+    let fixture = Fixture::new();
+    let checkout = fixture.root.join("same-tip-parent");
+    fixture.create_checkout(&checkout);
+    let initialized = fixture.run_butter(&checkout, &["init", "trunk"]);
+    assert!(
+        initialized.status.success(),
+        "{}",
+        String::from_utf8_lossy(&initialized.stderr)
+    );
+    let trunk_oid = String::from_utf8(fixture.run_git(&checkout, &["rev-parse", "trunk"]).stdout)
+        .unwrap()
+        .trim()
+        .to_owned();
+    fixture.run_git(&checkout, &["branch", "parent"]);
+    fixture.run_git(&checkout, &["checkout", "--quiet", "parent"]);
+    fixture.run_git(
+        &checkout,
+        &[
+            "-c",
+            "user.name=Butter Tests",
+            "-c",
+            "user.email=butter-tests@example.invalid",
+            "commit",
+            "--allow-empty",
+            "--quiet",
+            "-m",
+            "parent advance",
+        ],
+    );
+    let parent_tracked = fixture.run_butter(&checkout, &["track", "parent", "--parent", "trunk"]);
+    assert!(
+        parent_tracked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&parent_tracked.stderr)
+    );
+    fixture.run_git(&checkout, &["branch", "fresh"]);
+    fixture.run_git(&checkout, &["branch", "decoy"]);
+    fixture.run_git(&checkout, &["checkout", "--quiet", "fresh"]);
+    let shared_oid = String::from_utf8(fixture.run_git(&checkout, &["rev-parse", "fresh"]).stdout)
+        .unwrap()
+        .trim()
+        .to_owned();
+    assert_eq!(
+        String::from_utf8(fixture.run_git(&checkout, &["rev-parse", "parent"]).stdout)
+            .unwrap()
+            .trim(),
+        shared_oid
+    );
+    assert_eq!(
+        String::from_utf8(fixture.run_git(&checkout, &["rev-parse", "decoy"]).stdout)
+            .unwrap()
+            .trim(),
+        shared_oid
+    );
+    let metadata = checkout.join(".git/butter-stacks");
+    let before = fs::read(&metadata).unwrap();
+    let index = checkout.join(".git/index");
+    let worktree_file = checkout.join("dirty.txt");
+    fs::write(&worktree_file, "unstaged worktree state\n").unwrap();
+    fs::write(checkout.join("staged.txt"), "staged index state\n").unwrap();
+    fixture.run_git(&checkout, &["add", "staged.txt"]);
+    let refs_before = fixture.run_git(&checkout, &["show-ref"]).stdout;
+    let head_ref_before = fixture
+        .run_git(&checkout, &["symbolic-ref", "--quiet", "HEAD"])
+        .stdout;
+    let head_oid_before = fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout;
+    let reflog_before = fixture
+        .run_git(&checkout, &["reflog", "--all", "--format=%H %gD"])
+        .stdout;
+    let objects_before = fixture
+        .run_git(
+            &checkout,
+            &[
+                "cat-file",
+                "--batch-all-objects",
+                "--batch-check=%(objectname)",
+            ],
+        )
+        .stdout;
+    let index_before = fs::read(&index).unwrap();
+    let worktree_before = fs::read(&worktree_file).unwrap();
+    let staged_worktree_before = fs::read(checkout.join("staged.txt")).unwrap();
+
+    let tracked = fixture.run_butter(&checkout, &["track", "fresh", "--parent", "parent"]);
+
+    assert!(
+        tracked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&tracked.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(&metadata).unwrap(),
+        format!(
+            "butter-stacks-v0\nrefs/heads/trunk\nrefs/heads/fresh\trefs/heads/parent\t{shared_oid}\nrefs/heads/parent\trefs/heads/trunk\t{trunk_oid}\n"
+        )
+    );
+    assert_ne!(fs::read(&metadata).unwrap(), before);
+    assert_eq!(
+        fixture.run_git(&checkout, &["show-ref"]).stdout,
+        refs_before
+    );
+    assert_eq!(
+        fixture
+            .run_git(&checkout, &["symbolic-ref", "--quiet", "HEAD"])
+            .stdout,
+        head_ref_before
+    );
+    assert_eq!(
+        fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout,
+        head_oid_before
+    );
+    assert_eq!(
+        fixture
+            .run_git(&checkout, &["reflog", "--all", "--format=%H %gD"])
+            .stdout,
+        reflog_before
+    );
+    assert_eq!(
+        fixture
+            .run_git(
+                &checkout,
+                &[
+                    "cat-file",
+                    "--batch-all-objects",
+                    "--batch-check=%(objectname)"
+                ],
+            )
+            .stdout,
+        objects_before
+    );
+    assert_eq!(fs::read(index).unwrap(), index_before);
+    assert_eq!(fs::read(worktree_file).unwrap(), worktree_before);
+    assert_eq!(
+        fs::read(checkout.join("staged.txt")).unwrap(),
+        staged_worktree_before
+    );
+    assert!(!checkout.join(".git/butter-stacks.lock").exists());
+}
+
+#[test]
+fn local_track_same_tip_rejects_invalid_choices_without_writing() {
+    let fixture = Fixture::new();
+    let cases = [
+        (
+            "self",
+            vec!["track", "target", "--parent", "target"],
+            "creates a cycle",
+        ),
+        (
+            "occupied",
+            vec!["track", "target", "--parent", "occupied"],
+            "already has a child",
+        ),
+        (
+            "cycle",
+            vec![
+                "track", "target", "--parent", "loop", "--parent", "target", "--parent", "trunk",
+            ],
+            "creates a cycle",
+        ),
+        (
+            "incomplete",
+            vec!["track", "target", "--parent", "lonely"],
+            "must end at the trunk or an already tracked branch",
+        ),
+        (
+            "non-ancestor",
+            vec!["track", "target", "--parent", "unrelated"],
+            "is not an ancestor",
+        ),
+        (
+            "no-parent",
+            vec!["track", "target"],
+            "interactive selection requires a terminal",
+        ),
+    ];
+
+    for (name, args, diagnostic) in cases {
+        let checkout = fixture.root.join(format!("invalid-{name}"));
+        fixture.create_checkout(&checkout);
+        fixture.run_butter(&checkout, &["init", "trunk"]);
+        for branch in ["target", "occupied", "loop", "lonely", "occupant"] {
+            fixture.run_git(&checkout, &["branch", branch]);
+        }
+        if name == "occupied" {
+            let setup = fixture.run_butter(
+                &checkout,
+                &[
+                    "track", "occupant", "--parent", "occupied", "--parent", "trunk",
+                ],
+            );
+            assert!(
+                setup.status.success(),
+                "{}",
+                String::from_utf8_lossy(&setup.stderr)
+            );
+        }
+        if name == "non-ancestor" {
+            fixture.run_git(&checkout, &["checkout", "--orphan", "unrelated"]);
+            fixture.run_git(
+                &checkout,
+                &[
+                    "-c",
+                    "user.name=Butter Tests",
+                    "-c",
+                    "user.email=butter-tests@example.invalid",
+                    "commit",
+                    "--allow-empty",
+                    "--quiet",
+                    "-m",
+                    "unrelated",
+                ],
+            );
+        }
+        fixture.run_git(&checkout, &["checkout", "--quiet", "target"]);
+        let metadata = checkout.join(".git/butter-stacks");
+        let metadata_before = fs::read(&metadata).unwrap();
+        let refs_before = fixture.run_git(&checkout, &["show-ref"]).stdout;
+        let head_ref_before = fixture
+            .run_git(&checkout, &["symbolic-ref", "--quiet", "HEAD"])
+            .stdout;
+        let head_oid_before = fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout;
+        let reflog_before = fixture
+            .run_git(&checkout, &["reflog", "--all", "--format=%H %gD"])
+            .stdout;
+        let index_before = fs::read(checkout.join(".git/index")).unwrap();
+        let worktree_before = fixture
+            .run_git(&checkout, &["status", "--porcelain"])
+            .stdout;
+        let objects_before = fixture
+            .run_git(
+                &checkout,
+                &[
+                    "cat-file",
+                    "--batch-all-objects",
+                    "--batch-check=%(objectname)",
+                ],
+            )
+            .stdout;
+
+        let rejected = fixture.run_butter(&checkout, &args);
+
+        assert!(!rejected.status.success(), "{name}");
+        assert!(
+            String::from_utf8_lossy(&rejected.stderr).contains(diagnostic),
+            "{name}: {}",
+            String::from_utf8_lossy(&rejected.stderr)
+        );
+        assert_eq!(fs::read(&metadata).unwrap(), metadata_before, "{name}");
+        assert_eq!(
+            fixture.run_git(&checkout, &["show-ref"]).stdout,
+            refs_before,
+            "{name}"
+        );
+        assert_eq!(
+            fixture
+                .run_git(&checkout, &["symbolic-ref", "--quiet", "HEAD"])
+                .stdout,
+            head_ref_before,
+            "{name}"
+        );
+        assert_eq!(
+            fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout,
+            head_oid_before,
+            "{name}"
+        );
+        assert_eq!(
+            fixture
+                .run_git(&checkout, &["reflog", "--all", "--format=%H %gD"])
+                .stdout,
+            reflog_before,
+            "{name}"
+        );
+        assert_eq!(
+            fs::read(checkout.join(".git/index")).unwrap(),
+            index_before,
+            "{name}"
+        );
+        assert_eq!(
+            fixture
+                .run_git(&checkout, &["status", "--porcelain"])
+                .stdout,
+            worktree_before,
+            "{name}"
+        );
+        assert_eq!(
+            fixture
+                .run_git(
+                    &checkout,
+                    &[
+                        "cat-file",
+                        "--batch-all-objects",
+                        "--batch-check=%(objectname)"
+                    ],
+                )
+                .stdout,
+            objects_before,
+            "{name}"
+        );
+        assert!(!checkout.join(".git/butter-stacks.lock").exists(), "{name}");
+    }
+}
+
+#[test]
+fn local_track_same_tip_accepts_sha256_parent_and_cutoff() {
+    let fixture = Fixture::new();
+    let checkout = fixture.root.join("same-tip-sha256");
+    fs::create_dir(&checkout).expect("create sha256 checkout");
+    fixture.run_git(&checkout, &["init", "--quiet", "--object-format=sha256"]);
+    fixture.run_git(
+        &checkout,
+        &[
+            "-c",
+            "user.name=Butter Tests",
+            "-c",
+            "user.email=butter-tests@example.invalid",
+            "commit",
+            "--allow-empty",
+            "--quiet",
+            "-m",
+            "trunk",
+        ],
+    );
+    fixture.run_git(&checkout, &["branch", "-m", "trunk"]);
+    let trunk_oid = String::from_utf8(fixture.run_git(&checkout, &["rev-parse", "trunk"]).stdout)
+        .unwrap()
+        .trim()
+        .to_owned();
+    fixture.run_git(&checkout, &["branch", "parent"]);
+    fixture.run_git(&checkout, &["checkout", "--quiet", "parent"]);
+    fixture.run_git(
+        &checkout,
+        &[
+            "-c",
+            "user.name=Butter Tests",
+            "-c",
+            "user.email=butter-tests@example.invalid",
+            "commit",
+            "--allow-empty",
+            "--quiet",
+            "-m",
+            "parent",
+        ],
+    );
+    let setup = fixture.run_butter(&checkout, &["init", "trunk"]);
+    assert!(
+        setup.status.success(),
+        "{}",
+        String::from_utf8_lossy(&setup.stderr)
+    );
+    let setup = fixture.run_butter(&checkout, &["track", "parent", "--parent", "trunk"]);
+    assert!(
+        setup.status.success(),
+        "{}",
+        String::from_utf8_lossy(&setup.stderr)
+    );
+    fixture.run_git(&checkout, &["branch", "fresh"]);
+    fixture.run_git(&checkout, &["checkout", "--quiet", "fresh"]);
+    let shared_oid = String::from_utf8(fixture.run_git(&checkout, &["rev-parse", "fresh"]).stdout)
+        .unwrap()
+        .trim()
+        .to_owned();
+
+    let tracked = fixture.run_butter(&checkout, &["track", "fresh", "--parent", "parent"]);
+
+    assert!(
+        tracked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&tracked.stderr)
+    );
+    assert_eq!(trunk_oid.len(), 64);
+    assert_eq!(shared_oid.len(), 64);
+    assert_eq!(
+        fs::read_to_string(checkout.join(".git/butter-stacks")).unwrap(),
+        format!(
+            "butter-stacks-v0\nrefs/heads/trunk\nrefs/heads/fresh\trefs/heads/parent\t{shared_oid}\nrefs/heads/parent\trefs/heads/trunk\t{trunk_oid}\n"
+        )
+    );
+}
+
+#[test]
+fn local_track_same_tip_accepts_complete_equal_tip_chain() {
+    let fixture = Fixture::new();
+    let checkout = fixture.root.join("same-tip-chain");
+    fixture.create_checkout(&checkout);
+    let setup = fixture.run_butter(&checkout, &["init", "trunk"]);
+    assert!(
+        setup.status.success(),
+        "{}",
+        String::from_utf8_lossy(&setup.stderr)
+    );
+    fixture.run_git(&checkout, &["branch", "topic"]);
+    fixture.run_git(&checkout, &["branch", "same-tip"]);
+    let tip = String::from_utf8(fixture.run_git(&checkout, &["rev-parse", "trunk"]).stdout)
+        .unwrap()
+        .trim()
+        .to_owned();
+
+    let tracked = fixture.run_butter(
+        &checkout,
+        &[
+            "track", "topic", "--parent", "same-tip", "--parent", "trunk",
+        ],
+    );
+
+    assert!(
+        tracked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&tracked.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(checkout.join(".git/butter-stacks")).unwrap(),
+        format!(
+            "butter-stacks-v0\nrefs/heads/trunk\nrefs/heads/same-tip\trefs/heads/trunk\t{tip}\nrefs/heads/topic\trefs/heads/same-tip\t{tip}\n"
+        )
+    );
+}
+
+#[test]
+fn local_track_explicit_chain_uses_cutoffs_and_shared_worktree_metadata() {
+    let fixture = Fixture::new();
+    let checkout = fixture.root.join("explicit-stack");
+    fixture.create_checkout(&checkout);
+    fixture.run_butter(&checkout, &["init", "trunk"]);
+    fixture.run_git(&checkout, &["branch", "middle"]);
+    fixture.run_git(&checkout, &["checkout", "--quiet", "middle"]);
+    fixture.run_git(
+        &checkout,
+        &[
+            "-c",
+            "user.name=Butter Tests",
+            "-c",
+            "user.email=butter-tests@example.invalid",
+            "commit",
+            "--allow-empty",
+            "--quiet",
+            "-m",
+            "middle",
+        ],
+    );
+    let middle_oid = String::from_utf8(fixture.run_git(&checkout, &["rev-parse", "middle"]).stdout)
+        .unwrap()
+        .trim()
+        .to_owned();
+    fixture.run_git(&checkout, &["branch", "topic"]);
+    fixture.run_git(&checkout, &["checkout", "--quiet", "topic"]);
+    fixture.run_git(
+        &checkout,
+        &[
+            "-c",
+            "user.name=Butter Tests",
+            "-c",
+            "user.email=butter-tests@example.invalid",
+            "commit",
+            "--allow-empty",
+            "--quiet",
+            "-m",
+            "topic",
+        ],
+    );
+    fixture.run_git(&checkout, &["branch", "sibling", "topic"]);
+    fixture.run_git(&checkout, &["checkout", "--quiet", "sibling"]);
+    fixture.run_git(
+        &checkout,
+        &[
+            "-c",
+            "user.name=Butter Tests",
+            "-c",
+            "user.email=butter-tests@example.invalid",
+            "commit",
+            "--allow-empty",
+            "--quiet",
+            "-m",
+            "sibling",
+        ],
+    );
+    fixture.run_git(&checkout, &["checkout", "--quiet", "trunk"]);
+    fixture.run_git(
+        &checkout,
+        &[
+            "-c",
+            "user.name=Butter Tests",
+            "-c",
+            "user.email=butter-tests@example.invalid",
+            "commit",
+            "--allow-empty",
+            "--quiet",
+            "-m",
+            "independent trunk advance",
+        ],
+    );
+    let trunk_oid = String::from_utf8(fixture.run_git(&checkout, &["rev-parse", "trunk"]).stdout)
+        .unwrap()
+        .trim()
+        .to_owned();
+    let trunk_merge_bases = String::from_utf8(
+        fixture
+            .run_git(&checkout, &["merge-base", "--all", "middle", "trunk"])
+            .stdout,
+    )
+    .unwrap();
+    let mut trunk_merge_bases = trunk_merge_bases.lines();
+    let trunk_cutoff_oid = trunk_merge_bases.next().unwrap().to_owned();
+    assert!(trunk_merge_bases.next().is_none());
+    assert_ne!(trunk_oid, trunk_cutoff_oid);
+    fixture.run_git(&checkout, &["checkout", "--quiet", "topic"]);
+    let topic_oid = String::from_utf8(fixture.run_git(&checkout, &["rev-parse", "topic"]).stdout)
+        .unwrap()
+        .trim()
+        .to_owned();
+    let linked = fixture.root.join("middle-linked");
+    fixture.run_git(
+        &checkout,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            linked.to_str().expect("UTF-8 linked worktree path"),
+            "middle",
+        ],
+    );
+    let refs_before = fixture.run_git(&checkout, &["show-ref"]).stdout;
+    let checkout_head_before = fixture
+        .run_git(&checkout, &["symbolic-ref", "--quiet", "HEAD"])
+        .stdout;
+    let linked_head_before = fixture
+        .run_git(&linked, &["symbolic-ref", "--quiet", "HEAD"])
+        .stdout;
+    let index_before = fs::read(checkout.join(".git/index")).unwrap();
+    let working_file = checkout.join("unmodified-working-file.txt");
+    fs::write(&working_file, "keep this file\n").unwrap();
+    let working_bytes = fs::read(&working_file).unwrap();
+    let metadata = checkout.join(".git/butter-stacks");
+    let initial_metadata = fs::read(&metadata).unwrap();
+
+    let short_chain = fixture.run_butter(&checkout, &["track", "topic", "--parent", "middle"]);
+    assert!(!short_chain.status.success());
+    assert_eq!(fs::read(&metadata).unwrap(), initial_metadata);
+    let missing_target = fixture.run_butter(&checkout, &["track", "missing", "--parent", "trunk"]);
+    assert!(!missing_target.status.success());
+    assert_eq!(fs::read(&metadata).unwrap(), initial_metadata);
+
+    let tracked = fixture.run_butter(
+        &checkout,
+        &["track", "--parent", "middle", "--parent", "trunk"],
+    );
+
+    assert!(
+        tracked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&tracked.stderr)
+    );
+    let expected = format!(
+        "butter-stacks-v0\nrefs/heads/trunk\nrefs/heads/middle\trefs/heads/trunk\t{trunk_cutoff_oid}\nrefs/heads/topic\trefs/heads/middle\t{middle_oid}\n"
+    );
+    assert_eq!(fs::read_to_string(&metadata).unwrap(), expected);
+    assert_eq!(
+        fixture.run_git(&checkout, &["show-ref"]).stdout,
+        refs_before
+    );
+    assert_eq!(fs::read(checkout.join(".git/index")).unwrap(), index_before);
+    assert_eq!(fs::read(&working_file).unwrap(), working_bytes);
+    assert_eq!(
+        fixture
+            .run_git(&checkout, &["symbolic-ref", "--quiet", "HEAD"])
+            .stdout,
+        checkout_head_before
+    );
+    assert_eq!(
+        fixture
+            .run_git(&linked, &["symbolic-ref", "--quiet", "HEAD"])
+            .stdout,
+        linked_head_before
+    );
+    assert_eq!(
+        String::from_utf8(fixture.run_git(&checkout, &["rev-parse", "topic"]).stdout)
+            .unwrap()
+            .trim(),
+        topic_oid
+    );
+    let linked_read = fixture.run_butter(&linked, &["track", "topic"]);
+    assert!(linked_read.status.success());
+    assert_eq!(fs::read_to_string(&metadata).unwrap(), expected);
+
+    let fork = fixture.run_butter(
+        &checkout,
+        &[
+            "track", "sibling", "--parent", "middle", "--parent", "trunk",
+        ],
+    );
+    assert!(!fork.status.success());
+    assert!(String::from_utf8_lossy(&fork.stderr).contains("already has a child"));
+    assert_eq!(fs::read_to_string(&metadata).unwrap(), expected);
+    let tracked_against_anchor =
+        fixture.run_butter(&checkout, &["track", "sibling", "--parent", "topic"]);
+    assert!(
+        tracked_against_anchor.status.success(),
+        "{}",
+        String::from_utf8_lossy(&tracked_against_anchor.stderr)
+    );
+    let expected_with_sibling = format!(
+        "butter-stacks-v0\nrefs/heads/trunk\nrefs/heads/middle\trefs/heads/trunk\t{trunk_cutoff_oid}\nrefs/heads/sibling\trefs/heads/topic\t{topic_oid}\nrefs/heads/topic\trefs/heads/middle\t{middle_oid}\n"
+    );
+    assert_eq!(
+        fs::read_to_string(&metadata).unwrap(),
+        expected_with_sibling
+    );
+    fixture.run_git(&checkout, &["branch", "independent", "trunk"]);
+    let independent_root =
+        fixture.run_butter(&checkout, &["track", "independent", "--parent", "trunk"]);
+    assert!(
+        independent_root.status.success(),
+        "{}",
+        String::from_utf8_lossy(&independent_root.stderr)
+    );
+    let expected_with_root = format!(
+        "butter-stacks-v0\nrefs/heads/trunk\nrefs/heads/independent\trefs/heads/trunk\t{trunk_oid}\nrefs/heads/middle\trefs/heads/trunk\t{trunk_cutoff_oid}\nrefs/heads/sibling\trefs/heads/topic\t{topic_oid}\nrefs/heads/topic\trefs/heads/middle\t{middle_oid}\n"
+    );
+    assert_eq!(fs::read_to_string(&metadata).unwrap(), expected_with_root);
+
+    fixture.run_git(
+        &linked,
+        &[
+            "-c",
+            "user.name=Butter Tests",
+            "-c",
+            "user.email=butter-tests@example.invalid",
+            "commit",
+            "--allow-empty",
+            "--quiet",
+            "-m",
+            "advance parent independently",
+        ],
+    );
+    let moved_middle = String::from_utf8(fixture.run_git(&linked, &["rev-parse", "middle"]).stdout)
+        .unwrap()
+        .trim()
+        .to_owned();
+    let refs_after_parent_move = fixture.run_git(&checkout, &["show-ref"]).stdout;
+    let repeated = fixture.run_butter(&checkout, &["track", "topic"]);
+    assert!(repeated.status.success());
+    assert_eq!(fs::read_to_string(&metadata).unwrap(), expected_with_root);
+    assert_ne!(moved_middle, middle_oid);
+    assert_eq!(
+        fixture.run_git(&checkout, &["show-ref"]).stdout,
+        refs_after_parent_move
+    );
+}
+
+#[test]
+fn local_track_explicit_detached_and_equal_tip_trunk_are_supported() {
+    let fixture = Fixture::new();
+    let checkout = fixture.root.join("detached-equal-tip");
+    fixture.create_checkout(&checkout);
+    fixture.run_butter(&checkout, &["init", "trunk"]);
+    fixture.run_git(&checkout, &["branch", "topic"]);
+    fixture.run_git(&checkout, &["checkout", "--detach", "--quiet", "topic"]);
+    let tip = String::from_utf8(fixture.run_git(&checkout, &["rev-parse", "topic"]).stdout)
+        .unwrap()
+        .trim()
+        .to_owned();
+    let refs_before = fixture.run_git(&checkout, &["show-ref"]).stdout;
+    let head_before = fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout;
+
+    let tracked = fixture.run_butter(&checkout, &["track", "topic", "--parent", "trunk"]);
+
+    assert!(
+        tracked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&tracked.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(checkout.join(".git/butter-stacks")).unwrap(),
+        format!("butter-stacks-v0\nrefs/heads/trunk\nrefs/heads/topic\trefs/heads/trunk\t{tip}\n")
+    );
+    assert_eq!(
+        fixture.run_git(&checkout, &["show-ref"]).stdout,
+        refs_before
+    );
+    assert_eq!(
+        fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout,
+        head_before
+    );
+    let detached_default = fixture.run_butter(&checkout, &["track"]);
+    assert!(!detached_default.status.success());
+    assert!(String::from_utf8_lossy(&detached_default.stderr).contains("detached HEAD"));
+}
+
+#[test]
+fn local_track_rejects_invalid_explicit_edges_without_writing() {
+    let fixture = Fixture::new();
+    let checkout = fixture.root.join("invalid-explicit-edges");
+    fixture.create_checkout(&checkout);
+    fixture.run_git(&checkout, &["branch", "topic"]);
+    fixture.run_git(&checkout, &["branch", "same-tip"]);
+    fixture.run_git(&checkout, &["checkout", "--orphan", "unrelated"]);
+    fixture.run_git(
+        &checkout,
+        &[
+            "-c",
+            "user.name=Butter Tests",
+            "-c",
+            "user.email=butter-tests@example.invalid",
+            "commit",
+            "--allow-empty",
+            "--quiet",
+            "-m",
+            "unrelated",
+        ],
+    );
+    fixture.run_git(&checkout, &["checkout", "--quiet", "topic"]);
+    fixture.run_butter(&checkout, &["init", "trunk"]);
+    let metadata = checkout.join(".git/butter-stacks");
+    let before = fs::read(&metadata).unwrap();
+
+    for args in [
+        vec!["track", "topic", "--parent"],
+        vec!["track", "topic", "--parent", "topic"],
+        vec!["track", "topic", "--parent", "unrelated"],
+        vec!["track", "topic~1", "--parent", "trunk"],
+        vec!["track", "topic", "--parent", "trunk", "--parent", "middle"],
+        vec!["track", "topic", "--parent", "trunk", "--parent", "trunk"],
+    ] {
+        let output = fixture.run_butter(&checkout, &args);
+        assert!(!output.status.success(), "{args:?}");
+        assert_eq!(fs::read(&metadata).unwrap(), before, "{args:?}");
+    }
+    let trunk_noop = fixture.run_butter(&checkout, &["track", "trunk"]);
+    assert!(trunk_noop.status.success());
+    assert_eq!(fs::read(&metadata).unwrap(), before);
+}
+
+#[test]
+fn local_track_refuses_malformed_and_stale_stored_rows_without_repair() {
+    let fixture = Fixture::new();
+    let checkout = fixture.root.join("invalid-stored-rows");
+    fixture.create_checkout(&checkout);
+    fixture.run_git(&checkout, &["branch", "topic"]);
+    fixture.run_git(&checkout, &["branch", "middle"]);
+    fixture.run_git(&checkout, &["branch", "other"]);
+    fixture.run_git(&checkout, &["checkout", "--quiet", "other"]);
+    fixture.run_git(
+        &checkout,
+        &[
+            "-c",
+            "user.name=Butter Tests",
+            "-c",
+            "user.email=butter-tests@example.invalid",
+            "commit",
+            "--allow-empty",
+            "--quiet",
+            "-m",
+            "other",
+        ],
+    );
+    fixture.run_butter(&checkout, &["init", "trunk"]);
+    let trunk_oid = String::from_utf8(fixture.run_git(&checkout, &["rev-parse", "trunk"]).stdout)
+        .unwrap()
+        .trim()
+        .to_owned();
+    let other_oid = String::from_utf8(fixture.run_git(&checkout, &["rev-parse", "other"]).stdout)
+        .unwrap()
+        .trim()
+        .to_owned();
+    let metadata = checkout.join(".git/butter-stacks");
+    for invalid in [
+        "butter-stacks-v0\nrefs/heads/trunk\nmalformed\n".to_owned(),
+        format!(
+            "butter-stacks-v0\nrefs/heads/trunk\nrefs/heads/topic\trefs/heads/trunk\t{}\n",
+            "0".repeat(trunk_oid.len())
+        ),
+        format!(
+            "butter-stacks-v0\nrefs/heads/trunk\nrefs/heads/topic\trefs/heads/trunk\t{other_oid}\n"
+        ),
+        format!(
+            "butter-stacks-v0\nrefs/heads/trunk\nrefs/heads/topic\trefs/heads/missing\t{trunk_oid}\n"
+        ),
+        format!(
+            "butter-stacks-v0\nrefs/heads/trunk\nrefs/heads/middle\trefs/heads/trunk\t{trunk_oid}\nrefs/heads/other\trefs/heads/middle\t{trunk_oid}\nrefs/heads/topic\trefs/heads/middle\t{trunk_oid}\n"
+        ),
+        format!(
+            "butter-stacks-v0\nrefs/heads/trunk\nrefs/heads/other\trefs/heads/topic\t{trunk_oid}\nrefs/heads/topic\trefs/heads/other\t{trunk_oid}\n"
+        ),
+    ] {
+        fs::write(&metadata, &invalid).expect("write invalid fixture metadata");
+        let rejected = fixture.run_butter(&checkout, &["track", "topic"]);
+        assert!(!rejected.status.success());
+        assert_eq!(fs::read_to_string(&metadata).unwrap(), invalid);
+    }
+}
+
+#[test]
+fn local_track_accepts_sha256_storage_cutoffs() {
+    let fixture = Fixture::new();
+    let checkout = fixture.root.join("sha256-checkout");
+    fs::create_dir(&checkout).expect("create sha256 checkout");
+    fixture.run_git(&checkout, &["init", "--quiet", "--object-format=sha256"]);
+    fixture.run_git(
+        &checkout,
+        &[
+            "-c",
+            "user.name=Butter Tests",
+            "-c",
+            "user.email=butter-tests@example.invalid",
+            "commit",
+            "--allow-empty",
+            "--quiet",
+            "-m",
+            "sha256 trunk",
+        ],
+    );
+    fixture.run_git(&checkout, &["branch", "-m", "trunk"]);
+    fixture.run_git(&checkout, &["branch", "topic"]);
+    fixture.run_git(&checkout, &["checkout", "--quiet", "topic"]);
+    fixture.run_git(
+        &checkout,
+        &[
+            "-c",
+            "user.name=Butter Tests",
+            "-c",
+            "user.email=butter-tests@example.invalid",
+            "commit",
+            "--allow-empty",
+            "--quiet",
+            "-m",
+            "sha256 topic",
+        ],
+    );
+    fixture.run_butter(&checkout, &["init", "trunk"]);
+
+    let tracked = fixture.run_butter(&checkout, &["track", "topic", "--parent", "trunk"]);
+
+    assert!(
+        tracked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&tracked.stderr)
+    );
+    let metadata = fs::read_to_string(checkout.join(".git/butter-stacks")).unwrap();
+    let cutoff = metadata
+        .lines()
+        .nth(2)
+        .unwrap()
+        .rsplit('\t')
+        .next()
+        .unwrap();
+    assert_eq!(cutoff.len(), 64);
+    assert!(cutoff.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    assert_eq!(
+        cutoff,
+        String::from_utf8(fixture.run_git(&checkout, &["rev-parse", "trunk"]).stdout)
+            .unwrap()
+            .trim()
+    );
+}
+
+#[test]
+fn local_track_isolates_inherited_common_dir_from_a_second_repository() {
+    let fixture = Fixture::new();
+    let other = fixture.root.join("other-repository");
+    fixture.create_checkout(&other);
+    fixture.run_butter(&other, &["init", "trunk"]);
+    let other_metadata = other.join(".git/butter-stacks");
+    let other_bytes = fs::read(&other_metadata).unwrap();
+
+    for is_combined_override in [false, true] {
+        let checkout = fixture.root.join(if is_combined_override {
+            "primary-combined"
+        } else {
+            "primary-common-only"
+        });
+        fixture.create_checkout(&checkout);
+        fixture.run_git(&checkout, &["branch", "topic"]);
+        fixture.run_butter(&checkout, &["init", "trunk"]);
+        let common_dir = checkout.join(".git");
+        let mut command = Command::new(env!("CARGO_BIN_EXE_butter"));
+        command
+            .args(["track", "topic", "--parent", "trunk"])
+            .current_dir(&checkout)
+            .env_clear()
+            .env("PATH", &fixture.path)
+            .env("HOME", &fixture.home)
+            .env("TMPDIR", &fixture.root)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_COMMON_DIR", other.join(".git"));
+        if is_combined_override {
+            command
+                .env("GIT_DIR", other.join(".git"))
+                .env("GIT_WORK_TREE", &other)
+                .env("GIT_INDEX_FILE", other.join(".git/index"));
+        }
+        let tracked = command.output().expect("run with controlled selectors");
+
+        assert!(
+            tracked.status.success(),
+            "{}",
+            String::from_utf8_lossy(&tracked.stderr)
+        );
+        assert_eq!(
+            fs::read_to_string(common_dir.join("butter-stacks"))
+                .unwrap()
+                .lines()
+                .count(),
+            3
+        );
+        assert_eq!(fs::read(&other_metadata).unwrap(), other_bytes);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn local_track_refuses_a_selected_parent_ref_moved_during_tracking() {
+    let fixture = Fixture::new();
+    let checkout = fixture.root.join("stale-explicit-parent");
+    fixture.create_checkout(&checkout);
+    fixture.run_git(&checkout, &["branch", "middle"]);
+    fixture.run_git(&checkout, &["checkout", "--quiet", "middle"]);
+    fixture.run_git(
+        &checkout,
+        &[
+            "-c",
+            "user.name=Butter Tests",
+            "-c",
+            "user.email=butter-tests@example.invalid",
+            "commit",
+            "--allow-empty",
+            "--quiet",
+            "-m",
+            "middle",
+        ],
+    );
+    fixture.run_git(&checkout, &["branch", "topic"]);
+    fixture.run_git(&checkout, &["checkout", "--quiet", "topic"]);
+    fixture.run_git(
+        &checkout,
+        &[
+            "-c",
+            "user.name=Butter Tests",
+            "-c",
+            "user.email=butter-tests@example.invalid",
+            "commit",
+            "--allow-empty",
+            "--quiet",
+            "-m",
+            "topic",
+        ],
+    );
+    let middle_oid = String::from_utf8(fixture.run_git(&checkout, &["rev-parse", "middle"]).stdout)
+        .unwrap()
+        .trim()
+        .to_owned();
+    let trunk_oid = String::from_utf8(fixture.run_git(&checkout, &["rev-parse", "trunk"]).stdout)
+        .unwrap()
+        .trim()
+        .to_owned();
+    fixture.run_butter(&checkout, &["init", "trunk"]);
+    let metadata = checkout.join(".git/butter-stacks");
+    let before = fs::read(&metadata).unwrap();
+
+    let shim_dir = fixture.root.join("stale-parent-git-shim");
+    fs::create_dir(&shim_dir).expect("create controlled Git shim directory");
+    let real_git = std::env::split_paths(&fixture.path)
+        .map(|directory| directory.join("git"))
+        .find(|candidate| candidate.is_file())
+        .expect("find real Git executable in test PATH");
+    let marker = fixture.root.join("stale-parent-git-shim-marker");
+    let script = format!(
+        "#!/bin/sh\n\
+         if [ \"$1\" = show-ref ] && [ \"$2\" = --verify ] && [ \"$3\" = --hash ] && [ \"$4\" = refs/heads/middle ] && [ ! -e {marker} ]; then\n\
+           output=$({real_git} \"$@\") || exit $?\n\
+           printf '%s\\n' \"$output\"\n\
+           {real_git} update-ref refs/heads/middle {trunk_oid} \"$output\" || exit $?\n\
+           : > {marker}\n\
+           exit 0\n\
+         fi\n\
+         exec {real_git} \"$@\"\n",
+        marker = shell_quote(marker.as_os_str()),
+        real_git = shell_quote(real_git.as_os_str()),
+        trunk_oid = shell_quote(OsStr::new(&trunk_oid)),
+    );
+    let shim = shim_dir.join("git");
+    fs::write(&shim, script).expect("write narrow Git PATH shim");
+    let mut permissions = fs::metadata(&shim).unwrap().permissions();
+    permissions.set_mode(0o700);
+    fs::set_permissions(&shim, permissions).expect("make Git shim executable");
+
+    let raced = fixture.run_butter_with_path(
+        &checkout,
+        &["track", "topic", "--parent", "middle", "--parent", "trunk"],
+        shim_dir.as_os_str(),
+    );
+
+    assert!(
+        marker.exists(),
+        "shim must move selected parent after observation"
+    );
+    assert!(!raced.status.success());
+    assert!(String::from_utf8_lossy(&raced.stderr).contains("stale"));
+    assert_eq!(fs::read(&metadata).unwrap(), before);
+    assert_eq!(
+        String::from_utf8(
+            fixture
+                .run_git(&checkout, &["rev-parse", "refs/heads/middle"])
+                .stdout
+        )
+        .unwrap()
+        .trim(),
+        trunk_oid
+    );
+    assert_ne!(middle_oid, trunk_oid);
+}
+
+#[test]
+fn local_track_rejects_missing_and_multiple_trunk_merge_bases() {
+    let fixture = Fixture::new();
+    let checkout = fixture.root.join("no-merge-base");
+    fixture.create_checkout(&checkout);
+    fixture.run_git(&checkout, &["branch", "topic"]);
+    fixture.run_git(&checkout, &["checkout", "--orphan", "unrelated"]);
+    fixture.run_git(
+        &checkout,
+        &[
+            "-c",
+            "user.name=Butter Tests",
+            "-c",
+            "user.email=butter-tests@example.invalid",
+            "commit",
+            "--allow-empty",
+            "--quiet",
+            "-m",
+            "unrelated trunk",
+        ],
+    );
+    let unrelated_oid = String::from_utf8(
+        fixture
+            .run_git(&checkout, &["rev-parse", "unrelated"])
+            .stdout,
+    )
+    .unwrap()
+    .trim()
+    .to_owned();
+    fixture.run_git(
+        &checkout,
+        &["update-ref", "refs/heads/trunk", &unrelated_oid],
+    );
+    fixture.run_butter(&checkout, &["init", "trunk"]);
+    let metadata = checkout.join(".git/butter-stacks");
+    let before = fs::read(&metadata).unwrap();
+    let rejected = fixture.run_butter(&checkout, &["track", "topic", "--parent", "trunk"]);
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("exactly one merge base"));
+    assert_eq!(fs::read(&metadata).unwrap(), before);
+
+    let checkout = fixture.root.join("multiple-merge-bases");
+    fixture.create_checkout(&checkout);
+    fixture.run_git(&checkout, &["branch", "left"]);
+    fixture.run_git(&checkout, &["checkout", "--quiet", "left"]);
+    fixture.run_git(
+        &checkout,
+        &[
+            "-c",
+            "user.name=Butter Tests",
+            "-c",
+            "user.email=butter-tests@example.invalid",
+            "commit",
+            "--allow-empty",
+            "--quiet",
+            "-m",
+            "left",
+        ],
+    );
+    fixture.run_git(&checkout, &["branch", "left-tip"]);
+    fixture.run_git(&checkout, &["checkout", "--quiet", "trunk"]);
+    fixture.run_git(&checkout, &["branch", "right"]);
+    fixture.run_git(&checkout, &["checkout", "--quiet", "right"]);
+    fixture.run_git(
+        &checkout,
+        &[
+            "-c",
+            "user.name=Butter Tests",
+            "-c",
+            "user.email=butter-tests@example.invalid",
+            "commit",
+            "--allow-empty",
+            "--quiet",
+            "-m",
+            "right",
+        ],
+    );
+    fixture.run_git(&checkout, &["checkout", "--quiet", "left"]);
+    fixture.run_git(
+        &checkout,
+        &[
+            "-c",
+            "user.name=Butter Tests",
+            "-c",
+            "user.email=butter-tests@example.invalid",
+            "merge",
+            "--no-ff",
+            "--quiet",
+            "-m",
+            "left merges right",
+            "right",
+        ],
+    );
+    fixture.run_git(&checkout, &["checkout", "--quiet", "right"]);
+    fixture.run_git(
+        &checkout,
+        &[
+            "-c",
+            "user.name=Butter Tests",
+            "-c",
+            "user.email=butter-tests@example.invalid",
+            "merge",
+            "--no-ff",
+            "--quiet",
+            "-m",
+            "right merges original left",
+            "left-tip",
+        ],
+    );
+    let right_oid = String::from_utf8(fixture.run_git(&checkout, &["rev-parse", "right"]).stdout)
+        .unwrap()
+        .trim()
+        .to_owned();
+    fixture.run_git(&checkout, &["update-ref", "refs/heads/trunk", &right_oid]);
+    let merge_bases = fixture.run_git(&checkout, &["merge-base", "--all", "left", "trunk"]);
+    assert_eq!(
+        String::from_utf8(merge_bases.stdout)
+            .unwrap()
+            .lines()
+            .count(),
+        2
+    );
+    fixture.run_butter(&checkout, &["init", "trunk"]);
+    let metadata = checkout.join(".git/butter-stacks");
+    let before = fs::read(&metadata).unwrap();
+    let rejected = fixture.run_butter(&checkout, &["track", "left", "--parent", "trunk"]);
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("exactly one merge base"));
+    assert_eq!(fs::read(&metadata).unwrap(), before);
+}
+
+#[test]
+fn local_track_reports_missing_setup_and_noninteractive_parent_syntax() {
+    let fixture = Fixture::new();
+    let checkout = fixture.root.join("track-diagnostics");
+    fixture.create_checkout(&checkout);
+    fixture.run_git(&checkout, &["branch", "topic"]);
+    let not_initialized = fixture.run_butter(&checkout, &["track", "topic", "--parent", "trunk"]);
+    assert!(!not_initialized.status.success());
+    assert!(String::from_utf8_lossy(&not_initialized.stderr).contains("butter init <local-trunk>"));
+    assert!(!checkout.join(".git/butter-stacks").exists());
+
+    fixture.run_butter(&checkout, &["init", "trunk"]);
+    let no_parents = fixture.run_butter(&checkout, &["track", "topic"]);
+    assert!(!no_parents.status.success());
+    assert!(String::from_utf8_lossy(&no_parents.stderr).contains("--parent <parent>"));
+    assert_eq!(
+        fs::read_to_string(checkout.join(".git/butter-stacks")).unwrap(),
+        "butter-stacks-v0\nrefs/heads/trunk\n"
+    );
+
+    let outside = fixture.run_butter(&fixture.root, &["track", "topic", "--parent", "trunk"]);
+    assert!(!outside.status.success());
+    assert!(String::from_utf8_lossy(&outside.stderr).contains("not inside a Git working tree"));
 }
 
 #[cfg(unix)]
