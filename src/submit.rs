@@ -15,7 +15,7 @@ const USAGE: &str = "Usage: bs submit [--stack] [--dry-run]
 Publish GitHub PRs through the current tracked branch. --stack adds its descendants.
 --dry-run previews changes using authenticated gh reads without pushing or writing.";
 
-pub(super) fn run(args: &[String]) -> Result<()> {
+pub(super) fn run(args: &[String], invocation: &mut crate::Invocation) -> Result<()> {
     let (mut include_descendants, mut preview) = (false, false);
     for arg in args {
         match arg.as_str() {
@@ -26,7 +26,7 @@ pub(super) fn run(args: &[String]) -> Result<()> {
     }
     git::require_supported_version()?;
     let retry = format!("bs submit {}", args.join(" "));
-    submit(include_descendants, preview).map_err(|error| {
+    submit(include_descendants, preview, invocation).map_err(|error| {
         format!(
             "{error}\nResolve the issue and rerun `{}`.",
             retry.trim_end()
@@ -54,7 +54,11 @@ enum PullAction {
     },
 }
 
-fn submit(include_descendants: bool, preview: bool) -> Result<()> {
+fn submit(
+    include_descendants: bool,
+    preview: bool,
+    invocation: &mut crate::Invocation,
+) -> Result<()> {
     create::ensure_no_operation_files()?;
     let current = run_git(&["symbolic-ref", "--quiet", "--no-recurse", "HEAD"])
         .map_err(|_| "switch to a tracked branch before submitting")?;
@@ -82,7 +86,11 @@ fn submit(include_descendants: bool, preview: bool) -> Result<()> {
         &upstream.base,
         &gh,
     )?;
-    let output = output::Output::stdout(preview);
+    let output = if invocation.quiet && !preview {
+        output::Output::plain()
+    } else {
+        output::Output::stdout(preview)
+    };
     if preview {
         println!("{}", output.header(&upstream.remote));
     }
@@ -90,8 +98,10 @@ fn submit(include_descendants: bool, preview: bool) -> Result<()> {
         let entry = &mut entries[layer.index];
         if !preview {
             entry.number = Some(layer.publish(&gh, &upstream.remote)?);
+            invocation.completed(output.result(layer, gh.repo, entry.number));
+        } else {
+            println!("{}", output.result(layer, gh.repo, entry.number));
         }
-        println!("{}", output.result(layer, gh.repo, entry.number));
     }
     for layer in &layers {
         let Some(number) = entries[layer.index].number else {
@@ -106,6 +116,9 @@ fn submit(include_descendants: bool, preview: bool) -> Result<()> {
         let body = github::navigation(&entries, layer.index);
         if existing.as_ref().is_none_or(|comment| comment.body != body) {
             gh.write_comment(number, existing.as_ref(), &body)?;
+            if invocation.quiet {
+                invocation.completed(format_args!("Wrote navigation comment for #{number}"));
+            }
         }
     }
     Ok(())

@@ -10,13 +10,13 @@ const LOCK: &str = "butter-stacks.lock";
 const USAGE: &str = "Usage: bs untrack [<branch> | --missing] [--dry-run]";
 type Result<T> = std::result::Result<T, String>;
 
-enum Selection {
+pub(super) enum Selection {
     Missing,
     Current,
     Named(String),
 }
 
-fn parse_args(args: &[String]) -> Result<(Selection, bool)> {
+pub(super) fn parse_args(args: &[String]) -> Result<(Selection, bool)> {
     let mut selection = Selection::Current;
     let mut dry_run = false;
     let mut words = args.iter();
@@ -140,7 +140,7 @@ pub(super) fn occupied_branches(allow_current: bool) -> Result<Vec<Vec<u8>>> {
     Ok(occupied)
 }
 
-pub(super) fn run(args: &[String]) -> Result<()> {
+pub(super) fn run(args: &[String], invocation: &crate::Invocation) -> Result<()> {
     let (selection, dry_run) = parse_args(args)?;
     git::require_supported_version()?;
     if git::run_git(&["rev-parse", "--is-inside-work-tree"])?.trim() != "true" {
@@ -183,7 +183,9 @@ pub(super) fn run(args: &[String]) -> Result<()> {
     };
     let selected = build_plan()?;
     if selected.is_empty() {
-        println!("No missing tracked branches.");
+        if dry_run || !invocation.quiet {
+            println!("No missing tracked branches.");
+        }
         return Ok(());
     }
     let mut retained = state.clone();
@@ -214,6 +216,8 @@ pub(super) fn run(args: &[String]) -> Result<()> {
     } else {
         "Untracked"
     };
-    print!("{heading}:\n{}", stack::bullets(&selected));
+    if dry_run || !invocation.quiet {
+        print!("{heading}:\n{}", stack::bullets(&selected));
+    }
     Ok(())
 }

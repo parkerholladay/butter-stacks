@@ -8,13 +8,13 @@ use std::{
 
 const SHELLS: [&str; 4] = ["bash", "zsh", "fish", "powershell"];
 
-pub(super) fn run(args: &[String]) -> Result<(), String> {
+pub(super) fn run(args: &[String], invocation: &crate::Invocation) -> Result<(), String> {
     const USAGE: &str = "Usage: bs completion <bash|zsh|fish|powershell> [--print]
 Install completion in .bashrc, .zshrc, fish/completions/bs.fish,
 or $PROFILE.CurrentUserAllHosts (PowerShell 7.3+).
 Use --print to output the script without changing any files.";
     match args {
-        [shell] if SHELLS.contains(&shell.as_str()) => install(shell)?,
+        [shell] if SHELLS.contains(&shell.as_str()) => install(shell, invocation)?,
         [shell, flag] if flag == "--print" => {
             let script = match shell.as_str() {
                 "bash" => include_str!("completion.bash"),
@@ -60,7 +60,7 @@ fn discover_powershell_profile() -> Result<PathBuf, String> {
     Ok(path.into())
 }
 
-fn install(shell: &str) -> Result<(), String> {
+fn install(shell: &str, invocation: &crate::Invocation) -> Result<(), String> {
     let home = || get_directory("HOME");
     let missing = "set HOME to your home directory before installing shell completion";
     let (name, rc, loader) = match shell {
@@ -110,10 +110,10 @@ fn install(shell: &str) -> Result<(), String> {
     } else {
         "already installed"
     };
-    println!(
+    invocation.status(format_args!(
         "{name} completion {status} in {}. Open a new {name} session to use it.",
         target.display()
-    );
+    ));
     Ok(())
 }
 
@@ -185,14 +185,29 @@ pub(super) fn print_candidates(words: &[String]) {
     let Some((prefix, previous)) = words.split_last() else {
         return;
     };
-    let options = options(previous);
+    let Ok((invocation, previous)) = crate::Invocation::parse(previous.to_vec()) else {
+        return;
+    };
+    let mut options = Vec::new();
+    if let Some(local) = options_for_command(&previous) {
+        options = local;
+        if !invocation.quiet {
+            options.extend(["-q", "--quiet"]);
+        }
+        if !invocation.no_interactive {
+            options.push("--no-interactive");
+        }
+        if !invocation.no_color {
+            options.push("--no-color");
+        }
+    }
     for option in &options {
         if option.starts_with(prefix) {
             println!("{option}");
         }
     }
     if !prefix.starts_with('-')
-        && let Ok(names) = branches(previous)
+        && let Ok(names) = branches(&previous)
     {
         for name in names {
             if name.starts_with(prefix)
@@ -217,59 +232,85 @@ fn get_literal_branch_args(args: &[String]) -> Option<&[String]> {
     }
 }
 
-fn options(previous: &[String]) -> Vec<&'static str> {
+// None means no options, including globals (e.g. a pending value or literal tail).
+fn options_for_command(previous: &[String]) -> Option<Vec<&'static str>> {
     let Some((command, args)) = previous.split_first() else {
-        return help::names()
-            .chain(["--help", "-h", "--version", "-V"])
-            .collect();
+        return Some(
+            help::names()
+                .chain(["--help", "-h", "--version", "-V"])
+                .collect(),
+        );
     };
+    if previous.iter().any(|arg| arg == "--") {
+        return None;
+    }
+    if matches!(command.as_str(), "-V" | "--version") && args.is_empty() {
+        return Some(vec![]);
+    }
+    let can_add_branch_options =
+        args == ["help"] && matches!(command.as_str(), "create" | "track" | "untrack");
+    if args.len() == 1
+        && !can_add_branch_options
+        && help::render(previous).is_ok_and(|page| page.is_some())
+    {
+        return Some(vec![]);
+    }
     if help::ALIASES.contains(&command.as_str()) {
         if !args.is_empty() {
-            return vec![];
+            return None;
         }
         let mut topics: Vec<_> = help::names().chain(help::INDEX_TOPICS).collect();
         if command == "help" {
             topics.extend(["-h", "--help"]);
         }
-        return topics;
-    }
-    if get_literal_branch_args(args).is_some() {
-        return vec![];
+        return Some(topics);
     }
     let mut flags = match command.as_str() {
         "completion" if args.is_empty() => SHELLS.to_vec(),
         "completion" if args.len() == 1 && SHELLS.contains(&args[0].as_str()) => vec!["--print"],
+        "completion"
+            if args.len() == 2 && SHELLS.contains(&args[0].as_str()) && args[1] == "--print" =>
+        {
+            vec![]
+        }
         "ls" if args.is_empty() => vec!["-l", "--long"],
+        "ls" if crate::list::parse_args(args).is_ok() => vec![],
         "continue" | "abort" | "down" if args.is_empty() => vec![],
         "init" if args.is_empty() => vec!["--"],
-        "restack" | "sync" | "submit" if args.is_empty() => vec!["--stack", "--dry-run"],
+        "init" if args.len() == 1 && !args[0].starts_with('-') => vec![],
+        "restack" | "sync" => match crate::restack::parse_args(command, args).ok()? {
+            (None, false) => vec!["--stack", "--dry-run"],
+            (None, true) => vec!["--stack"],
+            (Some(_), false) => vec!["--dry-run"],
+            (Some(_), true) => vec![],
+        },
         name if accepts_stack(name) && args.is_empty() => vec!["--stack"],
-        "restack" | "sync" if crate::nav::parse_args(command, args).is_ok() => vec!["--dry-run"],
+        "up" | "top" | "bottom" if crate::nav::parse_args(command, args).is_ok() => vec![],
+        "submit" if args.is_empty() => vec!["--stack", "--dry-run"],
         "submit" if args == ["--stack"] => vec!["--dry-run"],
-        "restack" | "sync" | "submit" if args == ["--dry-run"] => vec!["--stack"],
-        "untrack" => match args {
-            [] => vec!["--missing", "--dry-run", "--"],
-            [flag] if flag == "--dry-run" => vec!["--missing", "--"],
-            [word] if word == "--missing" || !word.starts_with('-') => vec!["--dry-run"],
-            _ => vec![],
+        "submit" if args == ["--stack", "--dry-run"] || args == ["--dry-run", "--stack"] => vec![],
+        "submit" if args == ["--dry-run"] => vec!["--stack"],
+        "untrack" => match crate::untrack::parse_args(args).ok()? {
+            (crate::untrack::Selection::Current, false) => vec!["--missing", "--dry-run", "--"],
+            (crate::untrack::Selection::Current, true) => vec!["--missing", "--"],
+            (_, false) => vec!["--dry-run"],
+            (_, true) => vec![],
         },
         "track" => {
-            let Ok(parsed) = track::parse_args(args) else {
-                return vec![];
-            };
+            let parsed = track::parse_args(args).ok()?;
             let mut flags = vec![];
             if !parsed.dry_run {
                 flags.push("--dry-run");
             }
             if let Some(parent) = parsed.parents.last() {
                 let Ok(Some(state)) = read_state() else {
-                    return flags;
+                    return Some(flags);
                 };
                 let reference = format!("refs/heads/{parent}");
                 if state.trunk == reference
                     || state.edges.iter().any(|edge| edge.child == reference)
                 {
-                    return flags;
+                    return Some(flags);
                 }
                 flags.push("--parent");
             } else if !parsed.refresh {
@@ -278,15 +319,10 @@ fn options(previous: &[String]) -> Vec<&'static str> {
             flags
         }
         "create" => {
-            let Ok(parsed) = create::parse_args(args) else {
-                return vec![];
-            };
+            let parsed = create::parse_args(args).ok()?;
             let mut flags = vec![];
             if parsed.message.is_none() {
                 flags.push("-m");
-            }
-            if !parsed.no_interactive {
-                flags.push("--no-interactive");
             }
             if !parsed.dry_run {
                 flags.push("--dry-run");
@@ -296,7 +332,7 @@ fn options(previous: &[String]) -> Vec<&'static str> {
             }
             flags
         }
-        _ => return vec![],
+        _ => return None,
     };
     if matches!(command.as_str(), "create" | "track") && (args.is_empty() || args == ["--dry-run"])
     {
@@ -305,7 +341,7 @@ fn options(previous: &[String]) -> Vec<&'static str> {
     if args.is_empty() {
         flags.extend(help::ALIASES);
     }
-    flags
+    Some(flags)
 }
 
 fn branches(previous: &[String]) -> Result<Vec<String>, String> {

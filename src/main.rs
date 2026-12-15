@@ -1,3 +1,4 @@
+use invocation::Invocation;
 use std::{env, process::ExitCode};
 
 fn main() -> ExitCode {
@@ -17,43 +18,43 @@ fn run(args: Vec<String>) -> Result<(), String> {
         completion::print_candidates(words);
         return Ok(());
     }
-    if let Some(page) = help::render(&args)? {
+    let (mut invocation, args) = Invocation::parse(args)?;
+    dispatch(&args, &mut invocation).inspect_err(|_| invocation.report_failure())
+}
+
+fn dispatch(args: &[String], invocation: &mut Invocation) -> Result<(), String> {
+    if let Some(page) = help::render(args)? {
         println!("{page}");
         return Ok(());
     }
-    match args.as_slice() {
+    match args {
         [arg] if arg == "--version" || arg == "-V" => {
             println!("bs {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
-        [command, rest @ ..] if command == "completion" => completion::run(rest),
+        [command, rest @ ..] if command == "completion" => completion::run(rest, invocation),
         [command, rest @ ..] if matches!(command.as_str(), "restack" | "sync") => {
-            let (args, dry_run) = match rest {
-                [flag, args @ ..] if flag == "--dry-run" => (args, true),
-                [stack, _, flag] if stack == "--stack" && flag == "--dry-run" => (&rest[..2], true),
-                _ => (rest, false),
-            };
-            let root = nav::parse_args(command, args)?;
+            let (root, dry_run) = restack::parse_args(command, rest)?;
             git::require_supported_version()?;
-            restack::start_with_options(command, root, dry_run)
+            restack::start_with_options(command, root, dry_run, invocation)
         }
         [command, rest @ ..] if matches!(command.as_str(), "bottom" | "down" | "top" | "up") => {
             let selected_root = nav::parse_args(command, rest)?;
             git::require_supported_version()?;
-            nav::navigate(command, selected_root)
+            nav::navigate(command, selected_root, invocation)
         }
         [command, rest @ ..] if matches!(command.as_str(), "continue" | "abort") => match rest {
             [] => {
                 git::require_supported_version()?;
-                restack::resume(command)
+                restack::resume(command, invocation)
             }
             _ => Err(format!("Usage: bs {command}")),
         },
-        [command, rest @ ..] if command == "submit" => submit::run(rest),
+        [command, rest @ ..] if command == "submit" => submit::run(rest, invocation),
         [command, rest @ ..] if command == "create" => {
             let options = create::prepare(rest)?;
             git::require_supported_version()?;
-            create::create(options)
+            create::create(options, invocation)
         }
         [command, rest @ ..] if command == "init" => {
             let trunk = match rest {
@@ -65,18 +66,18 @@ fn run(args: Vec<String>) -> Result<(), String> {
                 }
             };
             git::require_supported_version()?;
-            init::initialize(trunk)
+            init::initialize(trunk, invocation)
         }
         [command, rest @ ..] if command == "ls" => {
             let style = list::parse_args(rest)?;
             git::require_supported_version()?;
-            list::list_stacks(style)
+            list::list_stacks(style, invocation)
         }
         [command, rest @ ..] if command == "track" => {
             git::require_supported_version()?;
-            track::track(rest)
+            track::track(rest, invocation)
         }
-        [command, rest @ ..] if command == "untrack" => untrack::run(rest),
+        [command, rest @ ..] if command == "untrack" => untrack::run(rest, invocation),
         _ => Err("unknown command; run `bs --help` for usage".to_owned()),
     }
 }
@@ -86,6 +87,7 @@ mod create;
 mod git;
 mod help;
 mod init;
+mod invocation;
 mod list;
 mod nav;
 mod restack;

@@ -299,6 +299,14 @@ fn restores_the_starting_branch_when_git_rejects_an_unsigned_fast_forward() {
     assert!(error.contains("signature"), "{error}");
     assert_eq!(git(&f, &["branch", "--show-current"]), "c");
     assert_eq!(before, (rows(&f), git(&f, &["show-ref"])));
+
+    let quiet = reject(&f, &["sync", "-q"]);
+    assert!(
+        quiet.contains("signature") && !quiet.contains("switched to"),
+        "{quiet}"
+    );
+    assert_eq!(git(&f, &["branch", "--show-current"]), "c");
+    assert_eq!(before, (rows(&f), git(&f, &["show-ref"])));
 }
 
 #[test]
@@ -500,6 +508,105 @@ fn fork_c_unsafe_sibling_blocks_all_tracking_changes() {
     assert_eq!(rows(&f), before);
     assert_eq!(oid(&f, "b"), b);
     assert_eq!(oid(&f, "trunk"), remote(&f, &["rev-parse", "trunk"]));
+}
+
+#[test]
+fn global_options_keep_successful_sync_and_no_op_silent() {
+    let f = setup();
+    land(&f, "a");
+
+    for _ in 0..2 {
+        let out = f.run_butter(&f.root.join("repo"), &["sync", "-q"]);
+
+        assert!(
+            out.status.success() && out.stdout.is_empty() && out.stderr.is_empty(),
+            "{out:?}"
+        );
+        assert_survivors(&f);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn global_options_report_switch_before_sync_clean_check_fails() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = setup();
+    land(&f, "a");
+    let trunk = oid(&f, "trunk");
+    let hook = f.root.join("repo/.git/hooks/post-checkout");
+    fs::write(
+        &hook,
+        "#!/bin/sh\necho changed > generated\ngit add generated\n",
+    )
+    .unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let out = f.run_butter(&f.root.join("repo"), &["sync", "-q"]);
+
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    assert_eq!(git(&f, &["branch", "--show-current"]), "trunk");
+    assert_eq!(oid(&f, "trunk"), trunk);
+    let error = String::from_utf8(out.stderr).unwrap();
+    assert!(error.contains("tracked changes"), "{error}");
+    assert_eq!(error.matches("switched to trunk").count(), 1, "{error}");
+    assert!(!error.contains("Fast-forwarded"));
+}
+
+#[cfg(unix)]
+#[test]
+fn global_options_confirm_fast_forward_even_if_restore_fails() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = setup();
+    land(&f, "a");
+    let trunk = remote(&f, &["rev-parse", "trunk"]);
+    let hook = f.root.join("repo/.git/hooks/post-merge");
+    fs::write(&hook, "#!/bin/sh\necho changed >> a\n").unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let out = f.run_butter(&f.root.join("repo"), &["sync", "-q"]);
+
+    assert!(!out.status.success() && out.stdout.is_empty());
+    let error = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        error.contains(&format!("Fast-forwarded trunk to {trunk}")),
+        "{error}"
+    );
+    assert!(!error.contains("Untracked landed"));
+    assert!(error.contains("switched to trunk"), "{error}");
+    assert_eq!(oid(&f, "trunk"), trunk);
+    assert_eq!(git(&f, &["branch", "--show-current"]), "trunk");
+}
+
+#[test]
+fn global_options_report_confirmed_trunk_landing_and_replay_on_late_failure() {
+    let f = setup();
+    fork_mobile(&f);
+    land(&f, "a");
+    git(&f, &["worktree", "add", "../linked", "mobile"]);
+    let trunk = remote(&f, &["rev-parse", "trunk"]);
+    let plan = preview(&f, &["-q", "sync", "--dry-run"], true);
+    assert!(plan.contains("Would fast-forward"));
+
+    let out = f.run_butter(&f.root.join("repo"), &["sync", "--quiet"]);
+
+    assert!(!out.status.success() && out.stdout.is_empty());
+    let error = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        error.contains(&format!("Fast-forwarded trunk to {trunk}")),
+        "{error}"
+    );
+    for text in [
+        "Untracked landed a",
+        "restacked b onto trunk",
+        "restacked c onto b",
+        "bs restack --stack 'mobile'",
+    ] {
+        assert!(error.contains(text), "{error}");
+    }
+    assert!(!error.contains("restacked mobile"));
+    assert!(!error.contains("switched to trunk"), "{error}");
+    assert_survivors(&f);
 }
 
 #[test]

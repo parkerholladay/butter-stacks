@@ -8,6 +8,7 @@ what would change without publishing.
 Some `--dry-run` previews use temporary local copies of Git data outside your
 repository; `bs` removes them afterward and warns if cleanup fails.
 
+- [Global options](#global-options)
 - [Help and version](#help-and-version)
 - [Set up and build a stack](#set-up-and-build-a-stack)
 - [Inspect and navigate](#inspect-and-navigate)
@@ -45,6 +46,39 @@ tracking data across linked worktrees. Prompts require both standard input and
 standard error to be terminals. In usage lines, brackets mark optional arguments;
 replace names in angle brackets with your own values.
 
+## Global options
+
+Use these with any command, before or after its name or between complete
+arguments. Keep each option separate and use it only once (`-q` and `--quiet`
+are the same option). Don't put `-q` in a cluster, put a flag between an
+option and its value, or put global options after the literal `--` separator.
+Command options such as `--dry-run` still go **after** the command.
+
+| Option | Purpose | Default |
+| --- | --- | --- |
+| `-q`, `--quiet` | Hide routine success and no-op messages, including navigation, installation, Git commit summaries and PR results | Show progress as it happens |
+| `--no-interactive` | Skip Butter Stacks prompts and the commit editor, even in a terminal | Prompt when needed if stdin and stderr are terminals |
+| `--no-color` | Disable colors in `ls` and selection prompts, not clickable PR links | Color listings on supported terminals with a nonempty `TERM` other than `dumb`; use the prompt library's default colors |
+
+Quiet mode still shows prompts, warnings, recovery steps, help, version,
+listings, completion scripts and all previews. On failure, check stderr for
+the error and confirmed progress. `bs create -q` uses `git commit --quiet`;
+hooks still run. These flags don't control arbitrary external programs'
+prompts, colors or output. A nonempty `NO_COLOR` disables listing colors;
+setting it even to an empty string disables prompt colors.
+
+For unattended use, initialize explicitly, give `track` a `--parent` for
+new tracking, and choose a stack with `--stack` at a trunk fork. Inside a
+stack, use `git switch` to pick an arm. Without a staging flag, unattended
+`create` keeps the index as is. Supply `-m` to commit, but not for previews.
+
+```sh
+bs --no-interactive init main
+# With changes staged:
+bs -q create api --no-interactive -m "Add API"
+bs --no-color ls
+```
+
 ## Help and version
 
 | Root invocation | Purpose | Default |
@@ -65,7 +99,7 @@ They do not run the command or prompt for setup.
 | `-h`, `--help` | After `bs help`, show the help command's own page | Off |
 
 Use `help`, `-h`, or `--help` **before or after** a command name, with no
-other arguments. All three prefixes also accept `all` or `--all`.
+other arguments except global options. All three prefixes also accept `all` or `--all`.
 
 ```sh
 bs help --all
@@ -75,7 +109,10 @@ bs submit help
 bs submit --help
 ```
 
-**A branch named `help`:** `bs create help` opens a help page. Use
+**A branch named `help`:** `bs create help` opens a help page. Global options
+no longer disambiguate a branch: `bs create help --no-interactive` now shows
+help too. Use `bs create --no-interactive -- help` to create it unattended.
+Use
 `bs create -- help`, `bs init -- help`, `bs track -- help`, or
 `bs untrack -- help` to pass a single
 literal branch name. These forms still validate the name. With more arguments,
@@ -106,7 +143,7 @@ bs init main
 ### `create`
 
 ```text
-bs create <branch> [-m <message>] [-a | -u] [--no-interactive] [--dry-run]
+bs create <branch> [-m <message>] [-a | -u] [--dry-run]
 bs create [--dry-run] -- <branch>
 ```
 
@@ -122,7 +159,6 @@ the parent's tip without an empty commit.
 | `-m <message>` | Supply the commit message | Git editor interactively; required for a commit otherwise |
 | `-a`, `--all` | Stage all changes, including new non-ignored files | No automatic staging |
 | `-u`, `--update` | Stage tracked changes, including deletions | No automatic staging |
-| `--no-interactive` | Skip interactive setup and staging choices; require `-m` for a commit | Interactive when a terminal is available |
 | `--dry-run` | Preview the child, parent, files to stage and final files to commit | Create the branch and commit staged changes |
 | `-h`, `--help` | Show usage instead of creating a branch | Off |
 
@@ -311,10 +347,10 @@ Switch to the first branch above trunk, not to trunk itself.
 bs bottom
 ```
 
-Navigation never guesses between multiple choices without a terminal. From
-trunk, pass `--stack`; inside a stack, use `git switch web` to pick an arm.
-If another worktree holds the destination, `bs` can suggest a `cd` command
-instead of switching here.
+Navigation never guesses between choices without a terminal or with
+`--no-interactive`. From trunk, pass `--stack`; inside a stack, use
+`git switch web` to pick an arm. If another worktree holds the destination, `bs`
+can suggest a `cd` command instead of switching here.
 
 ## Restack and recover
 
@@ -456,7 +492,8 @@ api: #42 (retargeted)
 web: (created)
 ```
 
-Publication shows the same statuses as each push and PR action succeeds:
+By default, publication shows the same statuses as each push and PR action
+succeeds:
 
 ```text
 api: #42 (retargeted)
@@ -472,7 +509,9 @@ publication (e.g. `https://github.com/org/repo/pull/42`), numbers in previews.
 `updated` means the local tip differed from the PR head, including after a
 rebase. A PR can be both updated and retargeted. An unchanged head and base
 show as `up to date`; `head unknown` means the comparison was unavailable.
-Navigation comment changes are silent and don't affect these statuses.
+Navigation comment changes don't affect these statuses. If a quiet submission
+fails, stderr includes full names and URLs for completed PR steps and reports
+confirmed comment writes.
 
 `bs submit` pushes with `--force-with-lease` and `--force-if-includes`,
 creates PRs using tip commit subjects or retargets existing PRs, and maintains

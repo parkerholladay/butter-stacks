@@ -15,6 +15,8 @@ mod completion;
 mod dry_run;
 #[path = "cli/forks.rs"]
 mod forks;
+#[path = "cli/global_options.rs"]
+mod global_options;
 #[path = "cli/help.rs"]
 mod help;
 #[path = "cli/repair.rs"]

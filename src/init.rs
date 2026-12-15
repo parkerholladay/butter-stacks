@@ -1,4 +1,3 @@
-use inquire::Select;
 use std::{fs, io, path::PathBuf};
 
 const STATE_FILE: &str = "butter-stacks";
@@ -13,17 +12,18 @@ pub(super) fn load_or_initialize(
     state: &std::path::Path,
     allow_selection: bool,
     dry_run: bool,
+    invocation: &mut crate::Invocation,
 ) -> Result<Vec<u8>, String> {
     match fs::read(state) {
         Ok(bytes) => return Ok(bytes),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(format!("could not read tracked stacks metadata: {error}")),
     }
-    if !allow_selection || !crate::terminal::is_interactive() {
+    if !allow_selection || !invocation.is_interactive() {
         return Err("run `bs init <local-trunk>` first".to_owned());
     }
     if dry_run {
-        let trunk = select_branch()?;
+        let trunk = select_branch(invocation)?;
         if state.with_file_name(LOCK_FILE).exists() {
             return Err("another butter metadata update is in progress (lock exists)".into());
         }
@@ -33,7 +33,7 @@ pub(super) fn load_or_initialize(
         );
         return Ok(initial_state(&trunk).into_bytes());
     }
-    initialize(None)?;
+    initialize(None, invocation)?;
     fs::read(state)
         .map_err(|error| format!("could not read initialized tracked stacks metadata: {error}"))
 }
@@ -42,7 +42,10 @@ fn initial_state(trunk: &Branch) -> String {
     format!("{}refs/heads/{}\n", crate::store::STATE_HEADER, trunk.name)
 }
 
-pub(super) fn initialize(explicit_trunk: Option<&String>) -> Result<(), String> {
+pub(super) fn initialize(
+    explicit_trunk: Option<&String>,
+    invocation: &mut crate::Invocation,
+) -> Result<(), String> {
     if git(&["rev-parse", "--is-inside-work-tree"])?.trim() != "true" {
         return Err("not inside a Git working tree; run `bs init` from a checkout".to_owned());
     }
@@ -51,7 +54,7 @@ pub(super) fn initialize(explicit_trunk: Option<&String>) -> Result<(), String> 
 
     let trunk = match explicit_trunk {
         Some(name) => validate_branch(name)?,
-        None if crate::terminal::is_interactive() => select_branch()?,
+        None if invocation.is_interactive() => select_branch(invocation)?,
         None => {
             return Err(
                 "usage: bs init <local-trunk> (interactive selection requires a terminal)"
@@ -61,10 +64,10 @@ pub(super) fn initialize(explicit_trunk: Option<&String>) -> Result<(), String> 
     };
     let state = common_dir.join(STATE_FILE);
     write_state(&common_dir, &state, &trunk)?;
-    println!(
+    invocation.completed(format_args!(
         "Initialized tracked stacks with local trunk `{}`.",
         trunk.name
-    );
+    ));
     Ok(())
 }
 
@@ -112,7 +115,7 @@ fn resolve_branch_oid(name: &str) -> Result<String, String> {
     Ok(oid.trim().to_owned())
 }
 
-fn select_branch() -> Result<Branch, String> {
+fn select_branch(invocation: &crate::Invocation) -> Result<Branch, String> {
     let output = git(&["for-each-ref", "--format=%(refname:strip=2)", "refs/heads"])?;
     let mut branches: Vec<_> = output.lines().filter(|branch| !branch.is_empty()).collect();
     branches.sort_unstable();
@@ -120,7 +123,8 @@ fn select_branch() -> Result<Branch, String> {
         return Err("no local branches are available to select".to_owned());
     }
     let branches: Vec<String> = branches.into_iter().map(str::to_owned).collect();
-    let branch = Select::new("Select local trunk", branches)
+    let branch = invocation
+        .select("Select local trunk", branches)
         .prompt()
         .map_err(|error| error.to_string())?;
     validate_branch(&branch)

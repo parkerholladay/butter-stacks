@@ -16,6 +16,21 @@ pub(super) fn supports_color() -> bool {
     }
 }
 
-pub(super) fn is_interactive() -> bool {
-    std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
+impl crate::Invocation {
+    pub fn is_interactive(&self) -> bool {
+        !self.no_interactive && std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
+    }
+
+    pub fn select<'a, T: std::fmt::Display>(
+        &self,
+        prompt: &'a str,
+        choices: Vec<T>,
+    ) -> inquire::Select<'a, T> {
+        let selector = inquire::Select::new(prompt, choices);
+        if self.no_color {
+            selector.with_render_config(inquire::ui::RenderConfig::empty())
+        } else {
+            selector
+        }
+    }
 }

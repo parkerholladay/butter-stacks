@@ -44,7 +44,7 @@ pub(super) struct ParsedArgs {
     pub(super) dry_run: bool,
 }
 
-pub(super) fn track(args: &[String]) -> GitResult<()> {
+pub(super) fn track(args: &[String], invocation: &mut crate::Invocation) -> GitResult<()> {
     ensure_worktree()?;
     let parsed = parse_args(args)?;
     let target_name = match parsed.branch {
@@ -53,8 +53,15 @@ pub(super) fn track(args: &[String]) -> GitResult<()> {
     };
     let target = git::resolve_branch(&target_name)?;
     let (common_dir, state_path) = crate::stack::get_state_paths()?;
-    let original = crate::init::load_or_initialize(&state_path, !parsed.refresh, parsed.dry_run)?;
-    let prefix = if parsed.dry_run { "Dry run: " } else { "" };
+    let original =
+        crate::init::load_or_initialize(&state_path, !parsed.refresh, parsed.dry_run, invocation)?;
+    let unchanged = |message: String| {
+        if parsed.dry_run {
+            println!("Dry run: {message}");
+        } else {
+            invocation.status(message);
+        }
+    };
     let state = crate::stack::parse_state(&original)?;
     let inspection = crate::stack::inspect_state(&state)?;
     let trunk_tip = &inspection.tips[&state.trunk];
@@ -67,29 +74,29 @@ pub(super) fn track(args: &[String]) -> GitResult<()> {
             if !parsed.parents.is_empty() {
                 return Err("the trunk cannot be assigned a parent".to_owned());
             }
-            println!("{prefix}Branch `{target_name}` is already the trunk.");
+            unchanged(format!("Branch `{target_name}` is already the trunk."));
             return Ok(());
         }
         if is_tracked {
-            println!("{prefix}Branch `{target_name}` is already tracked.");
+            unchanged(format!("Branch `{target_name}` is already tracked."));
             return Ok(());
         }
     }
     let selection = if is_repair {
         let selection = build_repair(&target, &parsed.parents, &state, &inspection)?;
         if selection.new_edges.is_empty() {
-            println!("{prefix}Tracking is already up to date.");
+            unchanged("Tracking is already up to date.".into());
             return Ok(());
         }
         selection
     } else if parsed.parents.is_empty() {
-        if !crate::terminal::is_interactive() {
+        if !invocation.is_interactive() {
             return Err(
                 "usage: bs track [<branch>] --parent <parent> [--parent <parent> ...] (interactive selection requires a terminal)"
                     .to_owned(),
             );
         }
-        build_interactive_selection(&target, &state, trunk_tip)?
+        build_interactive_selection(&target, &state, trunk_tip, invocation)?
     } else {
         build_selection(&target, &parsed.parents, &state, trunk_tip)?
     };
@@ -137,11 +144,11 @@ pub(super) fn track(args: &[String]) -> GitResult<()> {
         desired.as_bytes(),
         || validate_observed_tips(&selection.observed_tips),
     )?;
-    println!(
+    invocation.status(format_args!(
         "{} {} branch(es) in the local stack.",
         if is_repair { "Updated" } else { "Tracked" },
         change_count
-    );
+    ));
     Ok(())
 }
 
@@ -414,6 +421,7 @@ fn build_interactive_selection(
     target: &BranchTip,
     state: &StackState,
     trunk_tip: &BranchTip,
+    invocation: &crate::Invocation,
 ) -> GitResult<Selection> {
     let mut observed_tips = BTreeMap::new();
     observed_tips.insert(target.reference.clone(), target.oid.clone());
@@ -429,12 +437,13 @@ fn build_interactive_selection(
                 child.reference
             ));
         }
-        let selected = inquire::Select::new(
-            &format!("Select parent for {}", short_branch_name(&child.reference)),
-            choices,
-        )
-        .prompt()
-        .map_err(|error| error.to_string())?;
+        let selected = invocation
+            .select(
+                &format!("Select parent for {}", short_branch_name(&child.reference)),
+                choices,
+            )
+            .prompt()
+            .map_err(|error| error.to_string())?;
         observed_tips.insert(selected.tip.reference.clone(), selected.tip.oid.clone());
         let is_anchor = selected.edge.parent == state.trunk
             || state

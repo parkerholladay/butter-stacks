@@ -54,6 +54,8 @@ fn distinguishes_the_quick_reference_from_the_full_index() {
         }
     }
     assert!(quick.starts_with("Usage: bs "));
+    assert!(quick.contains("global options"));
+    assert!(full.contains("Global options"));
     assert!(full.contains("quick reference"));
     assert!(
         !quick
@@ -81,6 +83,8 @@ fn distinguishes_the_quick_reference_from_the_full_index() {
         "--missing",
         "--stack",
         "--no-interactive",
+        "--no-color",
+        "--quiet",
         "--dry-run",
         "--print",
     ] {
@@ -160,6 +164,9 @@ fn shows_the_same_topic_in_both_orders_without_setup() {
     let f = Fixture::new();
     for command in COMMANDS {
         let topic = get_help(&f, &["help", command]);
+        for flag in ["-q", "--quiet", "--no-interactive", "--no-color"] {
+            assert!(topic.contains(flag), "{topic}");
+        }
 
         assert!(
             topic.starts_with(&format!("Usage: bs {command}")),
