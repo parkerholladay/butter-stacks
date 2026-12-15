@@ -673,7 +673,8 @@ fn ls_long_single_stack_commit_detail_keeps_owning_lane_rail() {
     assert!(tracked.status.success());
 
     let compact = fixture.run_butter(&checkout, &["ls"]);
-    let expanded = fixture.run_butter(&checkout, &["ls", "--long"]);
+    let expanded = fixture.run_butter(&checkout, &["ls", "-l"]);
+    let expanded_long_arg = fixture.run_butter(&checkout, &["ls", "--long"]);
 
     assert!(compact.status.success());
     assert_eq!(
@@ -685,6 +686,8 @@ fn ls_long_single_stack_commit_detail_keeps_owning_lane_rail() {
         String::from_utf8_lossy(&expanded.stdout),
         format!("◉ topic\n│ {abbreviated_oid} single stack subject\n◯ trunk\n")
     );
+    assert!(expanded_long_arg.status.success());
+    assert_eq!(expanded_long_arg.stdout, expanded.stdout);
 }
 
 #[cfg(unix)]
@@ -4149,6 +4152,8 @@ fn ls_arguments_reject_invalid_requests_before_git() {
     for args in [
         vec!["ls", "--not-an-option"],
         vec!["ls", "branch"],
+        vec!["ls", "-l", "-l"],
+        vec!["ls", "-l", "--long"],
         vec!["ls", "--long", "--long"],
         vec!["ls", "--help", "--long"],
     ] {
@@ -4167,7 +4172,7 @@ fn ls_arguments_reject_invalid_requests_before_git() {
         let output = fixture.run_butter_without_git(&fixture.root, &args);
         assert!(output.status.success(), "{args:?}");
         let help = String::from_utf8_lossy(&output.stdout);
-        assert!(help.contains("Usage: bs ls [--long]"), "{help}");
+        assert!(help.contains("Usage: bs ls [-l|--long]"), "{help}");
         assert!(help.contains("--long includes commit details"), "{help}");
     }
 }
