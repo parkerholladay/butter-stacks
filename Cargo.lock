@@ -14,7 +14,11 @@ version = "0.1.0"
 dependencies = [
  "crossterm",
  "inquire",
+ "rustix",
  "serde_json",
+ "supports-hyperlinks",
+ "unicode-segmentation",
+ "unicode-width",
 ]
 
 [[package]]
@@ -348,6 +352,12 @@ name = "smallvec"
 version = "1.16.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
+
+[[package]]
+name = "supports-hyperlinks"
+version = "3.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e396b6523b11ccb83120b115a0b7366de372751aa6edf19844dfb13a6af97e91"
 
 [[package]]
 name = "syn"

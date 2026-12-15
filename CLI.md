@@ -404,7 +404,7 @@ and restack if a child is missing its non-trunk parent's commits.
 | Option | Purpose | Default |
 | --- | --- | --- |
 | `--stack` | Also publish all descendants of the current branch; takes **no value** | Root through current branch only |
-| `--dry-run` | Preview pushes, PR actions, and comments using authenticated reads | Publish immediately |
+| `--dry-run` | Preview pushes and PR actions and check navigation comments using authenticated reads | Publish immediately |
 | `-h`, `--help` | Show usage without contacting GitHub | Off |
 
 Even previews require authenticated `gh` access to GitHub.com and a
@@ -416,6 +416,33 @@ To publish, you also need Git push access.
 bs submit --stack --dry-run
 bs submit --stack
 ```
+
+The preview normally names the push remote, then shows each branch and planned
+action, including the PR number for existing PRs:
+
+```text
+Dry run (no writes): push to origin
+api: #42 (retargeted)
+web: (created)
+```
+
+Publication shows the same statuses as each push and PR action succeeds:
+
+```text
+api: #42 (retargeted)
+web: #43 (created)
+```
+
+In both modes, PR numbers are clickable in terminals that support links.
+Narrow terminals shorten the dry-run header and replace the middle of long
+branch names with `…`. PR numbers and statuses stay intact even if they wrap.
+Piped or redirected output keeps full names and uses full PR URLs on
+publication (e.g. `https://github.com/org/repo/pull/42`), numbers in previews.
+
+`updated` means the local tip differed from the PR head, including after a
+rebase. A PR can be both updated and retargeted. An unchanged head and base
+show as `up to date`; `head unknown` means the comparison was unavailable.
+Navigation comment changes are silent and don't affect these statuses.
 
 `bs submit` pushes with `--force-with-lease` and `--force-if-includes`,
 creates PRs using tip commit subjects or retargets existing PRs, and maintains
