@@ -1,32 +1,16 @@
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet},
     fmt, fs, io,
-    path::PathBuf,
 };
 
-const STATE_FILE: &str = "butter-stacks";
+use crate::{
+    git::{self, BranchTip},
+    stack::{Edge, StackState},
+};
+
 const LOCK_FILE: &str = "butter-stacks.lock";
 
 type GitResult<T> = Result<T, String>;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct BranchTip {
-    reference: String,
-    oid: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Edge {
-    child: String,
-    parent: String,
-    cutoff: String,
-}
-
-#[derive(Clone, Debug)]
-struct StackState {
-    trunk: String,
-    edges: Vec<Edge>,
-}
 
 #[derive(Clone, Debug)]
 struct Selection {
@@ -66,8 +50,8 @@ pub(super) fn track(args: &[String]) -> GitResult<()> {
         Some(branch) => branch,
         None => current_branch()?,
     };
-    let target = resolve_branch(&target_name)?;
-    let (common_dir, state_path) = get_state_paths()?;
+    let target = git::resolve_branch(&target_name)?;
+    let (common_dir, state_path) = crate::stack::get_state_paths()?;
     let original = match fs::read(&state_path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -81,9 +65,9 @@ pub(super) fn track(args: &[String]) -> GitResult<()> {
         }
         Err(error) => return Err(format!("could not read tracked stacks metadata: {error}")),
     };
-    let mut state = parse_state(&original)?;
-    validate_state(&state)?;
-    let trunk_tip = resolve_reference(&state.trunk)?;
+    let mut state = crate::stack::parse_state(&original)?;
+    crate::stack::validate_state(&state)?;
+    let trunk_tip = git::resolve_reference(&state.trunk)?;
 
     if target.reference == state.trunk {
         if parsed.parents.is_empty() {
@@ -118,8 +102,8 @@ pub(super) fn track(args: &[String]) -> GitResult<()> {
     state
         .edges
         .sort_by(|left, right| left.child.cmp(&right.child));
-    validate_state(&state)?;
-    let desired = serialize_state(&state);
+    crate::stack::validate_state(&state)?;
+    let desired = crate::stack::serialize_state(&state);
     crate::store::transact(
         &common_dir,
         &state_path,
@@ -191,124 +175,6 @@ fn current_branch() -> GitResult<String> {
     Ok(branch.to_owned())
 }
 
-fn get_state_paths() -> GitResult<(PathBuf, PathBuf)> {
-    let common_dir = git(&["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
-    let common_dir = PathBuf::from(common_dir);
-    let state_path = common_dir.join(STATE_FILE);
-    Ok((common_dir, state_path))
-}
-
-fn parse_state(bytes: &[u8]) -> GitResult<StackState> {
-    let contents =
-        std::str::from_utf8(bytes).map_err(|_| "malformed tracked stacks metadata".to_owned())?;
-    if !contents.ends_with('\n') {
-        return Err("malformed tracked stacks metadata".to_owned());
-    }
-    let mut lines = contents.lines();
-    if lines.next() != crate::store::STATE_HEADER.strip_suffix('\n') {
-        return Err("malformed tracked stacks metadata".to_owned());
-    }
-    let trunk = lines
-        .next()
-        .ok_or_else(|| "malformed tracked stacks metadata".to_owned())?
-        .to_owned();
-    if !trunk.starts_with("refs/heads/") || trunk == "refs/heads/" {
-        return Err("malformed tracked stacks metadata".to_owned());
-    }
-    let mut edges = Vec::new();
-    let mut previous_child = None;
-    let mut children = BTreeSet::new();
-    for line in lines {
-        let fields: Vec<_> = line.split('\t').collect();
-        if fields.len() != 3
-            || !fields[0].starts_with("refs/heads/")
-            || fields[0] == "refs/heads/"
-            || !fields[1].starts_with("refs/heads/")
-            || fields[1] == "refs/heads/"
-            || fields[2].is_empty()
-        {
-            return Err("malformed tracked stacks metadata".to_owned());
-        }
-        if previous_child.is_some_and(|previous: &str| previous >= fields[0]) {
-            return Err(
-                "malformed tracked stacks metadata: rows are not sorted by child".to_owned(),
-            );
-        }
-        if !children.insert(fields[0].to_owned()) {
-            return Err("malformed tracked stacks metadata: duplicate child".to_owned());
-        }
-        previous_child = Some(fields[0]);
-        edges.push(Edge {
-            child: fields[0].to_owned(),
-            parent: fields[1].to_owned(),
-            cutoff: fields[2].to_owned(),
-        });
-    }
-    Ok(StackState { trunk, edges })
-}
-
-fn validate_state(state: &StackState) -> GitResult<()> {
-    let format = git(&["rev-parse", "--show-object-format=storage"])?;
-    let oid_length = match strip_line_ending(&format) {
-        "sha1" => 40,
-        "sha256" => 64,
-        _ => return Err("unsupported Git object storage format".to_owned()),
-    };
-    resolve_reference(&state.trunk)?;
-
-    let child_refs: BTreeSet<_> = state.edges.iter().map(|edge| edge.child.as_str()).collect();
-    let mut occupied_parents = BTreeSet::new();
-    for edge in &state.edges {
-        if edge.child == state.trunk || edge.child == edge.parent {
-            return Err("malformed tracked stacks metadata: invalid child or self edge".to_owned());
-        }
-        resolve_reference(&edge.child)?;
-        resolve_reference(&edge.parent)?;
-        if edge.parent != state.trunk && !occupied_parents.insert(edge.parent.as_str()) {
-            return Err(
-                "malformed tracked stacks metadata: parent has multiple children".to_owned(),
-            );
-        }
-        if edge.parent != state.trunk && !child_refs.contains(edge.parent.as_str()) {
-            return Err("malformed tracked stacks metadata: dangling non-trunk parent".to_owned());
-        }
-        validate_oid(&edge.cutoff, oid_length)?;
-        ensure_commit(&edge.cutoff)?;
-        if !is_ancestor(&edge.cutoff, &resolve_reference(&edge.child)?.oid)? {
-            return Err(format!(
-                "stale tracked stacks metadata: cutoff for `{}` is not reachable from its child",
-                edge.child
-            ));
-        }
-    }
-
-    let parents: HashMap<_, _> = state
-        .edges
-        .iter()
-        .map(|edge| (edge.child.as_str(), edge.parent.as_str()))
-        .collect();
-    for edge in &state.edges {
-        let mut cursor = edge.child.as_str();
-        let mut seen = BTreeSet::new();
-        while cursor != state.trunk {
-            if !seen.insert(cursor) {
-                return Err("malformed tracked stacks metadata: cycle in graph".to_owned());
-            }
-            cursor = parents.get(cursor).copied().ok_or_else(|| {
-                "malformed tracked stacks metadata: graph does not reach trunk".to_owned()
-            })?;
-        }
-    }
-    Ok(())
-}
-
-fn validate_oid(oid: &str, expected_length: usize) -> GitResult<()> {
-    if oid.len() != expected_length || !oid.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err("malformed tracked stacks metadata: invalid cutoff object ID".to_owned());
-    }
-    Ok(())
-}
-
 fn build_selection(
     target: &BranchTip,
     parent_names: &[String],
@@ -328,7 +194,7 @@ fn build_selection(
         let parent = if parent_reference == trunk_tip.reference {
             trunk_tip.clone()
         } else {
-            resolve_branch(parent_name)?
+            git::resolve_branch(parent_name)?
         };
         if !selected_parents.insert(parent.reference.clone()) {
             return Err(format!(
@@ -426,7 +292,7 @@ fn get_parent_choices(
         let tip = if name == trunk_tip.reference {
             trunk_tip.clone()
         } else {
-            resolve_reference(name)?
+            git::resolve_reference(name)?
         };
         if tip.reference == child.reference {
             continue;
@@ -505,7 +371,7 @@ fn evaluate_edge(
         {
             return Ok(Err(EdgeRejection::ParentAlreadyHasChild));
         }
-        if parent.oid != child.oid && !is_ancestor(&parent.oid, &child.oid)? {
+        if parent.oid != child.oid && !git::is_ancestor(&parent.oid, &child.oid)? {
             return Ok(Err(EdgeRejection::ParentIsNotStrictAncestor));
         }
         parent.oid.clone()
@@ -523,7 +389,7 @@ fn short_branch_name(reference: &str) -> &str {
 
 fn validate_observed_tips(observed_tips: &BTreeMap<String, String>) -> GitResult<()> {
     for (reference, expected_oid) in observed_tips {
-        let current = resolve_reference(reference)?;
+        let current = git::resolve_reference(reference)?;
         if current.oid != *expected_oid {
             return Err(format!(
                 "selected branch ref `{reference}` is stale; it changed during tracking"
@@ -549,87 +415,6 @@ fn get_merge_bases(left_oid: &str, right_oid: &str) -> GitResult<Vec<String>> {
         .filter(|line| !line.is_empty())
         .map(str::to_owned)
         .collect())
-}
-
-fn is_ancestor(ancestor_oid: &str, descendant_oid: &str) -> GitResult<bool> {
-    let output =
-        crate::git::run_git_output(&["merge-base", "--is-ancestor", ancestor_oid, descendant_oid])?;
-    if output.status.success() {
-        return Ok(true);
-    }
-    if output.status.code() == Some(1) {
-        return Ok(false);
-    }
-    Err(format!(
-        "could not check local commit ancestry: {}",
-        String::from_utf8_lossy(&output.stderr).trim()
-    ))
-}
-
-fn resolve_branch(name: &str) -> GitResult<BranchTip> {
-    let reference = format!("refs/heads/{name}");
-    validate_reference_name(&reference)?;
-    resolve_reference(&reference)
-}
-
-fn resolve_reference(reference: &str) -> GitResult<BranchTip> {
-    validate_reference_name(reference)?;
-    let output = crate::git::run_git_output(&["show-ref", "--verify", "--hash", reference])?;
-    if !output.status.success() {
-        if output.status.code() == Some(1) {
-            return Err(format!("local branch `{reference}` does not exist"));
-        }
-        return Err(format!(
-            "could not resolve local branch `{reference}`: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-    let oid = strip_line_ending(
-        &decode_stdout(output.stdout)
-            .map_err(|error| format!("Git returned invalid local ref output: {error}"))?,
-    )
-    .to_owned();
-    ensure_commit(&oid)?;
-    Ok(BranchTip {
-        reference: reference.to_owned(),
-        oid,
-    })
-}
-
-fn validate_reference_name(reference: &str) -> GitResult<()> {
-    if !reference.starts_with("refs/heads/") || reference.len() == "refs/heads/".len() {
-        return Err(format!("`{reference}` is not a valid local branch name"));
-    }
-    let output = crate::git::run_git_output(&["check-ref-format", reference])?;
-    if !output.status.success() {
-        if output.status.code() == Some(1) {
-            return Err(format!("`{reference}` is not a valid local branch name"));
-        }
-        return Err(format!(
-            "could not validate local branch `{reference}`: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-    Ok(())
-}
-
-fn ensure_commit(oid: &str) -> GitResult<()> {
-    let object_type = git(&["cat-file", "-t", oid])?;
-    if object_type != "commit" {
-        return Err(format!("object `{oid}` is not a commit"));
-    }
-    Ok(())
-}
-
-fn serialize_state(state: &StackState) -> String {
-    let mut contents = format!("{}{}\n", crate::store::STATE_HEADER, state.trunk);
-    for edge in &state.edges {
-        contents.push_str(&format!(
-            "{}\t{}\t{}\n",
-            edge.child, edge.parent, edge.cutoff
-        ));
-    }
-    contents
 }
 
 fn git(args: &[&str]) -> GitResult<String> {
