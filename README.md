@@ -1,35 +1,36 @@
 # Butter Stacks
 
-## Developer setup
+Butter helps you manage local branch stacks with regular Git.
 
-1. Install [`rustup`](https://rustup.rs) - 1.28.2 or newer
-1. Run `rustup toolchain install --no-self-update`
-1. Run `./scripts/setup.sh`
+Repository commands require Git 2.39 or newer.
 
-The toolchain pin includes `rustfmt` and `clippy`. Setup verifies the Rustup
-capability and checkout-selected toolchain without implicitly installing a
-toolchain, then configures Git hooks to run formatting, Clippy, and tests
-before each commit.
+## Quick start
+
+```sh
+butter init trunk
+```
 
 ## Installing
 
 Download the prebuilt archive for your system from
 [GitHub Releases](https://github.com/parkerholladay/butter-stacks/releases):
 
-- Linux x86-64: `x86_64-unknown-linux-musl.tar.gz`
-- Apple Silicon macOS: `aarch64-apple-darwin.tar.gz`
-- Windows x86-64: `x86_64-pc-windows-msvc.zip`
+- Linux x86-64
+- Apple Silicon macOS
+- Windows x86-64
 
 Verify the archive against `SHA256SUMS`, extract it, and copy `butter` (or
 `butter.exe` on Windows) to a directory on your `PATH`. Verify the installation
-with `butter --version`. Git is still required for commands that operate on a
-Git repository.
+with `butter --version`. Git is required for commands that operate on a
+repository.
 
-Alternatively, install a published version from its Git tag with Cargo:
+Alternatively, set `TAG` to a published GitHub release tag and install with Cargo:
 
 ```sh
-cargo install --locked --git https://github.com/parkerholladay/butter-stacks --tag v0.1.0 butter
+cargo install --locked --git https://github.com/parkerholladay/butter-stacks --tag "$TAG" butter
 ```
+
+See [Contributing](CONTRIBUTING.md) for developer setup.
 
 ## License
 

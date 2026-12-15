@@ -52,6 +52,9 @@ jobs:
       - name: Install Rust toolchain
         run: rustup toolchain install --no-self-update
 
+      - name: Fetch locked dependencies
+        run: cargo fetch --locked
+
       - name: Check formatting
         run: cargo fmt --all -- --check
 
