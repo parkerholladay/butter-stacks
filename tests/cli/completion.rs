@@ -139,7 +139,7 @@ fn completes_help_once_and_distinguishes_literal_branch_positions() {
                 "{topics}"
             );
         }
-        let expected = if prefix == "help" { 19 } else { 17 };
+        let expected = if prefix == "help" { 20 } else { 18 };
         assert_eq!(topics.lines().count(), expected);
     }
     assert_eq!(candidates(&["help"]), "help\n");
@@ -310,6 +310,8 @@ fn loads_powershell_profile_and_completes_literal_live_refs() {
         Tab 'bs track feature/'
         Tab 'bs track b'
         Tab 'bs track --refresh '
+        Tab 'bs untrack b'
+        Tab 'bs untrack --missing b'
         Tab 'bs init literal/'
         Tab 'bs track ''literal/O''''Brien$name'' --parent t'
         git branch -m feature/auth feature/login
@@ -324,7 +326,7 @@ fn loads_powershell_profile_and_completes_literal_live_refs() {
     );
     assert_eq!(
         String::from_utf8(output.stdout).unwrap(),
-        "[track]\n[submit]\n[--help]\n[--long]\n[]\n[feature/auth]\n[]\n[base]\n['literal/O''Brien$name']\n[trunk]\n[feature/login]\n"
+        "[track]\n[submit]\n[--help]\n[--long]\n[]\n[feature/auth]\n[]\n[base]\n[base]\n[]\n['literal/O''Brien$name']\n[trunk]\n[feature/login]\n"
     );
 }
 
@@ -449,6 +451,8 @@ fn loads_fish_completions_and_tracks_live_refs() {
         complete -C 'bs track b'
         complete -C 'bs init literal/'
         complete -C 'bs track --refresh '
+        complete -C 'bs untrack b'
+        complete -C 'bs untrack --missing b'
         git branch -m feature/auth feature/login
         complete -C 'bs init feature/'
     ",
@@ -456,7 +460,7 @@ fn loads_fish_completions_and_tracks_live_refs() {
 
     assert_eq!(
         replies,
-        "track\nsubmit\n--help\n--long\nfeature/auth\nliteral/$name\nbase\nfeature/login\n"
+        "track\nsubmit\n--help\n--long\nfeature/auth\nliteral/$name\nbase\nbase\nfeature/login\n"
     );
 }
 
@@ -465,7 +469,7 @@ fn loads_fish_completions_and_tracks_live_refs() {
 fn loads_zsh_completions_and_tracks_live_refs() {
     let fixture = Fixture::new();
     fs::write(fixture.home.join(".zshrc"), r#"
-        lines=('bs tr' 'bs help su' 'bs down --h' 'bs ls --l' 'bs init missing' 'bs track feature/' 'bs track b' 'bs init literal/' 'bs track --refresh ' 'bs init feature/')
+        lines=('bs tr' 'bs help su' 'bs down --h' 'bs ls --l' 'bs init missing' 'bs track feature/' 'bs track b' 'bs init literal/' 'bs track --refresh ' 'bs untrack b' 'bs untrack --missing b' 'bs init feature/')
         zle-line-init() {
             if (( ! $#lines )); then
                 BUFFER=exit
@@ -500,8 +504,44 @@ fn loads_zsh_completions_and_tracks_live_refs() {
     );
     assert_eq!(
         fs::read_to_string(fixture.home.join("replies")).unwrap(),
-        "bs track\nbs help submit\nbs down --help\nbs ls --long\nbs init missing\nbs track feature/auth\nbs track b\nbs init literal/\\$name\nbs track --refresh base\nbs init feature/login\n"
+        "bs track\nbs help submit\nbs down --help\nbs ls --long\nbs init missing\nbs track feature/auth\nbs track b\nbs init literal/\\$name\nbs track --refresh base\nbs untrack base\nbs untrack --missing b\nbs init feature/login\n"
     );
+}
+
+#[test]
+fn completes_untrack_only_for_available_live_leaves() {
+    use super::repair::{add_layer, git, setup};
+    let f = setup();
+    let repo = f.root.join("repo");
+    add_layer(&f, "parent", "trunk");
+    for name in ["child", "gone", "occupied", "help"] {
+        add_layer(&f, name, "parent");
+    }
+    git(&f, &["branch", "-D", "gone"]);
+    git(&f, &["worktree", "add", "../linked", "occupied"]);
+    let before = get_navigation_snapshot(&f, &repo);
+
+    let replies = run_completion(
+        &f,
+        &repo,
+        "
+        tab untr
+        tab untrack --m
+        tab untrack --missing ''
+        tab untrack --dry-run --m
+        tab untrack --dry-run c
+        tab untrack -- ''
+        tab untrack child ''
+        tab untrack --dry-run -- help ''
+        tab untrack --missing --dry-run ''
+    ",
+    );
+
+    assert_eq!(
+        replies,
+        "[untrack]\n[--missing]\n[--dry-run]\n[--missing]\n[child]\n[child help]\n[--dry-run]\n[]\n[]\n"
+    );
+    assert_eq!(get_navigation_snapshot(&f, &repo), before);
 }
 
 fn install(fixture: &Fixture) -> Output {

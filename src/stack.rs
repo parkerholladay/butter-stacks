@@ -20,6 +20,17 @@ pub(super) struct StackState {
 }
 
 impl StackState {
+    pub(super) fn leaf_first(&self) -> Vec<&Edge> {
+        let mut pending = self.children(&self.trunk);
+        let mut rows = Vec::new();
+        while let Some(edge) = pending.pop() {
+            rows.push(edge);
+            pending.extend(self.children(&edge.child));
+        }
+        rows.reverse();
+        rows
+    }
+
     pub(super) fn children(&self, parent: &str) -> Vec<&Edge> {
         self.edges
             .iter()
@@ -132,30 +143,135 @@ pub(super) fn validate_state(state: &StackState) -> GitResult<()> {
 }
 
 pub(super) fn inspect_state(state: &StackState) -> GitResult<Inspection> {
+    let inventory = inventory(state)?;
+    if let Some(branch) = inventory.missing.first() {
+        return Err(format!("missing local branch `{branch}`; inspect `bs ls`"));
+    }
+    let stale = find_stale(state, &inventory.tips)?;
+    Ok(Inspection {
+        tips: inventory.tips,
+        stale,
+    })
+}
+
+pub(super) struct Inventory {
+    pub(super) tips: HashMap<String, crate::git::BranchTip>,
+    pub(super) missing: Vec<String>,
+    pub(super) blockers: Vec<String>,
+}
+
+pub(super) fn inventory(state: &StackState) -> GitResult<Inventory> {
+    validate_graph(state)?;
     let format = crate::git::run_git(&["rev-parse", "--show-object-format=storage"])?;
     let oid_length = match strip_line_ending(&format) {
         "sha1" => 40,
         "sha256" => 64,
         _ => return Err("unsupported Git object storage format".to_owned()),
     };
+    let (common, _) = get_state_paths()?;
     let mut tips = HashMap::new();
     tips.insert(
         state.trunk.clone(),
-        crate::git::resolve_reference(&state.trunk)?,
+        crate::git::lookup_local(&common, &state.trunk)?.ok_or_else(|| {
+            format!(
+                "missing local trunk `{}`; restore it from verified history",
+                state.trunk
+            )
+        })?,
     );
+    let mut missing = Vec::new();
+    let rows = state.leaf_first();
+    for edge in &rows {
+        validate_oid(&edge.cutoff, oid_length)?;
+        if let Some(tip) = crate::git::lookup_local(&common, &edge.child)? {
+            tips.insert(edge.child.clone(), tip);
+        } else {
+            missing.push(edge.child.clone());
+        }
+    }
+    let mut disconnected = BTreeSet::new();
+    let mut blockers = Vec::new();
+    for edge in rows.into_iter().rev() {
+        if !tips.contains_key(&edge.parent) || disconnected.contains(&edge.parent) {
+            disconnected.insert(&edge.child);
+            if tips.contains_key(&edge.child) {
+                blockers.push(edge.child.clone());
+            }
+        }
+    }
+    blockers.reverse();
+    Ok(Inventory {
+        tips,
+        missing,
+        blockers,
+    })
+}
+
+pub(super) fn find_stale(
+    state: &StackState,
+    tips: &HashMap<String, crate::git::BranchTip>,
+) -> GitResult<BTreeSet<String>> {
     let mut stale = BTreeSet::new();
     for edge in &state.edges {
-        validate_oid(&edge.cutoff, oid_length)?;
-        let child = crate::git::resolve_reference(&edge.child)?;
+        let Some(child) = tips.get(&edge.child) else {
+            continue;
+        };
         if !crate::git::has_cutoff_commit(&edge.cutoff)?
             || !crate::git::is_ancestor(&edge.cutoff, &child.oid)?
         {
             stale.insert(edge.child.clone());
         }
-        tips.insert(edge.child.clone(), child);
     }
-    validate_graph(state)?;
-    Ok(Inspection { tips, stale })
+    Ok(stale)
+}
+
+pub(super) fn bullets(branches: &[String]) -> String {
+    branches
+        .iter()
+        .map(|branch| format!("  - {}\n", branch.strip_prefix("refs/heads/").unwrap()))
+        .collect()
+}
+
+pub(super) fn missing_advice(
+    state: &StackState,
+    inventory: &Inventory,
+    occupied: &[Vec<u8>],
+) -> String {
+    let in_use = |branch: &str| occupied.iter().any(|name| name == branch.as_bytes());
+    let mut message = String::new();
+    if !inventory.blockers.is_empty() {
+        message.push_str(&format!(
+            "Live descendants block cleanup:\n{}",
+            bullets(&inventory.blockers)
+        ));
+    }
+    if let Some(held) = inventory
+        .missing
+        .iter()
+        .chain(&inventory.blockers)
+        .find(|branch| in_use(branch))
+    {
+        let name = held.strip_prefix("refs/heads/").unwrap();
+        message.push_str(&format!(
+            "Restore missing branches from verified Git history or resolve the worktree conflict for `{name}` first."
+        ));
+        return message;
+    }
+    if inventory.blockers.is_empty() {
+        return "Preview cleanup: bs untrack --missing --dry-run".into();
+    }
+    message.push_str("Restore missing branches from verified Git history.");
+    if let Some(leaf) = inventory
+        .blockers
+        .iter()
+        .find(|branch| state.children(branch).is_empty())
+    {
+        let name = crate::nav::bash_quote(leaf.strip_prefix("refs/heads/").unwrap());
+        message.push_str(&format!(
+            "\nOr deliberately untrack live leaves first: bs untrack --dry-run -- {name}"
+        ));
+    }
+    message
 }
 
 pub(super) fn validate_graph(state: &StackState) -> GitResult<()> {

@@ -74,6 +74,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
             git::require_supported_version()?;
             track::track(rest)
         }
+        [command, rest @ ..] if command == "untrack" => untrack::run(rest),
         _ => Err("unknown command; run `bs --help` for usage".to_owned()),
     }
 }
@@ -91,4 +92,5 @@ mod store;
 mod submit;
 mod terminal;
 mod track;
+mod untrack;
 mod upstream;

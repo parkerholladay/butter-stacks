@@ -83,6 +83,25 @@ Use -- before a branch named help.
                      below it using saved parents. Do not use with --parent.",
                 examples: "bs track api --parent main\n  bs track --refresh api",
             },
+            Command {
+                name: "untrack",
+                arguments: &[
+                    "[<branch>] [--dry-run]",
+                    "--missing [--dry-run]",
+                    "[--dry-run] -- <branch>",
+                ],
+                purpose: "Remove tracking without deleting local branches.",
+                details: "Defaults to the current branch. Choose a tracked leaf with no saved
+children. Use -- before a branch named help.
+
+  --dry-run  Preview the same selection without writing.
+  --missing  Remove all missing local branches from tracking, leaf first.
+             Works from any checkout. Live descendants block the batch.
+
+Missing does not mean merged. Restore missing branches from verified Git
+history to keep their relationships, or deliberately untrack leaves first.",
+                examples: "bs untrack api --dry-run\n  bs untrack -- help\n  bs untrack --missing --dry-run\n  bs untrack --missing",
+            },
         ],
     ),
     (
@@ -233,7 +252,7 @@ fn render_index() -> String {
   -V, --version  Show the installed version
 
 Put help, -h or --help before or after a command for details and examples.
-Use -- before a literal branch named help with init, create or track.",
+Use -- before a literal branch named help with init, create, track or untrack.",
     );
     index
 }

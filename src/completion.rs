@@ -243,6 +243,12 @@ fn options(previous: &[String]) -> Vec<&'static str> {
         "submit" if args.is_empty() => vec!["--stack", "--dry-run"],
         "submit" if args == ["--stack"] => vec!["--dry-run"],
         "submit" if args == ["--dry-run"] => vec!["--stack"],
+        "untrack" => match args {
+            [] => vec!["--missing", "--dry-run", "--"],
+            [flag] if flag == "--dry-run" => vec!["--missing", "--"],
+            [word] if word == "--missing" || !word.starts_with('-') => vec!["--dry-run"],
+            _ => vec![],
+        },
         "track" => {
             let Ok(parsed) = track::parse_args(args) else {
                 return vec![];
@@ -290,6 +296,32 @@ fn options(previous: &[String]) -> Vec<&'static str> {
 
 fn branches(previous: &[String]) -> Result<Vec<String>, String> {
     match previous {
+        [command, args @ ..] if command == "untrack" => {
+            if !(args.is_empty()
+                || args == ["--"]
+                || args == ["--dry-run"]
+                || args == ["--dry-run", "--"])
+            {
+                return Ok(vec![]);
+            }
+            let Some(state) = read_state()? else {
+                return Ok(vec![]);
+            };
+            let inventory = stack::inventory(&state)?;
+            let occupied = crate::untrack::occupied_branches(true)?;
+            Ok(state
+                .edges
+                .iter()
+                .filter(|edge| {
+                    state.children(&edge.child).is_empty()
+                        && inventory.tips.contains_key(&edge.child)
+                        && !occupied
+                            .iter()
+                            .any(|branch| branch == edge.child.as_bytes())
+                })
+                .map(|edge| edge.child.strip_prefix("refs/heads/").unwrap().to_owned())
+                .collect())
+        }
         [command, args @ ..] if command == "init" && (args.is_empty() || args == ["--"]) => {
             Ok(local_names()?
                 .into_iter()

@@ -184,6 +184,51 @@ pub(super) fn resolve_branch(name: &str) -> GitResult<BranchTip> {
 
 pub(super) fn resolve_reference(reference: &str) -> GitResult<BranchTip> {
     validate_reference_name(reference)?;
+    read_tip(reference)
+}
+
+pub(super) fn lookup_local(
+    common: &std::path::Path,
+    reference: &str,
+) -> GitResult<Option<BranchTip>> {
+    validate_reference_name(reference)
+        .map_err(|_| "malformed tracked stacks metadata: invalid local branch name".to_owned())?;
+    // Git can resolve a filesystem symlink as a direct branch or report it absent.
+    let has_loose_ref = match std::fs::symlink_metadata(common.join(reference)) {
+        Ok(entry) if entry.is_symlink() => {
+            return Err(format!(
+                "expected a direct branch, found symbolic link `{reference}`"
+            ));
+        }
+        Ok(entry) => !entry.is_dir(),
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            false
+        }
+        Err(e) => return Err(format!("cannot inspect local branch `{reference}`: {e}")),
+    };
+    // Quiet verification alone also misses dangling symrefs and broken loose refs.
+    if crate::nav::is_symbolic_branch(reference)? {
+        return Err(format!(
+            "expected a direct branch, found symbolic ref `{reference}`"
+        ));
+    }
+    let output = run_git_output(&["show-ref", "--verify", "--quiet", reference])?;
+    if !output.stdout.is_empty() || !output.stderr.is_empty() {
+        return Err(format!("could not check local branch `{reference}`"));
+    }
+    match output.status.code() {
+        Some(0) => read_tip(reference).map(Some),
+        Some(1) if !has_loose_ref => Ok(None),
+        _ => Err(format!("could not check local branch `{reference}`")),
+    }
+}
+
+fn read_tip(reference: &str) -> GitResult<BranchTip> {
     let output = run_git_output(&["show-ref", "--verify", "--hash", reference])?;
     if !output.status.success() {
         if output.status.code() == Some(1) {

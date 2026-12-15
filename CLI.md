@@ -73,7 +73,8 @@ bs submit --help
 ```
 
 **A branch named `help`:** `bs create help` opens a help page. Use
-`bs create -- help`, `bs init -- help`, or `bs track -- help` to pass a single
+`bs create -- help`, `bs init -- help`, `bs track -- help`, or
+`bs untrack -- help` to pass a single
 literal branch name. These forms still validate the name. With more arguments,
 `bs track help --parent main` already treats `help` as a branch. Values such as
 `-m help`, `--parent help`, and `--stack help` also stay literal.
@@ -165,6 +166,40 @@ linear replacement ranges and doesn't change sibling arms.
 
 ```sh
 bs track web --refresh
+```
+
+### `untrack`
+
+```text
+bs untrack [<branch>] [--dry-run]
+bs untrack --missing [--dry-run]
+bs untrack [--dry-run] -- <branch>
+```
+
+Remove local tracking without deleting branches, moving commits, changing
+files, or contacting a remote. The default target is the current branch.
+Choose a tracked leaf: even a missing child counts as a saved child.
+You can't untrack trunk or a branch in use by another worktree.
+
+| Option | Purpose | Default |
+| --- | --- | --- |
+| `--dry-run` | Preview the branches in removal order without writing | Apply |
+| `--missing` | Select all missing local branches across all stacks, leaf first | One live leaf |
+| `-h`, `--help` | Show usage instead of changing tracking | Off |
+
+Missing doesn't mean merged. Restore missing branches from verified Git
+history to keep their relationships. If any missing branch has a live
+descendant, the entire batch stops. You can deliberately untrack live
+leaves first, one at a time. If a missing child also blocks that, restore
+the missing branches first. Batch cleanup works even from an untracked
+branch or detached HEAD and does nothing if no branches are missing.
+
+```sh
+bs untrack api --dry-run
+bs untrack -- help
+bs untrack --missing --dry-run
+bs untrack --missing
+bs ls --long
 ```
 
 ## Inspect and navigate
@@ -390,6 +425,8 @@ remote changes, resolve the problem, and rerun the same command.
 
 Install a loader for command, option, and branch suggestions. Put `bs` on
 your `PATH`, run the installer once, and start a new shell.
+For `untrack`, completion suggests live tracked leaves available here,
+not branch names after `--missing`.
 
 | Argument or option | Purpose | Default |
 | --- | --- | --- |
