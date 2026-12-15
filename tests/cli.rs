@@ -9127,6 +9127,35 @@ fn create_failed_detach_post_checkout_hook_safely_reattaches() {
 }
 
 #[test]
+fn create_short_cluster_commits_selected_changes_like_split_flags() {
+    for (args, message, files) in [
+        (
+            &["api", "-a", "-m", "Add API"][..],
+            "Add API",
+            "new\ntracked",
+        ),
+        (&["api", "-am", "Add API"], "Add API", "new\ntracked"),
+        (&["-u", "-m", "help", "api"], "help", "tracked"),
+        (&["-um", "help", "api"], "help", "tracked"),
+    ] {
+        let f = repair::setup();
+        let repo = f.root.join("repo");
+        fs::write(repo.join("tracked"), "before").unwrap();
+        repair::git(&f, &["add", "tracked"]);
+        commit_empty(&f, &repo, "base");
+        fs::write(repo.join("tracked"), "after").unwrap();
+        fs::write(repo.join("new"), "new").unwrap();
+
+        repair::bs(&f, &[&["create"][..], args].concat());
+
+        assert_eq!(repair::git(&f, &["branch", "--show-current"]), "api");
+        assert_eq!(repair::git(&f, &["show", "HEAD:tracked"]), "after");
+        assert_eq!(repair::git(&f, &["log", "-1", "--format=%B"]), message);
+        assert_eq!(repair::git(&f, &["ls-tree", "--name-only", "HEAD"]), files);
+    }
+}
+
+#[test]
 fn create_all_commits_untracked_nonignored_files_but_not_ignored_files() {
     let fixture = Fixture::new();
     let checkout = fixture.root.join("create-all-files");

@@ -76,6 +76,47 @@ fn moving_stack() -> Fixture {
 }
 
 #[test]
+fn create_short_cluster_previews_match_split_flags_without_writes() {
+    let f = repair::setup();
+    fs::write(f.root.join("repo/new"), "new").unwrap();
+    let before = snapshot(&f.root);
+
+    let split = repair::bs(&f, &["create", "api", "-a", "-m", "Add API", "--dry-run"]);
+    assert_eq!(snapshot(&f.root), before);
+    let clustered = repair::bs(&f, &["create", "api", "-am", "Add API", "--dry-run"]);
+
+    assert_eq!(clustered, split);
+    assert_eq!(snapshot(&f.root), before);
+}
+
+#[test]
+fn create_short_cluster_rejects_invalid_arguments_before_mutation() {
+    let f = repair::setup();
+    let repo = f.root.join("repo");
+    fs::write(repo.join("new"), "new").unwrap();
+    for (args, diagnostic) in [
+        (&["-"][..], "unknown create option"),
+        (&["-ax"], "unknown create option"),
+        (&["-ah"], "unknown create option"),
+        (&["-aa"], "mutually exclusive"),
+        (&["-au"], "mutually exclusive"),
+        (&["--update", "-um", "msg"], "mutually exclusive"),
+        (&["-am", "msg", "-u"], "mutually exclusive"),
+        (&["-m", "one", "-am", "two"], "only one -m"),
+        (&["-um"], "missing value for -m"),
+        (&["-am", "--dry-run"], "missing value for -m"),
+        (&["-ma", "msg"], "unknown create option"),
+        (&["-amAttached"], "unknown create option"),
+    ] {
+        let command = [&["create", "api"][..], args].concat();
+
+        let error = check(&f, &repo, &command, false);
+
+        assert!(error.contains(diagnostic), "{command:?}: {error}");
+    }
+}
+
+#[test]
 fn moving_previews_preserve_split_index_even_during_collision_checks() {
     let f = moving_stack();
     let repo = f.root.join("repo");

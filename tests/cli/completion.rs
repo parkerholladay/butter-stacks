@@ -77,6 +77,26 @@ fn run_completion(fixture: &Fixture, cwd: &Path, script: &str) -> String {
 }
 
 #[test]
+fn completes_create_short_cluster_only_after_the_message() {
+    let f = Fixture::new();
+
+    let replies = run_completion(
+        &f,
+        &f.root,
+        "
+        tab create api -am ''
+        tab create api -am 'Add API' ''
+        tab create api -a -m 'Add API' ''
+        tab create -um help api ''
+        tab create api -au ''
+        ",
+    );
+
+    let remaining = "[--no-interactive --dry-run]\n";
+    assert_eq!(replies, format!("[]\n{}[]\n", remaining.repeat(3)));
+}
+
+#[test]
 fn completes_commands_and_flags_without_a_repository() {
     let fixture = Fixture::new();
 

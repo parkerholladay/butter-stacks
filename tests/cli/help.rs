@@ -30,6 +30,17 @@ fn get_help(fixture: &Fixture, args: &[&str]) -> String {
 }
 
 #[test]
+fn create_help_explains_short_cluster_messages() {
+    let f = Fixture::new();
+
+    let help = get_help(&f, &["help", "create"]);
+
+    assert!(help.contains("-am \"Add API\""));
+    assert!(help.contains("-um"));
+    assert!(help.contains("separate argument"));
+}
+
+#[test]
 fn distinguishes_the_quick_reference_from_the_full_index() {
     let f = Fixture::new();
 
