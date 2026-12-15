@@ -27,17 +27,19 @@ fn run(args: Vec<String>) -> Result<(), String> {
             Ok(())
         }
         [command, rest @ ..] if command == "completion" => completion::run(rest),
-        [command, rest @ ..]
-            if matches!(
-                command.as_str(),
-                "bottom" | "down" | "top" | "up" | "restack" | "sync"
-            ) =>
-        {
+        [command, rest @ ..] if matches!(command.as_str(), "restack" | "sync") => {
+            let (args, dry_run) = match rest {
+                [flag, args @ ..] if flag == "--dry-run" => (args, true),
+                [stack, _, flag] if stack == "--stack" && flag == "--dry-run" => (&rest[..2], true),
+                _ => (rest, false),
+            };
+            let root = nav::parse_args(command, args)?;
+            git::require_supported_version()?;
+            restack::start_with_options(command, root, dry_run)
+        }
+        [command, rest @ ..] if matches!(command.as_str(), "bottom" | "down" | "top" | "up") => {
             let selected_root = nav::parse_args(command, rest)?;
             git::require_supported_version()?;
-            if matches!(command.as_str(), "restack" | "sync") {
-                return restack::start(command, selected_root);
-            }
             nav::navigate(command, selected_root)
         }
         [command, rest @ ..] if matches!(command.as_str(), "continue" | "abort") => match rest {

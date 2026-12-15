@@ -31,6 +31,36 @@ fn rows(f: &Fixture) -> String {
     fs::read_to_string(f.root.join("repo/.git/butter-stacks")).unwrap()
 }
 
+fn preview(f: &Fixture, args: &[&str], should_succeed: bool) -> String {
+    let snapshot = || {
+        (
+            rows(f),
+            git(f, &["show-ref", "--head"]),
+            git(f, &["count-objects", "-v"]),
+            fs::read(f.root.join("repo/.git/index")).unwrap(),
+            fs::read(f.root.join("repo/.git/FETCH_HEAD")).ok(),
+            remote(f, &["show-ref"]),
+        )
+    };
+    let before = snapshot();
+
+    let output = if should_succeed {
+        bs(f, args)
+    } else {
+        reject(f, args)
+    };
+
+    assert_eq!(snapshot(), before);
+    assert!(!fs::read_dir(&f.root).unwrap().any(|entry| {
+        entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with("butter-preview-")
+    }));
+    output
+}
+
 fn setup() -> Fixture {
     let f = Fixture::new();
     f.create_checkout(&f.root.join("repo"));
@@ -91,6 +121,96 @@ fn assert_survivors(f: &Fixture) {
 }
 
 #[test]
+fn preview_preserves_loose_blob_mtime_on_success_and_after_fetch_failure() {
+    let f = setup();
+    let file = f.root.join("repo/incoming");
+    fs::write(&file, "previously staged content").unwrap();
+    let oid = git(&f, &["hash-object", "-w", "incoming"]);
+    fs::rename(file, f.root.join("upstream/incoming")).unwrap();
+    remote(&f, &["add", "incoming"]);
+    remote(&f, &["commit", "-m", "advance"]);
+    let object = f
+        .root
+        .join("repo/.git/objects")
+        .join(&oid[..2])
+        .join(&oid[2..]);
+    let blob = fs::File::open(object).unwrap();
+    blob.set_modified(std::time::UNIX_EPOCH).unwrap();
+    let modified = || blob.metadata().unwrap().modified().unwrap();
+    let before = modified();
+
+    let plan = preview(&f, &["sync", "--dry-run"], true);
+    let after_success = modified();
+    git(&f, &["switch", "trunk"]);
+    commit(&f, "local", "diverge");
+    git(&f, &["switch", "c"]);
+    let error = preview(&f, &["sync", "--dry-run"], false);
+
+    assert!(plan.contains("Would fast-forward"), "{plan}");
+    assert!(error.contains("cannot fast-forward"), "{error}");
+    assert_eq!(after_success, before);
+    assert_eq!(modified(), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn preview_applies_only_one_rewrite_across_local_and_global_config() {
+    use super::PermissionsExt;
+    let mut f = setup();
+    git(&f, &["clone", "-q", "-b", "trunk", ".", "../wrong"]);
+    land(&f, "a");
+    let expected = remote(&f, &["rev-parse", "trunk"]);
+    git(&f, &["remote", "set-url", "origin", "fixture-alias"]);
+    git(
+        &f,
+        &["config", "url.../upstream.insteadOf", "fixture-alias"],
+    );
+    fs::write(
+        f.home.join("global"),
+        "[url \"../wrong\"]\n insteadOf = ../upstream\n",
+    )
+    .unwrap();
+    let bin = f.root.join("bin");
+    fs::create_dir(&bin).unwrap();
+    let wrapper = bin.join("git");
+    fs::write(
+        &wrapper,
+        r#"#!/bin/sh
+export GIT_CONFIG_GLOBAL="$HOME/global" GIT_ALLOW_PROTOCOL=file
+PATH=${PATH#*:} exec git "$@"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    f.path =
+        std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&f.path))).unwrap();
+
+    let plan = preview(&f, &["sync", "--dry-run"], true);
+    bs(&f, &["sync"]);
+
+    assert_eq!(oid(&f, "trunk"), expected);
+    assert!(
+        plan.contains(&expected) && plan.contains("Would untrack landed a"),
+        "{plan}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn preview_respects_named_uploadpack_and_keeps_transport_details_private() {
+    let f = setup();
+    git(&f, &["config", "remote.origin.uploadpack", "false"]);
+
+    let error = preview(&f, &["sync", "--dry-run"], false);
+
+    assert!(
+        error.contains("fetch") && !error.contains("../upstream"),
+        "{error}"
+    );
+    assert!(reject(&f, &["sync"]).contains("fetch"));
+}
+
+#[test]
 fn selects_from_trunk_and_fetches_only_the_configured_upstream() {
     let f = setup();
     remote(&f, &["switch", "-c", "main"]);
@@ -110,6 +230,16 @@ fn selects_from_trunk_and_fetches_only_the_configured_upstream() {
     git(&f, &["switch", "trunk"]);
     assert!(reject(&f, &["sync"]).contains("--stack"));
     assert!(reject(&f, &["sync", "--stack", "b"]).contains("root"));
+    let plan = preview(&f, &["sync", "--stack", "a", "--dry-run"], true);
+    let tip = remote(&f, &["rev-parse", "main"]);
+    assert!(
+        plan.contains(&format!("Would fast-forward trunk to {tip}")),
+        "{plan}"
+    );
+    assert!(
+        plan.contains("source/main") && plan.contains("No confirmed landing"),
+        "{plan}"
+    );
     bs(&f, &["sync", "--stack", "a"]);
 
     assert_eq!(oid(&f, "HEAD"), remote(&f, &["rev-parse", "main"]));
@@ -129,12 +259,32 @@ fn preserves_divergent_trunk_and_stack_on_failure() {
     git(&f, &["switch", "a"]);
     let before = (rows(&f), git(&f, &["show-ref"]));
 
+    assert!(preview(&f, &["sync", "--dry-run"], false).contains("fast-forward"));
     assert!(reject(&f, &["sync"]).contains("fast-forward"));
     git(&f, &["remote", "set-url", "origin", "../missing"]);
+    let error = preview(&f, &["sync", "--dry-run"], false);
+    assert!(
+        error.contains("fetch") && !error.contains("../missing"),
+        "{error}"
+    );
     assert!(reject(&f, &["sync"]).contains("fetch"));
 
     assert_eq!(before, (rows(&f), git(&f, &["show-ref"])));
     assert_eq!(git(&f, &["branch", "--show-current"]), "a");
+}
+
+#[test]
+fn preview_refuses_to_bypass_repository_transport_policy() {
+    let f = setup();
+    git(&f, &["config", "protocol.file.allow", "never"]);
+
+    let error = preview(&f, &["sync", "--dry-run"], false);
+
+    assert!(
+        error.contains("cannot verify upstream transport"),
+        "{error}"
+    );
+    assert!(reject(&f, &["sync"]).contains("fetch"));
 }
 
 #[test]
@@ -211,7 +361,8 @@ fn squash() -> Fixture {
     for (name, script) in [
         (
             "git",
-            r#"if [ "$*" = "remote get-url -- origin" ]; then echo git@github.com:org/project.git; exit; fi
+            r#"export GIT_ALLOW_PROTOCOL=file
+if [ "$*" = "remote get-url -- origin" ]; then echo git@github.com:org/project.git; exit; fi
 PATH=${PATH#*:} exec git "$@""#,
         ),
         (
@@ -249,6 +400,12 @@ fn verifies_squash_without_replaying_parent_commits() {
     )
     .unwrap();
 
+    let plan = preview(&f, &["sync", "--dry-run"], true);
+    assert!(plan.contains("Would untrack landed a"), "{plan}");
+    assert!(
+        plan.contains("Would replay b") && plan.contains("Would replay c"),
+        "{plan}"
+    );
     bs(&f, &["sync"]);
 
     assert_survivors(&f);
@@ -299,6 +456,20 @@ fn fork_c_partial_landing_reparents_each_first_survivor() {
     let before = untouched();
     git(&f, &["switch", "mobile"]);
 
+    let plan = preview(&f, &["sync", "--dry-run"], true);
+
+    let mut lines = plan.lines();
+    for action in [
+        "Would untrack landed a",
+        "Would untrack landed b",
+        "Would reparent c from b to trunk",
+        "Would reparent mobile from a to trunk",
+        "Would replay c",
+        "Would replay mobile",
+    ] {
+        assert!(lines.any(|line| line.contains(action)), "{plan}");
+    }
+    assert!(!plan.contains("other"), "{plan}");
     bs(&f, &["sync"]);
 
     assert_eq!(untouched(), before);
@@ -402,7 +573,9 @@ fn rejects_failed_ambiguous_or_mismatched_squash_evidence() {
     let merge = remote(&f, &["rev-parse", "trunk"]);
     let valid = format!("MERGED\tfalse\ta\ttrunk\t{head}\t{merge}\n");
 
+    assert!(preview(&f, &["sync", "--dry-run"], false).contains("gh"));
     assert!(reject(&f, &["sync"]).contains("gh"));
+    assert_eq!(oid(&f, "trunk"), merge);
     for answer in [
         valid.replace("MERGED", "CLOSED"),
         valid.replace("false", "true"),
@@ -548,6 +721,7 @@ fn respects_operations_local_files_and_occupied_worktrees() {
     fs::write(f.root.join("repo/.git/info/exclude"), "extra\n").unwrap();
     fs::write(f.root.join("repo/extra"), "mine").unwrap();
 
+    assert!(preview(&f, &["sync", "--stack", "a", "--dry-run"], false).contains("extra"));
     assert!(reject(&f, &["sync", "--stack", "a"]).contains("extra"));
 
     assert_eq!(fs::read(f.root.join("repo/extra")).unwrap(), b"mine");

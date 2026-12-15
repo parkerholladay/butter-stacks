@@ -11,6 +11,8 @@ use std::{
 #[cfg(unix)]
 #[path = "cli/completion.rs"]
 mod completion;
+#[path = "cli/dry_run.rs"]
+mod dry_run;
 #[path = "cli/forks.rs"]
 mod forks;
 #[path = "cli/help.rs"]

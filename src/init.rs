@@ -9,6 +9,39 @@ struct Branch {
     oid: String,
 }
 
+pub(super) fn load_or_initialize(
+    state: &std::path::Path,
+    allow_selection: bool,
+    dry_run: bool,
+) -> Result<Vec<u8>, String> {
+    match fs::read(state) {
+        Ok(bytes) => return Ok(bytes),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("could not read tracked stacks metadata: {error}")),
+    }
+    if !allow_selection || !crate::terminal::is_interactive() {
+        return Err("run `bs init <local-trunk>` first".to_owned());
+    }
+    if dry_run {
+        let trunk = select_branch()?;
+        if state.with_file_name(LOCK_FILE).exists() {
+            return Err("another butter metadata update is in progress (lock exists)".into());
+        }
+        println!(
+            "Would initialize tracked stacks with local trunk `{}`.",
+            trunk.name
+        );
+        return Ok(initial_state(&trunk).into_bytes());
+    }
+    initialize(None)?;
+    fs::read(state)
+        .map_err(|error| format!("could not read initialized tracked stacks metadata: {error}"))
+}
+
+fn initial_state(trunk: &Branch) -> String {
+    format!("{}refs/heads/{}\n", crate::store::STATE_HEADER, trunk.name)
+}
+
 pub(super) fn initialize(explicit_trunk: Option<&String>) -> Result<(), String> {
     if git(&["rev-parse", "--is-inside-work-tree"])?.trim() != "true" {
         return Err("not inside a Git working tree; run `bs init` from a checkout".to_owned());
@@ -98,7 +131,7 @@ fn write_state(
     state: &std::path::Path,
     trunk: &Branch,
 ) -> Result<(), String> {
-    let prefix = format!("{}refs/heads/{}\n", crate::store::STATE_HEADER, trunk.name);
+    let prefix = initial_state(trunk);
     let existing = match fs::read(state) {
         Ok(existing) if existing.starts_with(prefix.as_bytes()) => Some(existing),
         Ok(existing) if existing.starts_with(crate::store::STATE_HEADER.as_bytes()) => {

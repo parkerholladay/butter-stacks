@@ -19,6 +19,7 @@ pub(super) struct Options {
     stage_all: bool,
     stage_update: bool,
     no_interactive: bool,
+    dry_run: bool,
 }
 
 struct IndexSnapshot {
@@ -38,6 +39,16 @@ struct CreateContext<'a> {
     common_dir: &'a Path,
     metadata_path: &'a Path,
     original_metadata: &'a [u8],
+}
+
+impl CreateContext<'_> {
+    fn proposed_edge(&self) -> Edge {
+        Edge {
+            child: self.target_ref.to_owned(),
+            parent: self.parent_ref.to_owned(),
+            cutoff: self.parent_oid.to_owned(),
+        }
+    }
 }
 
 struct RefTransaction {
@@ -93,25 +104,18 @@ pub(super) fn create(options: Options) -> Result<(), String> {
     let parent_oid = git(&["rev-parse", "--verify", "HEAD^{commit}"])?
         .trim()
         .to_owned();
-    ensure_no_operation()?;
+    if options.dry_run {
+        ensure_no_operation_files()?;
+    } else {
+        ensure_no_operation()?;
+    }
 
     let (common_dir, metadata_path) = crate::stack::get_state_paths()?;
     if common_dir.join(METADATA_LOCK).exists() {
         return Err("another butter metadata update is in progress (lock exists)".to_owned());
     }
-    let original = match fs::read(&metadata_path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            if options.no_interactive || !crate::terminal::is_interactive() {
-                return Err("run `bs init <local-trunk>` first".to_owned());
-            }
-            crate::init::initialize(None)?;
-            fs::read(&metadata_path).map_err(|error| {
-                format!("could not read initialized tracked stacks metadata: {error}")
-            })?
-        }
-        Err(error) => return Err(format!("could not read tracked stacks metadata: {error}")),
-    };
+    let original =
+        crate::init::load_or_initialize(&metadata_path, !options.no_interactive, options.dry_run)?;
     let mut state = crate::stack::parse_state(&original)?;
     crate::stack::validate_state(&state)?;
     let parent_tip = crate::git::resolve_reference(&parent_ref)?;
@@ -133,12 +137,21 @@ pub(super) fn create(options: Options) -> Result<(), String> {
 
     let snapshot = snapshot_index()?;
     let interactive = !options.no_interactive && crate::terminal::is_interactive();
+    let preview = if options.dry_run {
+        let mut view = CheckoutPreview::new(&snapshot, &common_dir, &parent_oid)?;
+        if interactive || options.stage_all || options.stage_update {
+            view.guard_worktree()?;
+        }
+        Some(view)
+    } else {
+        None
+    };
     let message = options.message.as_deref();
     let stage_selection = if options.stage_all {
         Some(StageSelection::All)
     } else if options.stage_update {
         Some(StageSelection::Update)
-    } else if interactive && has_worktree_changes()? {
+    } else if interactive && has_worktree_changes(preview.as_ref())? {
         let choices = vec![
             "Keep current staging",
             "Stage tracked changes",
@@ -154,10 +167,18 @@ pub(super) fn create(options: Options) -> Result<(), String> {
         None
     };
 
+    state.edges.push(context.proposed_edge());
+    state
+        .edges
+        .sort_by(|left, right| left.child.cmp(&right.child));
+    crate::stack::validate_graph(&state)?;
+    if let Some(preview) = preview {
+        return preview.report(stage_selection, &context, message.is_none());
+    }
     validate_operation_and_source(&parent_ref, &parent_oid)?;
     if let Some(selection) = stage_selection {
         if message.is_none() && !interactive {
-            return preview_exact_result(&snapshot, selection, &mut state, &context);
+            return preview_exact_result(&snapshot, selection, &state, &context);
         }
         validate_operation_and_source(&parent_ref, &parent_oid)?;
         run_add(selection, &parent_ref, &parent_oid)?;
@@ -174,7 +195,7 @@ pub(super) fn create(options: Options) -> Result<(), String> {
     validate_source(&parent_ref, &parent_oid)
         .and_then(|_| ensure_no_operation_files())
         .map_err(|error| format_create_failure(&context, &commit_oid, error))?;
-    publish_and_record(&mut state, &commit_oid, &context)
+    publish_and_record(&state, &commit_oid, &context)
 }
 
 #[derive(Clone, Copy)]
@@ -183,23 +204,35 @@ enum StageSelection {
     Update,
 }
 
+impl StageSelection {
+    fn add_args(self) -> [&'static str; 2] {
+        match self {
+            Self::All => ["add", "-A"],
+            Self::Update => ["add", "-u"],
+        }
+    }
+}
+
 fn usage() -> String {
-    "usage: bs create <branch> [-m <message>] [-a|--all | -u|--update] [--no-interactive]"
+    "usage: bs create <branch> [-m <message>] [-a|--all | -u|--update] [--no-interactive] [--dry-run]"
         .to_owned()
 }
 
 pub(super) fn parse_args(args: &[String]) -> Result<Options, String> {
     let mut options = Options::default();
-    if let [separator, branch] = args
+    let has_prefix = args.first().is_some_and(|arg| arg == "--dry-run");
+    if let [separator, branch] = &args[usize::from(has_prefix)..]
         && separator == "--"
         && !branch.starts_with('-')
     {
         options.branch = Some(branch.clone());
+        options.dry_run = has_prefix;
         return Ok(options);
     }
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
+            "--dry-run" if !options.dry_run => options.dry_run = true,
             "-m" => {
                 index += 1;
                 let value = args
@@ -431,6 +464,10 @@ fn git_path(args: &[&str]) -> Result<PathBuf, String> {
     if bytes.is_empty() {
         return Err("Git returned an empty path".to_owned());
     }
+    path_from_bytes(bytes)
+}
+
+fn path_from_bytes(bytes: &[u8]) -> Result<PathBuf, String> {
     #[cfg(unix)]
     let path = {
         use std::os::unix::ffi::OsStringExt;
@@ -515,36 +552,22 @@ fn is_reparse_point(_: &fs::Metadata) -> bool {
     false
 }
 
+fn staged_diff<'a>(base: &'a str, format: &'static str) -> [&'a str; 9] {
+    [
+        "diff-index",
+        "--cached",
+        format,
+        "--no-ext-diff",
+        "--no-textconv",
+        "--ignore-submodules=none",
+        "--ita-invisible-in-index",
+        base,
+        "--",
+    ]
+}
+
 fn index_has_changes(index: &Path, parent: &str, no_fsmonitor: bool) -> Result<bool, String> {
-    let args = if no_fsmonitor {
-        vec![
-            "-c",
-            "core.fsmonitor=false",
-            "-c",
-            "splitIndex.sharedIndexExpire=never",
-            "diff-index",
-            "--cached",
-            "--quiet",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--ignore-submodules=none",
-            "--ita-invisible-in-index",
-            parent,
-            "--",
-        ]
-    } else {
-        vec![
-            "diff-index",
-            "--cached",
-            "--quiet",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--ignore-submodules=none",
-            "--ita-invisible-in-index",
-            parent,
-            "--",
-        ]
-    };
+    let args = staged_diff(parent, "--quiet");
     let output = run_index_read(index, &args, no_fsmonitor, no_fsmonitor)
         .map_err(|error| format!("could not inspect staged index: {error}"))?;
     match output.status.code() {
@@ -589,8 +612,9 @@ fn run_index_read(
         .output()
 }
 
-fn has_worktree_changes() -> Result<bool, String> {
-    let output = safe_git_command()
+fn has_worktree_changes(preview: Option<&CheckoutPreview>) -> Result<bool, String> {
+    let mut command = preview.map_or_else(safe_git_command, CheckoutPreview::command);
+    let output = command
         .args([
             "status",
             "--porcelain=v1",
@@ -629,14 +653,9 @@ fn has_worktree_changes() -> Result<bool, String> {
 
 fn run_add(selection: StageSelection, parent_ref: &str, parent_oid: &str) -> Result<(), String> {
     let root = git_path(&["rev-parse", "--show-toplevel"])?;
-    let args = if matches!(selection, StageSelection::All) {
-        &["add", "-A"][..]
-    } else {
-        &["add", "-u"][..]
-    };
     validate_attached_source(parent_ref, parent_oid)?;
     let output = safe_git_command()
-        .args(args)
+        .args(selection.add_args())
         .current_dir(root)
         .output()
         .map_err(|error| format!("could not run Git add: {error}"))?;
@@ -650,10 +669,317 @@ fn run_add(selection: StageSelection, parent_ref: &str, parent_oid: &str) -> Res
     }
 }
 
+pub(super) struct CheckoutPreview {
+    repo: crate::git::PreviewRepo,
+    settings: Vec<String>,
+}
+
+impl CheckoutPreview {
+    pub(super) fn current() -> Result<Self, String> {
+        let (common, _) = crate::stack::get_state_paths()?;
+        let head = git(&["rev-parse", "--verify", "HEAD^{commit}"])?;
+        let mut preview = Self::new(&snapshot_index()?, &common, head.trim())?;
+        preview.guard_worktree()?;
+        Ok(preview)
+    }
+
+    fn new(snapshot: &IndexSnapshot, common_dir: &Path, head: &str) -> Result<Self, String> {
+        let repo = crate::git::PreviewRepo::new()?;
+        let dir = repo.dir();
+        let index_dir = snapshot
+            .path
+            .parent()
+            .ok_or("Git index has no parent directory")?;
+        if index_dir.join("index.lock").exists() {
+            return Err("Git index lock exists; cannot verify staging".into());
+        }
+        copy_index(snapshot, &dir.join("index"))?;
+        // Reading a live split index through Git can freshen its shared base.
+        let prepare = || -> io::Result<()> {
+            for entry in fs::read_dir(index_dir)? {
+                let entry = entry?;
+                if entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("sharedindex.")
+                    && entry.file_type()?.is_file()
+                {
+                    fs::copy(entry.path(), dir.join(entry.file_name()))?;
+                }
+            }
+            fs::write(dir.join("HEAD"), format!("{head}\n"))?;
+            fs::create_dir_all(dir.join("info"))?;
+            for name in ["info/exclude", "info/attributes", "info/sparse-checkout"] {
+                let source = if name == "info/sparse-checkout" {
+                    index_dir
+                } else {
+                    common_dir
+                }
+                .join(name);
+                if source.try_exists()? {
+                    fs::copy(source, dir.join(name))?;
+                }
+            }
+            Ok(())
+        };
+        prepare().map_err(|e| format!("cannot prepare checkout preview: {e}"))?;
+        let preview = Self {
+            repo,
+            settings: Self::staging_settings()?,
+        };
+        if !preview.paths(&["ls-files", "--unmerged", "-z"])?.is_empty() {
+            return Err("cannot preview with unmerged index entries".into());
+        }
+        Ok(preview)
+    }
+
+    fn guard_worktree(&mut self) -> Result<(), String> {
+        let root = git_path(&["rev-parse", "--show-toplevel"])?;
+        let entries = self.paths(&["ls-files", "--stage", "-z"])?;
+        self.guard_submodules(&root, &entries)
+    }
+
+    // Git add and status spawn Git inside populated submodules. Optional locks
+    // prevent index refresh, but not clean filters or split-base freshening.
+    fn guard_submodules(&mut self, root: &Path, entries: &[u8]) -> Result<(), String> {
+        for entry in entries
+            .split(|b| *b == 0)
+            .filter(|e| e.starts_with(b"160000 "))
+        {
+            let start = entry
+                .iter()
+                .position(|b| *b == b'\t')
+                .ok_or("invalid gitlink")?
+                + 1;
+            let path = root.join(path_from_bytes(&entry[start..])?);
+            if !path.join(".git").try_exists().map_err(|e| e.to_string())? {
+                continue;
+            }
+            let parent = root.canonicalize().map_err(|e| e.to_string())?;
+            let child = path.canonicalize().map_err(|e| e.to_string())?;
+            if child == parent || !child.starts_with(&parent) {
+                return Err(format!(
+                    "cannot safely inspect submodule {}",
+                    path.display()
+                ));
+            }
+            let read = |args: &[&str]| {
+                let output = crate::git::git_command(
+                    Some(&path),
+                    &[
+                        "-c",
+                        "core.fsmonitor=false",
+                        "-c",
+                        "core.hooksPath=/dev/null",
+                    ],
+                )
+                .env("GIT_OPTIONAL_LOCKS", "0")
+                .args(args)
+                .output()
+                .map_err(|e| e.to_string())?;
+                if !output.status.success() {
+                    return Err(format!("cannot inspect submodule {}", path.display()));
+                }
+                Ok(output.stdout)
+            };
+            let git_dir = read(&["rev-parse", "--absolute-git-dir"])?;
+            let git_dir = path_from_bytes(git_dir.strip_suffix(b"\n").unwrap_or(&git_dir))?;
+            for file in fs::read_dir(git_dir).map_err(|e| e.to_string())? {
+                if file
+                    .map_err(|e| e.to_string())?
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("sharedindex.")
+                {
+                    return Err(format!(
+                        "cannot safely preview submodule {} with a split index",
+                        path.display()
+                    ));
+                }
+            }
+            let config = read(&["config", "--null", "--list", "--includes"])?;
+            self.settings.extend(disable_filters(
+                std::str::from_utf8(&config).map_err(|e| e.to_string())?,
+            ));
+            self.guard_submodules(&path, &read(&["ls-files", "--stage", "-z"])?)?;
+        }
+        Ok(())
+    }
+
+    fn staging_settings() -> Result<Vec<String>, String> {
+        let mut settings = Vec::new();
+        let config = git(&["config", "--null", "--list", "--includes"])?;
+        for entry in config.split_terminator('\0') {
+            let (key, value) = entry.split_once('\n').unwrap_or((entry, "true"));
+            if (key.starts_with("core.") && key != "core.worktree")
+                || key.starts_with("add.")
+                || key.starts_with("index.")
+                || key.starts_with("splitindex.")
+                || (key.starts_with("filter.") && key.ends_with(".required"))
+            {
+                settings.push(format!("{key}={value}"));
+            }
+        }
+        settings.extend(disable_filters(&config));
+        Ok(settings)
+    }
+
+    fn command(&self) -> Command {
+        let mut command = self.repo.command(&[]);
+        command.env("GIT_WORK_TREE", ".");
+        for setting in &self.settings {
+            command.arg("-c").arg(setting);
+        }
+        command.args([
+            "-c",
+            "core.bare=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.quotePath=true",
+            "-c",
+            "diff.renames=false",
+        ]);
+        command
+    }
+
+    pub(super) fn paths(&self, args: &[&str]) -> Result<Vec<u8>, String> {
+        let output = self
+            .command()
+            .args(args)
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !output.status.success() {
+            let error = String::from_utf8_lossy(&output.stderr);
+            if error.contains("clean filter") {
+                return Err(
+                    "cannot verify checkout without running an external clean filter".into(),
+                );
+            }
+            return Err(format!("cannot verify checkout preview: {}", error.trim()));
+        }
+        Ok(output.stdout)
+    }
+
+    fn run(&self, args: &[&str]) -> Result<String, String> {
+        String::from_utf8(self.paths(args)?).map_err(|e| e.to_string())
+    }
+
+    fn stage_changes(&self, selection: StageSelection) -> Result<String, String> {
+        // Git freshens matching objects even in alternates. Keep only private
+        // copies of indexed objects available while writing trees and blobs.
+        let objects = self.repo.dir().join("objects");
+        let pack = objects.join("pack/pack");
+        self.run(&[
+            "pack-objects",
+            "--indexed-objects",
+            "--window=0",
+            "--compression=0",
+            pack.to_str().ok_or("invalid preview pack path")?,
+        ])?;
+        let alternates = objects.join("info/alternates");
+        let saved = objects.join("info/alternates.saved");
+        fs::rename(&alternates, &saved).map_err(|e| e.to_string())?;
+        let before = self.run(&["write-tree"])?;
+        self.run(&selection.add_args())?;
+        fs::rename(&saved, &alternates).map_err(|e| e.to_string())?;
+        self.run(&staged_diff(before.trim(), "--name-only"))
+    }
+
+    fn report(
+        &self,
+        selection: Option<StageSelection>,
+        context: &CreateContext<'_>,
+        needs_message: bool,
+    ) -> Result<(), String> {
+        ensure_no_operation_files()?;
+        validate_source(context.parent_ref, context.parent_oid)?;
+        if current_ref()? != context.parent_ref {
+            return Err("HEAD changed during preview".into());
+        }
+        let staged = selection.map(|mode| self.stage_changes(mode)).transpose()?;
+        let changes = self.run(&staged_diff(context.parent_oid, "--name-only"))?;
+        if let Some(staged) = staged {
+            if staged.is_empty() {
+                println!("No staging changes.");
+            } else {
+                println!("Would stage:");
+                for file in staged.lines() {
+                    println!("  {file}");
+                }
+            }
+        } else {
+            println!("Would keep current staging.");
+        }
+        if changes.is_empty() {
+            println!("No commit; would use the parent tip.");
+        } else {
+            println!("Would commit:");
+            for file in changes.lines() {
+                println!("  {file}");
+            }
+            if needs_message {
+                println!("Execution requires -m <message> in non-interactive mode.");
+            }
+            println!("Commit hooks and the editor are not run in preview.");
+        }
+        println!(
+            "Would create, switch to and track {} -> {} (cutoff {})",
+            context.target_ref.trim_start_matches("refs/heads/"),
+            context.parent_ref.trim_start_matches("refs/heads/"),
+            context.parent_oid
+        );
+        Ok(())
+    }
+}
+
+fn disable_filters(config: &str) -> impl Iterator<Item = String> {
+    config
+        .split_terminator('\0')
+        .filter_map(|entry| {
+            let key = entry.split('\n').next()?;
+            let (driver, action) = key.rsplit_once('.')?;
+            (driver.starts_with("filter.") && matches!(action, "clean" | "process"))
+                .then_some(driver)
+        })
+        .flat_map(|driver| {
+            [
+                format!("{driver}.clean="),
+                format!("{driver}.process="),
+                format!("{driver}.required=true"),
+            ]
+        })
+}
+
+fn copy_index(snapshot: &IndexSnapshot, candidate: &Path) -> Result<(), String> {
+    if let Some(bytes) = &snapshot.bytes {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(candidate)
+            .map_err(|error| format!("could not create alternate Git index: {error}"))?;
+        file.write_all(bytes)
+            .map_err(|error| format!("could not copy Git index: {error}"))?;
+        if let Some(modified) = snapshot.modified {
+            file.set_modified(modified)
+                .map_err(|error| format!("could not preserve Git index timestamp: {error}"))?;
+            if file.metadata().and_then(|meta| meta.modified()).ok() != Some(modified) {
+                return Err("alternate index timestamp was not preserved".to_owned());
+            }
+        }
+        apply_snapshot_permissions(&file, snapshot)?;
+        file.sync_all()
+            .map_err(|error| format!("could not sync alternate Git index: {error}"))?;
+    }
+    Ok(())
+}
+
 fn preview_exact_result(
     snapshot: &IndexSnapshot,
     selection: StageSelection,
-    state: &mut StackState,
+    state: &StackState,
     context: &CreateContext<'_>,
 ) -> Result<(), String> {
     let index_dir = snapshot
@@ -663,25 +989,7 @@ fn preview_exact_result(
     let temp_dir = create_temp_dir(index_dir)?;
     let candidate = temp_dir.join("index");
     let result = (|| {
-        if let Some(bytes) = &snapshot.bytes {
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&candidate)
-                .map_err(|error| format!("could not create alternate Git index: {error}"))?;
-            file.write_all(bytes)
-                .map_err(|error| format!("could not copy Git index: {error}"))?;
-            if let Some(modified) = snapshot.modified {
-                file.set_modified(modified)
-                    .map_err(|error| format!("could not preserve Git index timestamp: {error}"))?;
-                if file.metadata().and_then(|meta| meta.modified()).ok() != Some(modified) {
-                    return Err("alternate index timestamp was not preserved".to_owned());
-                }
-            }
-            apply_snapshot_permissions(&file, snapshot)?;
-            file.sync_all()
-                .map_err(|error| format!("could not sync alternate Git index: {error}"))?;
-        }
+        copy_index(snapshot, &candidate)?;
         run_alternate_add(
             &candidate,
             selection,
@@ -740,14 +1048,10 @@ fn run_alternate_add(
     parent_oid: &str,
 ) -> Result<(), String> {
     let root = git_path(&["rev-parse", "--show-toplevel"])?;
-    let args = if matches!(selection, StageSelection::All) {
-        &["-c", "splitIndex.sharedIndexExpire=never", "add", "-A"][..]
-    } else {
-        &["-c", "splitIndex.sharedIndexExpire=never", "add", "-u"][..]
-    };
     validate_attached_source(parent_ref, parent_oid)?;
     let output = safe_git_command()
-        .args(args)
+        .args(["-c", "splitIndex.sharedIndexExpire=never"])
+        .args(selection.add_args())
         .current_dir(root)
         .env("GIT_INDEX_FILE", candidate)
         .output()
@@ -862,7 +1166,7 @@ fn install_empty_preview(
 }
 
 fn create_child_without_commit(
-    state: &mut StackState,
+    state: &StackState,
     context: &CreateContext<'_>,
 ) -> Result<(), String> {
     if current_ref()? != context.parent_ref
@@ -1201,7 +1505,7 @@ fn read_ref_acknowledgment(
 }
 
 fn publish_and_record(
-    state: &mut StackState,
+    state: &StackState,
     child_oid: &str,
     context: &CreateContext<'_>,
 ) -> Result<(), String> {
@@ -1227,14 +1531,6 @@ fn publish_and_record(
             "checkout/ref verification failed; preserve current HEAD and refs".to_owned(),
         ));
     }
-    state.edges.push(Edge {
-        child: context.target_ref.to_owned(),
-        parent: context.parent_ref.to_owned(),
-        cutoff: context.parent_oid.to_owned(),
-    });
-    state
-        .edges
-        .sort_by(|left, right| left.child.cmp(&right.child));
     let desired = crate::stack::serialize_state(state);
     crate::store::transact(
         context.common_dir,

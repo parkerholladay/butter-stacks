@@ -2,8 +2,8 @@ use crate::upstream::Upstream;
 use std::{collections::BTreeSet, process::Command};
 
 use super::{
-    Edge, Result, Scope, StackState, checkout, current, git, nav, replay, restore, run_git, short,
-    stack, store, validate_boundaries, validate_replay,
+    Edge, History, Result, Scope, StackState, checkout, current, git, nav, plan_replay, replay,
+    restore, run_git, short, stack, store, validate_boundaries,
 };
 
 pub(super) fn run(
@@ -11,27 +11,45 @@ pub(super) fn run(
     chain: &[&Edge],
     mut inspection: stack::Inspection,
     original: &str,
+    dry_run: bool,
 ) -> Result<()> {
     validate_boundaries(chain, &inspection)?;
     if nav::is_symbolic_branch(&state.trunk)? {
         return Err("configure a direct local branch as trunk".into());
     }
     let upstream = Upstream::resolve(&state.trunk)?;
-    let fetched = upstream.fetch()?;
+    let preview = dry_run.then(git::PreviewRepo::new).transpose()?;
+    let history = preview.as_ref().map_or(History::Local, History::Preview);
+    let fetched = upstream.fetch(history)?;
     let trunk = inspection.tips.get_mut(&state.trunk).unwrap();
-    if trunk.oid != fetched {
-        fast_forward(trunk, &fetched, original)?;
-        println!("Fast-forwarded {} to {fetched}", short(&state.trunk));
-        trunk.oid = fetched;
+    if dry_run {
+        println!(
+            "Dry run: fetched {}/{} at {fetched}; Git may still reject checkout or merge.",
+            upstream.remote, upstream.base
+        );
     }
-    println!(
-        "{} is up to date with {}/{}",
-        short(&state.trunk),
-        upstream.remote,
-        upstream.base
-    );
+    if trunk.oid != fetched {
+        fast_forward(trunk, &fetched, original, history)?;
+        let action = if dry_run {
+            "Would fast-forward"
+        } else {
+            "Fast-forwarded"
+        };
+        println!("{action} {} to {fetched}", short(&state.trunk));
+        trunk.oid = fetched;
+    } else if dry_run {
+        println!("{} is up to date", short(&state.trunk));
+    }
+    if !dry_run {
+        println!(
+            "{} is up to date with {}/{}",
+            short(&state.trunk),
+            upstream.remote,
+            upstream.base
+        );
+    }
 
-    let landed = upstream.landed_prefixes(state, chain, &inspection)?;
+    let landed = upstream.landed_prefixes(state, chain, &inspection, history)?;
     if landed.is_empty() {
         println!("No confirmed landing; stack unchanged");
         return Ok(());
@@ -41,7 +59,12 @@ pub(super) fn run(
         .copied()
         .filter(|e| !landed.contains(e.child.as_str()))
         .collect();
-    validate_saved_ranges(&survivors, &inspection, &inspection.tips[&state.trunk].oid)?;
+    validate_saved_ranges(
+        &survivors,
+        &inspection,
+        &inspection.tips[&state.trunk].oid,
+        history,
+    )?;
     let mut updated = state.clone();
     updated.edges.retain(|e| !landed.contains(e.child.as_str()));
     let mut roots = Vec::new();
@@ -60,7 +83,32 @@ pub(super) fn run(
     };
     stack::validate_graph(&updated)?;
     let remaining = scope.edges(&updated);
-    validate_replay(&updated, &remaining, &inspection)?;
+    let plan = plan_replay(&updated, &remaining, &inspection, history)?;
+    if dry_run {
+        for edge in chain.iter().filter(|e| landed.contains(e.child.as_str())) {
+            println!(
+                "Would untrack landed {}; keep local branch",
+                short(&edge.child)
+            );
+        }
+        for edge in survivors
+            .iter()
+            .filter(|e| landed.contains(e.parent.as_str()))
+        {
+            println!(
+                "Would reparent {} from {} to {}",
+                short(&edge.child),
+                short(&edge.parent),
+                short(&state.trunk)
+            );
+        }
+        return plan.preview(
+            &remaining,
+            &inspection,
+            history,
+            &crate::create::CheckoutPreview::current()?,
+        );
+    }
     let (dir, path) = stack::get_state_paths()?;
     store::transact(
         &dir,
@@ -87,13 +135,14 @@ fn validate_saved_ranges(
     survivors: &[&Edge],
     inspection: &stack::Inspection,
     trunk: &str,
+    history: History<'_>,
 ) -> Result<()> {
     for edge in survivors {
         let parent = &inspection.tips[&edge.parent].oid;
         if *parent == edge.cutoff {
             continue;
         }
-        if !git::is_ancestor(&edge.cutoff, parent)? && !git::is_ancestor(&edge.cutoff, trunk)? {
+        if !git::is_ancestor(&edge.cutoff, parent)? && !history.is_ancestor(&edge.cutoff, trunk)? {
             return Err(format!(
                 "cutoff for {} is on neither its parent nor trunk; inspect `bs ls --long` and reconcile unlanded work before syncing",
                 short(&edge.child)
@@ -112,15 +161,28 @@ fn validate_saved_ranges(
     Ok(())
 }
 
-fn fast_forward(trunk: &git::BranchTip, fetched: &str, original: &str) -> Result<()> {
-    if !git::is_ancestor(&trunk.oid, fetched)? {
+fn fast_forward(
+    trunk: &git::BranchTip,
+    fetched: &str,
+    original: &str,
+    history: History<'_>,
+) -> Result<()> {
+    if !history.is_ancestor(&trunk.oid, fetched)? {
         return Err(
             "cannot fast-forward trunk; reconcile local commits with upstream and retry".into(),
         );
     }
-    checkout::protect_files(fetched, None)?;
+    let view = matches!(history, History::Preview(_))
+        .then(crate::create::CheckoutPreview::current)
+        .transpose()?;
+    checkout::protect_destination(view.as_ref(), history, fetched, None)?;
     if original != trunk.reference {
-        checkout::protect_files(&trunk.oid, None)?;
+        checkout::protect_destination(view.as_ref(), History::Local, &trunk.oid, None)?;
+    }
+    if matches!(history, History::Preview(_)) {
+        return Ok(());
+    }
+    if original != trunk.reference {
         nav::switch_to_branch(&trunk.reference)?;
     }
     checkout::require_clean()?;
@@ -146,8 +208,74 @@ fn fast_forward(trunk: &git::BranchTip, fetched: &str, original: &str) -> Result
 }
 
 impl Upstream {
-    fn fetch(&self) -> Result<String> {
-        let output = git::run_git_output(&[
+    fn preview_fetch(&self, repo: &git::PreviewRepo, args: &[&str]) -> Result<()> {
+        const UNKNOWN: &str =
+            "cannot verify upstream transport for preview; check Git configuration";
+        let transport = [
+            "config",
+            "--null",
+            "--get-regexp",
+            r"^(protocol\.|credential\.|http\.|ssh\.|core\.(sshcommand|gitproxy|askpass)$|remote\..*\.(vcs|proxy|proxyauthmethod|serveroption)$)",
+        ];
+        let real = git::run_git_output(&transport)?;
+        let private = History::Preview(repo).output(&transport)?;
+        if !matches!(real.status.code(), Some(0 | 1))
+            || real.status != private.status
+            || real.stdout != private.stdout
+        {
+            return Err(UNKNOWN.into());
+        }
+        let settings = git::run_git_output(&[
+            "config",
+            "--null",
+            "--get-regexp",
+            r"^(remote\..*\.(url|uploadpack)|url\..*\.insteadof)$",
+        ])?;
+        if !settings.status.success() {
+            return Err(UNKNOWN.into());
+        }
+        let raw = std::str::from_utf8(&settings.stdout).map_err(|_| UNKNOWN)?;
+        let url = format!("remote.{}.url", self.remote);
+        let uploadpack = format!("remote.{}.uploadpack", self.remote);
+        // Unpacking can freshen matching loose objects in the real alternate.
+        let mut config = vec![("fetch.unpackLimit", "1")];
+        for entry in raw.split_terminator('\0') {
+            let (key, value) = entry.split_once('\n').ok_or(UNKNOWN)?;
+            if key == url || key == uploadpack || key.starts_with("url.") {
+                config.push((key, value));
+            }
+        }
+        let run = |args: &[&str]| {
+            let mut command = repo.command(args);
+            command.env("GIT_CONFIG_COUNT", config.len().to_string());
+            for (i, (key, value)) in config.iter().enumerate() {
+                command
+                    .env(format!("GIT_CONFIG_KEY_{i}"), key)
+                    .env(format!("GIT_CONFIG_VALUE_{i}"), value);
+            }
+            command.output().map_err(|_| UNKNOWN)
+        };
+        // Resolve the named remote in both contexts, never fetch an already rewritten URL.
+        let resolve = ["ls-remote", "--get-url", "--", &self.remote];
+        let expected = git::run_git_output(&resolve)?;
+        let resolved = run(&resolve)?;
+        if !expected.status.success()
+            || !resolved.status.success()
+            || expected.stdout != resolved.stdout
+        {
+            return Err(UNKNOWN.into());
+        }
+        let output = run(args)?;
+        if !output.status.success() {
+            return Err(
+                "cannot fetch trunk for preview; check upstream access and configuration".into(),
+            );
+        }
+        Ok(())
+    }
+
+    fn fetch(&self, history: History<'_>) -> Result<String> {
+        let args = [
             "fetch",
             "--no-tags",
             "--no-prune",
@@ -158,20 +286,33 @@ impl Upstream {
             "--",
             &self.remote,
             &format!("refs/heads/{}", self.base),
-        ])?;
-        if !output.status.success() {
-            return Err(format!(
-                "cannot fetch trunk: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            ));
-        }
-        let path = run_git(&["rev-parse", "--git-path", "FETCH_HEAD"])?;
-        let record = std::fs::read_to_string(path.trim_end()).map_err(|e| e.to_string())?;
+        ];
+        let path = match history {
+            History::Local => {
+                let output = git::run_git_output(&args)?;
+                if !output.status.success() {
+                    return Err(format!(
+                        "cannot fetch trunk: {}",
+                        String::from_utf8_lossy(&output.stderr).trim()
+                    ));
+                }
+                run_git(&["rev-parse", "--git-path", "FETCH_HEAD"])?
+                    .trim_end()
+                    .into()
+            }
+            History::Preview(repo) => {
+                self.preview_fetch(repo, &args)?;
+                repo.dir().join("FETCH_HEAD")
+            }
+        };
+        let record = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
         let (oid, _) = record.split_once('\t').ok_or("missing fetched commit")?;
         if record.lines().count() != 1 || !oid.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err("ambiguous fetch result; check trunk's upstream".into());
         }
-        git::ensure_commit(oid)?;
+        if !history.has_commit(oid)? {
+            return Err("cannot verify fetched trunk commit".into());
+        }
         Ok(oid.to_owned())
     }
 
@@ -180,6 +321,7 @@ impl Upstream {
         state: &StackState,
         chain: &[&'a Edge],
         inspection: &stack::Inspection,
+        history: History<'_>,
     ) -> Result<BTreeSet<&'a str>> {
         let trunk = &inspection.tips[&state.trunk].oid;
         let mut landed = BTreeSet::new();
@@ -191,10 +333,10 @@ impl Upstream {
             let head = short(&edge.child);
             let is_landed = if tip == &edge.cutoff {
                 false
-            } else if git::is_ancestor(tip, trunk)? {
+            } else if history.is_ancestor(tip, trunk)? {
                 true
             } else if let Some(repo) = &self.repo {
-                verify_pr(repo, head, &self.base, tip, trunk)?
+                verify_pr(repo, head, &self.base, tip, trunk, history)?
             } else {
                 false
             };
@@ -205,7 +347,7 @@ impl Upstream {
             for child in state.children(&edge.child) {
                 if child.cutoff != *tip
                     && child.cutoff != edge.cutoff
-                    && git::is_ancestor(&child.cutoff, trunk)?
+                    && history.is_ancestor(&child.cutoff, trunk)?
                 {
                     return Err(format!(
                         "{head}'s child cutoff landed but its local tip did not; reconcile local work before syncing"
@@ -217,7 +359,14 @@ impl Upstream {
     }
 }
 
-fn verify_pr(repo: &str, head: &str, base: &str, tip: &str, trunk: &str) -> Result<bool> {
+fn verify_pr(
+    repo: &str,
+    head: &str,
+    base: &str,
+    tip: &str,
+    trunk: &str,
+    history: History<'_>,
+) -> Result<bool> {
     let output = Command::new("gh").args([
         "pr", "list", "--repo", repo, "--head", head, "--base", base, "--state", "merged",
         "--limit", "2", "--json", "state,isCrossRepository,headRefName,baseRefName,headRefOid,mergeCommit",
@@ -246,8 +395,8 @@ fn verify_pr(repo: &str, head: &str, base: &str, tip: &str, trunk: &str) -> Resu
         || *oid != tip
         || merge.len() != trunk.len()
         || !merge.bytes().all(|b| b.is_ascii_hexdigit())
-        || !git::has_cutoff_commit(merge)?
-        || !git::is_ancestor(merge, trunk)?
+        || !history.has_commit(merge)?
+        || !history.is_ancestor(merge, trunk)?
     {
         return Err(invalid);
     }
