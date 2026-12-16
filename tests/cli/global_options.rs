@@ -593,10 +593,13 @@ sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
             "Select parent"
         )));
         fs::write(repo.join("file"), "work").unwrap();
-        assert!(!has_color(&select(
-            &["create", "web", "--no-color"],
-            "Choose changes"
-        )));
+        let colored = select(&["create", "web", "--dry-run"], "Choose changes");
+        let plain = select(&["create", "web", "--no-color"], "Choose changes");
+        assert!(
+            !has_color(&plain) && plain.contains("❯ Keep current staging"),
+            "{plain}"
+        );
+        assert!(has_color(&colored) && colored.contains('❯'), "{colored}");
         silent(&f, &["down", "-q"]);
         assert!(!has_color(&select(&["--no-color", "up"], "Choose a stack")));
 

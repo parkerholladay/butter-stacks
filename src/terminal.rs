@@ -1,5 +1,7 @@
 use std::io::IsTerminal;
 
+use inquire::ui::{Attributes, RenderConfig, Styled};
+
 #[derive(Clone, Copy)]
 pub(crate) struct Color(pub bool);
 
@@ -18,6 +20,26 @@ impl Color {
 
     pub fn yellow(self, text: &str) -> String {
         self.paint("33", text)
+    }
+
+    pub fn picker_prefix(self, symbol: &'static str) -> Styled<&'static str> {
+        let styled = Styled::new(symbol);
+        if self.0 {
+            styled
+                .with_fg(inquire::ui::Color::LightCyan)
+                .with_attr(Attributes::BOLD)
+        } else {
+            styled
+        }
+    }
+
+    pub fn picker_config(self) -> RenderConfig<'static> {
+        let config = if self.0 {
+            RenderConfig::default_colored()
+        } else {
+            RenderConfig::empty()
+        };
+        config.with_highlighted_option_prefix(self.picker_prefix("❯"))
     }
 }
 
