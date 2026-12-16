@@ -10,9 +10,13 @@ Before offline checks, run `cargo fetch --locked`.
 
 ### Shell completion
 
-With Bash, Zsh, Fish and PowerShell 7.3+ (`pwsh`) installed, run the full
-completion tests with
-`cargo test --locked --offline --test cli completion -- --include-ignored`.
+Use Bash, Zsh, Fish and PowerShell 7.7+ (`pwsh`) for the full completion
+suite. Installation still supports PowerShell 7.3+, but older versions can
+[throw when no suggestions match](https://github.com/PowerShell/PowerShell/pull/27398).
+
+```sh
+cargo test --locked --offline --test cli completion -- --include-ignored
+```
 
 Use completions with locally built `bs` by running the following in the repo root:
 
@@ -22,20 +26,23 @@ export PATH="$PWD/target/debug:$PATH"
 source <(bs completion bash --print)
 ```
 
-### Installer and release tests
+### Installer, upgrade and release tests
 
 From the repo root with Python 3.11+ and the pinned Rust toolchain, run:
 
 ```sh
 python3 -B -m unittest discover -s tests -p test_installer.py -v
+cargo build --locked --offline
+python3 -B -m unittest discover -s tests -p test_upgrade.py -v
 python3 -B -m unittest discover -s tests -p test_release_publisher.py -v
 ```
 
 On Windows, use `python` instead of `python3`. The installer tests run
 `powershell.exe` (Windows PowerShell 5.1) on Windows and `sh` on Linux and
 macOS. They serve releases on loopback and install into temporary homes.
-Set `ARCHIVE` to the path of a native release archive to test it instead of
-a generated fixture. Publisher tests simulate GitHub without publishing.
+Upgrade tests run a temporary copy of the debug build with a simulated `curl`.
+Set `ARCHIVE` to test a native release archive instead of the installer fixture
+or debug build. Publisher tests simulate GitHub without publishing.
 
 ## Install options
 
@@ -61,7 +68,8 @@ sh install.sh --version 1.2.3 --install-dir "$HOME/tools" --non-interactive
 .\install.ps1 -Version 1.2.3 -InstallDir "$HOME\tools" -NonInteractive
 ```
 
-Keep `.bs-install` beside `bs` for automatic updates on rerun. Replacing an
+Keep `.bs-install` beside `bs` for [`bs upgrade`](CLI.md#upgrade) or to
+update by rerunning the installer. Replacing an
 unmanaged or modified binary requires confirmation, as does updating `PATH`.
 Unattended installs won't do either. Choose a different directory to avoid
 conflicts and add it to `PATH` yourself.

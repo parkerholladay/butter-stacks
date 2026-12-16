@@ -20,7 +20,9 @@ curl -fsSL https://github.com/parkerholladay/butter-stacks/releases/latest/downl
 & ([scriptblock]::Create((Invoke-RestMethod 'https://github.com/parkerholladay/butter-stacks/releases/latest/download/install.ps1')))
 ```
 
-Verify with `bs --version`.
+Verify with `bs --version`. To check for updates, run
+[`bs upgrade --check`](CLI.md#upgrade).
+
 [Install options, manual downloads and Cargo](CONTRIBUTING.md#install-options)
 
 ## Quick start

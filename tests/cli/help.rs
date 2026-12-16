@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) const COMMANDS: [&str; 20] = [
+pub(super) const COMMANDS: [&str; 21] = [
     "init",
     "create",
     "track",
@@ -19,6 +19,7 @@ pub(super) const COMMANDS: [&str; 20] = [
     "continue",
     "abort",
     "submit",
+    "upgrade",
     "completion",
     "help",
 ];
@@ -31,6 +32,23 @@ fn get_help(fixture: &Fixture, args: &[&str]) -> String {
         "{args:?}: {output:?}"
     );
     String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn upgrade_help_distinguishes_checking_from_an_explicit_downgrade() {
+    let f = Fixture::new();
+
+    let page = get_help(&f, &["-q", "upgrade", "--help", "--no-interactive"]);
+
+    for text in [
+        "bs upgrade [--check] [--version <version>]",
+        "latest stable",
+        "downgrade",
+        "bs upgrade --check",
+        "bs upgrade --version v1.2.3",
+    ] {
+        assert!(page.contains(text), "{page}");
+    }
 }
 
 #[test]
@@ -129,6 +147,7 @@ fn distinguishes_the_quick_reference_from_the_full_index() {
         "--quiet",
         "--dry-run",
         "--print",
+        "--check",
     ] {
         assert!(!quick.contains(option) && full.contains(option), "{option}");
     }

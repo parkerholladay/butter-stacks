@@ -10,6 +10,7 @@ repository; `bs` removes them afterward and warns if cleanup fails.
 
 - [Global options](#global-options)
 - [Help and version](#help-and-version)
+- [Upgrade](#upgrade)
 - [Set up and build a stack](#set-up-and-build-a-stack)
 - [Inspect and navigate](#inspect-and-navigate)
 - [Restack and recover](#restack-and-recover)
@@ -131,6 +132,32 @@ literal branch name. These forms still validate the name. With more arguments,
 `bs track help --parent main` already treats `help` as a branch. Values such as
 `-m help`, `--parent help`, and `bs up --stack help` also stay literal.
 For a preview, put `--dry-run` before `--`, as in `bs create --dry-run -- help`.
+
+## Upgrade
+
+`bs upgrade [--check] [--version <version>]`
+
+Update the running copy of Butter Stacks to the latest stable GitHub release.
+If your version is current or newer, nothing changes. Only `bs upgrade`
+checks for releases. It needs `curl` on `PATH`, not Git or a checkout.
+
+| Option | Purpose | Default |
+| --- | --- | --- |
+| `--check` | Show installed and target versions, even with `--quiet`. A successful lookup exits 0 without downloading the archive or changing files. | Install an available update |
+| `--version <version>` | Select an exact stable release (`X.Y.Z` or `vX.Y.Z`), **including a downgrade** | Latest stable, never downgrade |
+| `-h`, `--help` | Show usage without a release lookup | Off |
+
+```sh
+bs upgrade --check
+bs upgrade
+bs upgrade --version v1.2.3 --check
+```
+
+In-place updates require a matching `.bs-install` receipt from the
+[installer](README.md#installing). `bs` verifies the archive against
+`SHA256SUMS` and checks the new binary's version before replacement.
+For Cargo, Homebrew or manual installs, use your original installation
+method. You can still run `bs upgrade --check`.
 
 ## Set up and build a stack
 
@@ -696,7 +723,8 @@ bs completion powershell  # $PROFILE.CurrentUserAllHosts
 ```
 
 PowerShell installation needs `pwsh` 7.3 or newer on `PATH` to find the
-profile. Printing the script does not.
+profile. Printing the script does not. We recommend PowerShell 7.7+ because
+older versions can report an error when no suggestions match.
 
 ```sh
 bs completion powershell --print

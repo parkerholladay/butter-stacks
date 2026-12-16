@@ -18,6 +18,29 @@ fn silent(f: &Fixture, args: &[&str]) {
 }
 
 #[test]
+fn upgrade_rejects_invalid_arguments_before_git_or_downloads() {
+    let f = Fixture::new();
+    for args in [
+        &["--version"][..],
+        &["--check", "--check"],
+        &["--version", "1.2.3", "--version", "1.2.3"],
+        &["--dry-run"],
+        &["--check", "extra"],
+    ] {
+        let args = [&["-q", "upgrade", "--no-interactive"][..], args].concat();
+
+        let out = f.run_butter_without_git(&f.root, &args);
+
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        assert!(out.stdout.is_empty());
+        assert_eq!(
+            out.stderr, b"bs: Usage: bs upgrade [--check] [--version <version>]\n",
+            "{args:?}"
+        );
+    }
+}
+
+#[test]
 fn normalizes_before_help_and_version_but_not_after_a_separator() {
     let f = setup();
     let repo = f.root.join("repo");
@@ -325,6 +348,26 @@ mod tty {
             .unwrap();
         assert_eq!(unset.status.code(), Some(1));
         assert_eq!(unset.stderr, plain.as_bytes());
+    }
+
+    #[test]
+    fn upgrade_consumes_global_looking_version_values_and_styles_only_the_problem() {
+        let mut f = setup();
+        f.record_curl_calls();
+        let args = ["-q", "upgrade", "--version", "--no-color"];
+
+        let colored = f.terminal_error(&args);
+        let plain = f.terminal_error(&["--no-color", "upgrade", "--version", "latest"]);
+
+        assert_eq!(
+            colored,
+            format!(
+                "{}; use X.Y.Z or vX.Y.Z\n",
+                expected_problem(33, "invalid --version")
+            )
+        );
+        assert_eq!(plain, strip_color(&colored));
+        assert!(!f.root.join("curl-called").exists());
     }
 
     #[test]

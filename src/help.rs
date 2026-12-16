@@ -302,8 +302,19 @@ The remote defaults to origin and the base branch to trunk's local name.
         }],
     ),
     (
-        "Shell and help",
+        "Maintenance, shell and help",
         &[
+            Command {
+                name: "upgrade",
+                arguments: &["[--check] [--version <version>]"],
+                purpose: "Update Butter Stacks to the latest stable release.",
+                details: "Use curl to check GitHub releases. Only installer-managed copies
+can update in place. For package installs, use your package manager.
+
+  --check              Show installed and target versions without installing.
+  --version <version>  Choose X.Y.Z or vX.Y.Z, even for a downgrade.",
+                examples: "bs upgrade --check\n  bs upgrade\n  bs upgrade --version v1.2.3",
+            },
             Command {
                 name: "completion",
                 arguments: &["<bash|zsh|fish|powershell> [--print]"],
@@ -361,7 +372,7 @@ A nonempty NO_COLOR disables styling. Prompts use their own defaults;
 even an empty NO_COLOR disables prompt colors.
 
   -h, --help     Same as help, including all and --all
-  -V, --version  Show the installed version
+  -V, --version  Show the installed version (bs --version)
 
 Put help, -h or --help before or after a command for details and examples.
 Use -- before a literal branch named help with init, create, track, untrack,

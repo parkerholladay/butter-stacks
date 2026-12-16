@@ -165,6 +165,40 @@ fn completes_modify_only_with_compatible_remaining_options() {
 }
 
 #[test]
+fn completes_upgrade_offline_without_suggesting_versions_or_used_options() {
+    let mut f = Fixture::new();
+    f.record_curl_calls();
+
+    for (words, expected) in [
+        (&["upg"][..], "upgrade\n"),
+        (&["help", "upg"], "upgrade\n"),
+        (&["upgrade", "--c"], "--check\n"),
+        (&["upgrade", "--check", "--v"], "--version\n"),
+        (&["upgrade", "--check", "--c"], ""),
+        (&["upgrade", "--version", ""], ""),
+        (&["upgrade", "--version", "--q"], ""),
+        (&["upgrade", "--version", "latest", "--c"], ""),
+        (&["upgrade", "--version", "1.2", "--check", "--q"], ""),
+        (&["upgrade", "--version", "v1.2.3", "--v"], ""),
+        (&["-q", "upgrade", "--version", "1.2.3", "--c"], "--check\n"),
+        (
+            &["upgrade", "--version", "1.2.3", "--check", "--q"],
+            "--quiet\n",
+        ),
+        (&["upgrade", "--check", "--version", "v1.2.3", "--c"], ""),
+        (&["upgrade", "--version", "--quiet", ""], ""),
+    ] {
+        let args = [&["__complete"][..], words].concat();
+
+        let out = f.run_butter_with_path(&f.root, &args, f.root.as_os_str());
+
+        assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+        assert_eq!(out.stdout, expected.as_bytes(), "{words:?}");
+        assert!(!f.root.join("curl-called").exists());
+    }
+}
+
+#[test]
 fn completes_commands_and_flags_without_a_repository() {
     let fixture = Fixture::new();
 
@@ -173,6 +207,7 @@ fn completes_commands_and_flags_without_a_repository() {
         &fixture.root,
         "
         tab tr
+        tab upgrade --c
         tab help su
         tab -h al
         tab --help --a
@@ -199,7 +234,7 @@ fn completes_commands_and_flags_without_a_repository() {
     assert_eq!(
         replies,
         concat!(
-            "[track]\n[submit]\n[all]\n[--all]\n[help]\n[bash]\n[--print]\n[zsh]\n",
+            "[track]\n[--check]\n[submit]\n[all]\n[--all]\n[help]\n[bash]\n[--print]\n[zsh]\n",
             "[--print]\n[powershell]\n[--print]\n[--refresh]\n[--long]\n[-l]\n[]\n",
             "[--dry-run]\n[]\n[-- help --help -h -q --quiet --no-interactive --no-color]\n[--help]\n[]\n[]\n"
         )
@@ -499,6 +534,8 @@ fn loads_powershell_profile_and_completes_literal_live_refs() {
         Tab 'bs --q'
         Tab 'bs -q ls --no-c'
         Tab 'bs tr'
+        Tab 'bs upgrade --check --v'
+        Tab 'bs upgrade --version pro'
         Tab 'bs help su'
         Tab 'bs down --h'
         Tab 'bs ls --l'
@@ -538,7 +575,7 @@ fn loads_powershell_profile_and_completes_literal_live_refs() {
     );
     assert_eq!(
         String::from_utf8(output.stdout).unwrap(),
-        "[--quiet]\n[--no-color]\n[track]\n[submit]\n[--help]\n[--long]\n[--dry-run]\n[]\n[--dry-run]\n[]\n[]\n[feature/auth]\n[]\n[--dry-run,-q,--quiet,--no-interactive,--no-color,base]\n[--dry-run]\n[--dry-run]\n[base]\n[base]\n[]\n[switch]\n[--stack]\n[base]\n[trunk]\n[]\n[]\n[base]\n[trunk]\n['literal/O''Brien$name']\n[trunk]\n[feature/login]\n"
+        "[--quiet]\n[--no-color]\n[track]\n[--version]\n[]\n[submit]\n[--help]\n[--long]\n[--dry-run]\n[]\n[--dry-run]\n[]\n[]\n[feature/auth]\n[]\n[--dry-run,-q,--quiet,--no-interactive,--no-color,base]\n[--dry-run]\n[--dry-run]\n[base]\n[base]\n[]\n[switch]\n[--stack]\n[base]\n[trunk]\n[]\n[]\n[base]\n[trunk]\n['literal/O''Brien$name']\n[trunk]\n[feature/login]\n"
     );
 }
 
@@ -656,6 +693,7 @@ fn loads_fish_completions_and_tracks_live_refs() {
         complete -C 'bs --q'
         complete -C 'bs -q ls --no-c'
         complete -C 'bs tr'
+        complete -C 'bs upgrade --c'
         complete -C 'bs help su'
         complete -C 'bs down --h'
         complete -C 'bs ls --l'
@@ -689,7 +727,7 @@ fn loads_fish_completions_and_tracks_live_refs() {
 
     assert_eq!(
         replies,
-        "--quiet\n--no-color\ntrack\nsubmit\n--help\n--long\n--dry-run\n--dry-run\nfeature/auth\nliteral/$name\n--dry-run\nbase\n--dry-run\n--dry-run\nbase\nbase\nswitch\n--stack\nbase\ntrunk\nbase\ntrunk\nfeature/login\n"
+        "--quiet\n--no-color\ntrack\n--check\nsubmit\n--help\n--long\n--dry-run\n--dry-run\nfeature/auth\nliteral/$name\n--dry-run\nbase\n--dry-run\n--dry-run\nbase\nbase\nswitch\n--stack\nbase\ntrunk\nbase\ntrunk\nfeature/login\n"
     );
 }
 
@@ -699,7 +737,7 @@ fn loads_zsh_completions_and_tracks_live_refs() {
     let fixture = Fixture::new();
     fs::write(fixture.home.join(".zshrc"), r#"
         lines=('bs --q' 'bs -q ls --no-c' 'bs tr' 'bs help su' 'bs down --h' 'bs ls --l' 'bs init missing' 'bs track feature/' 'bs track b' 'bs init literal/'
-               'bs reorder --d' 'bs modify -cam --d' 'bs modify -cam fix --d' 'bs modify --edit --c'
+               'bs upgrade --version 1.2.3 --c' 'bs reorder --d' 'bs modify -cam --d' 'bs modify -cam fix --d' 'bs modify --edit --c'
                'bs track --refresh --d' 'bs track --refresh --dry-run b' 'bs create api --d' 'bs restack --stack base --d' 'bs --quiet sync --dry-run --stack b'
                'bs sw' 'bs switch --s' 'bs switch b' 'bs switch -- t' 'bs switch --stack b' 'bs switch trunk b'
                'bs move -s b' 'bs move --source base t'
@@ -738,7 +776,7 @@ fn loads_zsh_completions_and_tracks_live_refs() {
     );
     assert_eq!(
         fs::read_to_string(fixture.home.join("replies")).unwrap(),
-        "bs --quiet\nbs -q ls --no-color\nbs track\nbs help submit\nbs down --help\nbs ls --long\nbs init missing\nbs track feature/auth\nbs track b\nbs init literal/\\$name\nbs reorder --dry-run\nbs modify -cam --d\nbs modify -cam fix --dry-run\nbs modify --edit --c\nbs track --refresh --dry-run\nbs track --refresh --dry-run base\nbs create api --dry-run\nbs restack --stack base --dry-run\nbs --quiet sync --dry-run --stack base\nbs switch\nbs switch --stack\nbs switch base\nbs switch -- trunk\nbs switch --stack b\nbs switch trunk b\nbs move -s base\nbs move --source base trunk\nbs untrack base\nbs untrack --missing b\nbs init feature/login\n"
+        "bs --quiet\nbs -q ls --no-color\nbs track\nbs help submit\nbs down --help\nbs ls --long\nbs init missing\nbs track feature/auth\nbs track b\nbs init literal/\\$name\nbs upgrade --version 1.2.3 --check\nbs reorder --dry-run\nbs modify -cam --d\nbs modify -cam fix --dry-run\nbs modify --edit --c\nbs track --refresh --dry-run\nbs track --refresh --dry-run base\nbs create api --dry-run\nbs restack --stack base --dry-run\nbs --quiet sync --dry-run --stack base\nbs switch\nbs switch --stack\nbs switch base\nbs switch -- trunk\nbs switch --stack b\nbs switch trunk b\nbs move -s base\nbs move --source base trunk\nbs untrack base\nbs untrack --missing b\nbs init feature/login\n"
     );
 }
 

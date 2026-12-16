@@ -283,6 +283,17 @@ fn options_for_command(previous: &[String]) -> Option<Vec<&'static str>> {
         return Some(topics);
     }
     let mut flags = match command.as_str() {
+        "upgrade" => {
+            let options = crate::upgrade::parse_args(args).ok()?;
+            let mut flags = Vec::new();
+            if !options.check {
+                flags.push("--check");
+            }
+            if options.pin.is_none() {
+                flags.push("--version");
+            }
+            flags
+        }
         "completion" if args.is_empty() => SHELLS.to_vec(),
         "completion" if args.len() == 1 && SHELLS.contains(&args[0].as_str()) => vec!["--print"],
         "completion"
