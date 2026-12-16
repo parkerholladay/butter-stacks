@@ -1,3 +1,4 @@
+use crate::{CliResult, Diagnostic, warning};
 use std::fmt::Write;
 
 pub(super) const ALIASES: [&str; 3] = ["help", "--help", "-h"];
@@ -270,7 +271,13 @@ fn render_index() -> String {
   -q, --quiet       Hide routine success output, not prompts, previews,
                     requested data, warnings or recovery instructions.
   --no-interactive  Skip prompts and the commit editor. Give explicit choices.
-  --no-color        Disable listing and prompt colors, not PR links.
+  --no-color        Disable bs colors and bold text, including prompt colors.
+                    PR links and external programs are unaffected.
+
+Listings, previews, PR results and diagnostics use color on supported
+terminals only. Each stream needs a nonempty TERM other than dumb.
+A nonempty NO_COLOR disables styling. Prompts use their own defaults;
+even an empty NO_COLOR disables prompt colors.
 
   -h, --help     Same as help, including all and --all
   -V, --version  Show the installed version
@@ -281,10 +288,15 @@ Use -- before a literal branch named help with init, create, track or untrack.",
     index
 }
 
-fn render_topic(name: &str) -> Result<String, String> {
+fn render_topic(name: &str) -> CliResult<String> {
     let command = commands()
         .find(|command| command.name == name)
-        .ok_or_else(|| format!("unknown command `{name}`; run `bs help --all` for commands"))?;
+        .ok_or_else(|| {
+            warning(format!("unknown command `{name}`"))
+                .text("; run ")
+                .command("bs help --all")
+                .text(" for commands")
+        })?;
     let mut page = format!("Usage: bs {name}");
     if let Some((first, rest)) = command.arguments.split_first() {
         write!(page, " {first}").unwrap();
@@ -301,7 +313,7 @@ fn render_topic(name: &str) -> Result<String, String> {
     Ok(page)
 }
 
-pub(super) fn render(args: &[String]) -> Result<Option<String>, String> {
+pub(super) fn render(args: &[String]) -> CliResult<Option<String>> {
     let is_help = |word: &String| ALIASES.contains(&word.as_str());
     let page = match args {
         [] => QUICK_REFERENCE.to_owned(),
@@ -313,7 +325,7 @@ pub(super) fn render(args: &[String]) -> Result<Option<String>, String> {
         [prefix, topic] if is_help(prefix) => render_topic(topic)?,
         [command, suffix] if is_help(suffix) => render_topic(command)?,
         [prefix, ..] if is_help(prefix) => {
-            return Err("Usage: bs help [<command> | --all | all]".into());
+            return Err(Diagnostic::usage("bs help [<command> | --all | all]"));
         }
         _ => return Ok(None),
     };

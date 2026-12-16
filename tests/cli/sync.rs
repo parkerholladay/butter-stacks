@@ -120,6 +120,59 @@ fn assert_survivors(f: &Fixture) {
     );
 }
 
+#[cfg(unix)]
+fn assert_preview_failure(f: &Fixture, problem: &str, advice: &str) {
+    let (styled, plain) =
+        f.assert_color_parity(super::Terminal::Stderr, &["sync", "--dry-run"], false);
+
+    assert_eq!(plain, format!("bs: {problem}; {advice}\n"));
+    assert_eq!(
+        styled,
+        format!("{}; {advice}\n", super::expected_problem(31, problem))
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn color_keeps_transport_configuration_advice_plain() {
+    let f = setup();
+    git(&f, &["config", "protocol.file.allow", "never"]);
+
+    assert_preview_failure(
+        &f,
+        "cannot verify upstream transport for preview",
+        "check Git configuration",
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn color_keeps_preview_fetch_advice_plain() {
+    let f = setup();
+    git(&f, &["remote", "set-url", "origin", "../missing"]);
+
+    assert_preview_failure(
+        &f,
+        "cannot fetch trunk for preview",
+        "check upstream access and configuration",
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn color_keeps_ambiguous_fetch_advice_plain() {
+    let mut f = setup();
+    f.wrap_git(
+        r#"if [ "$3" = fetch ] && [ -n "$GIT_DIR" ]; then
+    real-git "$@" || exit $?
+    echo extra >> "$GIT_DIR/FETCH_HEAD"
+    exit
+fi"#,
+    );
+
+    assert_preview_failure(&f, "ambiguous fetch result", "check trunk's upstream");
+}
+
 #[test]
 fn preview_preserves_loose_blob_mtime_on_success_and_after_fetch_failure() {
     let f = setup();
@@ -578,12 +631,48 @@ fn global_options_confirm_fast_forward_even_if_restore_fails() {
     assert_eq!(git(&f, &["branch", "--show-current"]), "trunk");
 }
 
-#[test]
-fn global_options_report_confirmed_trunk_landing_and_replay_on_late_failure() {
+fn setup_occupied_fork() -> Fixture {
     let f = setup();
     fork_mobile(&f);
     land(&f, "a");
     git(&f, &["worktree", "add", "../linked", "mobile"]);
+    f
+}
+
+#[test]
+#[cfg(unix)]
+fn color_keeps_sync_progress_neutral_before_an_occupied_worktree() {
+    let f = setup_occupied_fork();
+    let trunk = remote(&f, &["rev-parse", "trunk"]);
+    let preview = f.terminal(
+        super::Terminal::Stdout(120),
+        &["sync", "-q", "--dry-run"],
+        true,
+    );
+
+    let error = f.terminal_error(&["sync", "--quiet"]);
+
+    assert!(preview.contains("\x1b[1mWould untrack\x1b[0m landed a; keep local branch"));
+    assert!(preview.contains("\x1b[1mWould reparent\x1b[0m b from a to trunk"));
+    let (progress, fault) = error.split_once("\x1b[33mbs:\x1b[0m ").unwrap();
+    assert_eq!(
+        progress,
+        format!(
+            "Fast-forwarded trunk to {trunk}\nUntracked landed a; kept local branch\nrestacked b onto trunk\nrestacked c onto b\n"
+        )
+    );
+    assert!(fault.contains("\x1b[1mGit switch\x1b[0m \x1b[33mfailed\x1b[0m: "));
+    assert!(fault.contains(&format!(
+        "Bash: \x1b[36mcd -- '{}'\x1b[0m",
+        f.root.join("linked").display()
+    )));
+    assert!(fault.ends_with("`\x1b[36mbs restack --stack 'mobile'\x1b[0m`.\n"));
+    assert_survivors(&f);
+}
+
+#[test]
+fn global_options_report_confirmed_trunk_landing_and_replay_on_late_failure() {
+    let f = setup_occupied_fork();
     let trunk = remote(&f, &["rev-parse", "trunk"]);
     let plan = preview(&f, &["-q", "sync", "--dry-run"], true);
     assert!(plan.contains("Would fast-forward"));

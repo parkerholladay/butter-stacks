@@ -9,12 +9,12 @@ pub(super) enum History<'a> {
 impl History<'_> {
     pub fn output(self, args: &[&str]) -> Result<git::GitOutput> {
         match self {
-            Self::Local => git::run_git_output(args),
+            Self::Local => Ok(git::run_git_output(args)?),
             Self::Preview(repo) => repo
                 .command(args)
                 .output()
                 .map(Into::into)
-                .map_err(|e| format!("cannot run Git for preview: {e}")),
+                .map_err(|e| format!("cannot run Git for preview: {e}").into()),
         }
     }
 
@@ -30,10 +30,7 @@ impl History<'_> {
                 _ => {}
             }
         }
-        Err(format!(
-            "cannot verify ancestry: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ))
+        Err(crate::failure("cannot verify ancestry").stderr(&output.stderr))
     }
 
     pub fn has_commit(self, oid: &str) -> Result<bool> {

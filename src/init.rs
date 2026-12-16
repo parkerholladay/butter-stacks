@@ -1,3 +1,4 @@
+use crate::{CliResult, Diagnostic, failure, warning};
 use std::{fs, io, path::PathBuf};
 
 const STATE_FILE: &str = "butter-stacks";
@@ -13,29 +14,34 @@ pub(super) fn load_or_initialize(
     allow_selection: bool,
     dry_run: bool,
     invocation: &mut crate::Invocation,
-) -> Result<Vec<u8>, String> {
+) -> CliResult<Vec<u8>> {
     match fs::read(state) {
         Ok(bytes) => return Ok(bytes),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(format!("could not read tracked stacks metadata: {error}")),
+        Err(error) => return Err(format!("could not read tracked stacks metadata: {error}").into()),
     }
     if !allow_selection || !invocation.is_interactive() {
-        return Err("run `bs init <local-trunk>` first".to_owned());
+        return Err(warning("run")
+            .text(" ")
+            .command("bs init <local-trunk>")
+            .text(" first"));
     }
     if dry_run {
         let trunk = select_branch(invocation)?;
         if state.with_file_name(LOCK_FILE).exists() {
-            return Err("another butter metadata update is in progress (lock exists)".into());
+            return Err(crate::store::locked());
         }
         println!(
-            "Would initialize tracked stacks with local trunk `{}`.",
+            "{} tracked stacks with local trunk `{}`.",
+            invocation.stdout().bold("Would initialize"),
             trunk.name
         );
         return Ok(initial_state(&trunk).into_bytes());
     }
     initialize(None, invocation)?;
-    fs::read(state)
-        .map_err(|error| format!("could not read initialized tracked stacks metadata: {error}"))
+    fs::read(state).map_err(|error| {
+        failure("could not read initialized tracked stacks metadata").detail(error)
+    })
 }
 
 fn initial_state(trunk: &Branch) -> String {
@@ -45,9 +51,9 @@ fn initial_state(trunk: &Branch) -> String {
 pub(super) fn initialize(
     explicit_trunk: Option<&String>,
     invocation: &mut crate::Invocation,
-) -> Result<(), String> {
+) -> CliResult<()> {
     if git(&["rev-parse", "--is-inside-work-tree"])?.trim() != "true" {
-        return Err("not inside a Git working tree; run `bs init` from a checkout".to_owned());
+        return Err(Diagnostic::outside_checkout("bs init"));
     }
     let common_dir = git(&["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
     let common_dir = PathBuf::from(strip_line_ending(&common_dir));
@@ -55,15 +61,10 @@ pub(super) fn initialize(
     let trunk = match explicit_trunk {
         Some(name) => validate_branch(name)?,
         None if invocation.is_interactive() => select_branch(invocation)?,
-        None => {
-            return Err(
-                "usage: bs init <local-trunk> (interactive selection requires a terminal)"
-                    .to_owned(),
-            );
-        }
+        None => return Err(Diagnostic::noninteractive_usage("bs init <local-trunk>")),
     };
     let state = common_dir.join(STATE_FILE);
-    write_state(&common_dir, &state, &trunk)?;
+    write_state(&common_dir, &state, &trunk, invocation.stderr())?;
     invocation.completed(format_args!(
         "Initialized tracked stacks with local trunk `{}`.",
         trunk.name
@@ -71,9 +72,8 @@ pub(super) fn initialize(
     Ok(())
 }
 
-fn git(args: &[&str]) -> Result<String, String> {
-    crate::git::run_git(args)
-        .map_err(|_| "not inside a Git working tree; run `bs init` from a checkout".to_owned())
+fn git(args: &[&str]) -> CliResult<String> {
+    crate::git::run_git(args).map_err(|_| Diagnostic::outside_checkout("bs init"))
 }
 
 fn strip_line_ending(value: &str) -> &str {
@@ -81,7 +81,7 @@ fn strip_line_ending(value: &str) -> &str {
     value.strip_suffix('\r').unwrap_or(value)
 }
 
-fn validate_branch(name: &str) -> Result<Branch, String> {
+fn validate_branch(name: &str) -> CliResult<Branch> {
     if name.is_empty()
         || name.starts_with('-')
         || name.starts_with("refs/")
@@ -91,16 +91,18 @@ fn validate_branch(name: &str) -> Result<Branch, String> {
         || name.contains(':')
         || name.contains("@{")
     {
-        return Err(format!("`{name}` is not a valid local branch name"));
+        return Err(crate::git::invalid_branch(name));
     }
     let reference = format!("refs/heads/{name}");
     let verified = git(&["check-ref-format", &reference]);
     if verified.is_err() {
-        return Err(format!("`{name}` is not a valid local branch name"));
+        return Err(crate::git::invalid_branch(name));
     }
     let oid = resolve_branch_oid(name)?;
     if git(&["cat-file", "-e", &format!("{oid}^{{commit}}")]).is_err() {
-        return Err(format!("local branch `{name}` does not name a commit"));
+        return Err(warning(format!(
+            "local branch `{name}` does not name a commit"
+        )));
     }
     Ok(Branch {
         name: name.to_owned(),
@@ -108,25 +110,25 @@ fn validate_branch(name: &str) -> Result<Branch, String> {
     })
 }
 
-fn resolve_branch_oid(name: &str) -> Result<String, String> {
+fn resolve_branch_oid(name: &str) -> CliResult<String> {
     let reference = format!("refs/heads/{name}");
-    let oid = git(&["show-ref", "--verify", "--hash", &reference])
-        .map_err(|_| format!("local branch `{name}` does not exist or does not name a commit"))?;
+    let oid = git(&["show-ref", "--verify", "--hash", &reference]).map_err(|_| {
+        warning(format!(
+            "local branch `{name}` does not exist or does not name a commit"
+        ))
+    })?;
     Ok(oid.trim().to_owned())
 }
 
-fn select_branch(invocation: &crate::Invocation) -> Result<Branch, String> {
+fn select_branch(invocation: &crate::Invocation) -> CliResult<Branch> {
     let output = git(&["for-each-ref", "--format=%(refname:strip=2)", "refs/heads"])?;
     let mut branches: Vec<_> = output.lines().filter(|branch| !branch.is_empty()).collect();
     branches.sort_unstable();
     if branches.is_empty() {
-        return Err("no local branches are available to select".to_owned());
+        return Err(warning("no local branches are available to select"));
     }
     let branches: Vec<String> = branches.into_iter().map(str::to_owned).collect();
-    let branch = invocation
-        .select("Select local trunk", branches)
-        .prompt()
-        .map_err(|error| error.to_string())?;
+    let branch = invocation.select("Select local trunk", branches).prompt()?;
     validate_branch(&branch)
 }
 
@@ -134,22 +136,23 @@ fn write_state(
     common_dir: &std::path::Path,
     state: &std::path::Path,
     trunk: &Branch,
-) -> Result<(), String> {
+    color: crate::terminal::Color,
+) -> CliResult<()> {
     let prefix = initial_state(trunk);
     let existing = match fs::read(state) {
         Ok(existing) if existing.starts_with(prefix.as_bytes()) => Some(existing),
         Ok(existing) if existing.starts_with(crate::store::STATE_HEADER.as_bytes()) => {
-            return Err(format!(
+            return Err(warning(format!(
                 "tracked stacks already initialized for {}; refusing replacement",
                 String::from_utf8_lossy(&existing)
                     .lines()
                     .nth(1)
                     .unwrap_or("malformed metadata")
-            ));
+            )));
         }
-        Ok(_) => return Err("malformed tracked stacks metadata; refusing replacement".to_owned()),
+        Ok(_) => return Err("malformed tracked stacks metadata; refusing replacement".into()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return Err(format!("could not read tracked stacks metadata: {error}")),
+        Err(error) => return Err(format!("could not read tracked stacks metadata: {error}").into()),
     };
     let desired = existing.as_deref().unwrap_or(prefix.as_bytes()).to_vec();
     crate::store::transact(
@@ -158,14 +161,13 @@ fn write_state(
         LOCK_FILE,
         existing.as_deref(),
         &desired,
+        color,
         || {
             if resolve_branch_oid(&trunk.name)? != trunk.oid {
-                return Err(
-                    "selected trunk ref is stale; it changed during initialization".to_owned(),
-                );
+                return Err("selected trunk ref is stale; it changed during initialization".into());
             }
             if git(&["cat-file", "-e", &format!("{}^{{commit}}", trunk.oid)]).is_err() {
-                return Err("selected trunk no longer names a commit".to_owned());
+                return Err("selected trunk no longer names a commit".into());
             }
             Ok(())
         },

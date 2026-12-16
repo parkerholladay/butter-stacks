@@ -10,8 +10,8 @@ pub(crate) struct Invocation {
 }
 
 impl Invocation {
-    pub fn parse(args: Vec<String>) -> Result<(Self, Vec<String>), String> {
-        let mut invocation = Self::default();
+    pub fn parse(&mut self, args: Vec<String>) -> crate::CliResult<Vec<String>> {
+        let mut duplicate = None;
         let mut local = Vec::new();
         let mut args = args.into_iter();
         let mut expects_value = false;
@@ -27,9 +27,9 @@ impl Invocation {
                 continue;
             }
             let (flag, name) = match arg.as_str() {
-                "-q" | "--quiet" => (&mut invocation.quiet, "--quiet"),
-                "--no-color" => (&mut invocation.no_color, "--no-color"),
-                "--no-interactive" => (&mut invocation.no_interactive, "--no-interactive"),
+                "-q" | "--quiet" => (&mut self.quiet, "--quiet"),
+                "--no-color" => (&mut self.no_color, "--no-color"),
+                "--no-interactive" => (&mut self.no_interactive, "--no-interactive"),
                 _ => {
                     expects_value = matches!(
                         (local.first().map(String::as_str), arg.as_str()),
@@ -45,11 +45,14 @@ impl Invocation {
                 }
             };
             if *flag {
-                return Err(format!("duplicate {name}"));
+                duplicate.get_or_insert(name);
             }
             *flag = true;
         }
-        Ok((invocation, local))
+        if let Some(name) = duplicate {
+            return Err(crate::warning(format!("duplicate {name}")));
+        }
+        Ok(local)
     }
 
     pub fn status(&self, message: impl Display) {

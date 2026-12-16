@@ -18,25 +18,38 @@ impl<'a> Scope<'a> {
             .collect()
     }
 
-    pub fn rerun(&self, state: &StackState, remaining: &[&Edge]) -> String {
+    pub fn rerun(&self, state: &StackState, remaining: &[&Edge]) -> crate::Diagnostic {
+        let advice = crate::Diagnostic::advice("After handling any active rebase, retry ");
         if self.roots.is_empty() {
-            return format!(
-                "After handling any active rebase, retry this scope: `git switch {}` then `bs restack`.",
-                nav::bash_quote(short(self.branch))
-            );
+            return advice
+                .text("this scope: ")
+                .command(format!(
+                    "git switch {}",
+                    nav::bash_quote(short(self.branch))
+                ))
+                .text(" then ")
+                .command("bs restack")
+                .text(".");
         }
         let path = state.path(&remaining[0].child);
-        let commands = self
+        let mut advice = advice.text("from trunk: ").command(format!(
+            "git switch {}",
+            nav::bash_quote(short(&state.trunk))
+        ));
+        for (index, root) in self
             .roots
             .iter()
             .skip_while(|root| **root != path[0].child)
-            .map(|root| format!("`bs restack --stack {}`", nav::bash_quote(short(root))))
-            .collect::<Vec<_>>()
-            .join(", then ");
-        format!(
-            "After handling any active rebase, retry from trunk: `git switch {}` then {commands}.",
-            nav::bash_quote(short(&state.trunk))
-        )
+            .enumerate()
+        {
+            advice = advice
+                .text(if index == 0 { " then " } else { ", then " })
+                .command(format!(
+                    "bs restack --stack {}",
+                    nav::bash_quote(short(root))
+                ));
+        }
+        advice.text(".")
     }
 
     pub fn marker(&self, state: &StackState, inspection: &Inspection, index: usize) -> String {

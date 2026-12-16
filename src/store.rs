@@ -4,7 +4,13 @@ use std::{
     path::Path,
 };
 
+use crate::{CliResult, Diagnostic, failure, terminal::Color, warning};
+
 pub(super) const STATE_HEADER: &str = "butter-stacks-v0\n";
+
+pub(super) fn locked() -> Diagnostic {
+    warning("another butter metadata update is in progress (lock exists)")
+}
 
 pub(super) fn transact(
     common_dir: &Path,
@@ -12,14 +18,15 @@ pub(super) fn transact(
     lock_name: &str,
     expected: Option<&[u8]>,
     desired: &[u8],
-    validate: impl Fn() -> Result<(), String>,
-) -> Result<bool, String> {
+    color: Color,
+    validate: impl Fn() -> CliResult<()>,
+) -> CliResult<bool> {
     let lock = common_dir.join(lock_name);
     fs::create_dir(&lock).map_err(|error| {
         if error.kind() == io::ErrorKind::AlreadyExists {
-            "another butter metadata update is in progress (lock exists)".to_owned()
+            locked()
         } else {
-            format!("could not create metadata lock: {error}")
+            failure("could not create metadata lock").detail(error)
         }
     })?;
 
@@ -28,10 +35,12 @@ pub(super) fn transact(
         let current = match fs::read(state_path) {
             Ok(bytes) => Some(bytes),
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(error) => return Err(format!("could not read tracked stacks metadata: {error}")),
+            Err(error) => {
+                return Err(failure("could not read tracked stacks metadata").detail(error));
+            }
         };
         if current.as_deref() != expected {
-            return Err("tracked stacks metadata changed during operation".to_owned());
+            return Err("tracked stacks metadata changed during operation".into());
         }
         validate()?;
         if current.as_deref() == Some(desired) {
@@ -43,44 +52,38 @@ pub(super) fn transact(
             .write(true)
             .create_new(true)
             .open(&temp)
-            .map_err(|error| format!("could not create temporary metadata: {error}"))?;
+            .map_err(|error| failure("could not create temporary metadata").detail(error))?;
         owned_temp = Some(temp.clone());
         file.write_all(desired)
-            .map_err(|error| format!("could not write temporary metadata: {error}"))?;
+            .map_err(|error| failure("could not write temporary metadata").detail(error))?;
         file.sync_all()
-            .map_err(|error| format!("could not sync temporary metadata: {error}"))?;
+            .map_err(|error| failure("could not sync temporary metadata").detail(error))?;
         drop(file);
         validate()?;
         fs::rename(&temp, state_path)
-            .map_err(|error| format!("could not replace tracked stacks metadata: {error}"))?;
+            .map_err(|error| failure("could not replace tracked stacks metadata").detail(error))?;
         owned_temp = None;
         Ok(true)
     })();
     let temp_cleanup = owned_temp.map(fs::remove_file);
     let cleanup = fs::remove_dir(&lock);
-    match (result, cleanup) {
-        (Err(error), Err(cleanup_error)) => {
-            eprintln!("bs: warning: could not remove metadata lock after failure: {cleanup_error}");
-            if let Some(Err(temp_error)) = temp_cleanup {
-                eprintln!("bs: warning: could not remove owned temporary metadata: {temp_error}");
-            }
-            Err(error)
-        }
-        (Err(error), Ok(())) => {
-            if let Some(Err(temp_error)) = temp_cleanup {
-                eprintln!("bs: warning: could not remove owned temporary metadata: {temp_error}");
-            }
-            Err(error)
-        }
-        (Ok(committed), Err(_)) => {
-            eprintln!("bs: warning: metadata operation succeeded, but could not remove its lock");
-            Ok(committed)
-        }
-        (Ok(committed), Ok(())) => {
-            if let Some(Err(temp_error)) = temp_cleanup {
-                eprintln!("bs: warning: could not remove owned temporary metadata: {temp_error}");
-            }
-            Ok(committed)
-        }
+    if let Err(error) = cleanup {
+        let lock_warning = if result.is_ok() {
+            warning("warning:")
+                .text(" metadata operation succeeded, but ")
+                .problem("could not remove its lock")
+        } else {
+            warning("warning: could not remove metadata lock after failure").detail(error)
+        };
+        eprintln!("{}", lock_warning.report(color));
     }
+    if let Some(Err(error)) = temp_cleanup {
+        eprintln!(
+            "{}",
+            warning("warning: could not remove owned temporary metadata")
+                .detail(error)
+                .report(color)
+        );
+    }
+    result
 }

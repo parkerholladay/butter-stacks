@@ -58,14 +58,23 @@ Command options such as `--dry-run` still go **after** the command.
 | --- | --- | --- |
 | `-q`, `--quiet` | Hide routine success and no-op messages, including navigation, installation, Git commit summaries and PR results | Show progress as it happens |
 | `--no-interactive` | Skip Butter Stacks prompts and the commit editor, even in a terminal | Prompt when needed if stdin and stderr are terminals |
-| `--no-color` | Disable colors in `ls` and selection prompts, not clickable PR links | Color listings on supported terminals with a nonempty `TERM` other than `dumb`; use the prompt library's default colors |
+| `--no-color` | Disable `bs` colors and bold text, including selection prompt colors, without disabling clickable PR links | Style listings, previews, PR results and diagnostics on supported terminals; use the prompt library's default colors |
 
 Quiet mode still shows prompts, warnings, recovery steps, help, version,
 listings, completion scripts and all previews. On failure, check stderr for
 the error and confirmed progress. `bs create -q` uses `git commit --quiet`;
 hooks still run. These flags don't control arbitrary external programs'
-prompts, colors or output. A nonempty `NO_COLOR` disables listing colors;
-setting it even to an empty string disables prompt colors.
+prompts, colors or output.
+
+`bs` checks stdout and stderr separately. Redirected output stays plain.
+Terminal styling requires a nonempty `TERM` other than `dumb` and, on
+Windows, ANSI support. A nonempty `NO_COLOR` disables styling; setting it
+even to an empty string disables prompt colors.
+
+In diagnostics, yellow marks warnings and problems you can correct, red
+marks failures or uncertain state, and cyan marks suggested commands.
+Bold text distinguishes command references, preview actions and the current
+branch. Missing branches and an unknown PR head are marked in yellow.
 
 For unattended use, initialize explicitly, give `track` a `--parent` for
 new tracking, and choose a stack with `--stack` at a trunk fork. Inside a

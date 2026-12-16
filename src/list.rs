@@ -1,10 +1,35 @@
 use std::{fs, io};
 
-use crate::{git, stack};
+use crate::{CliResult, Diagnostic, failure, git, stack, warning};
 
 const LANE_COLORS: [u8; 5] = [36, 32, 33, 34, 35];
 
-type DisplaySegment = (Option<usize>, String);
+#[derive(Clone, Copy)]
+enum Segment {
+    Lane(usize),
+    Current(Option<usize>),
+    Missing,
+    Plain,
+}
+
+impl Segment {
+    fn render(self, color: crate::terminal::Color, text: &str) -> String {
+        match self {
+            Self::Lane(lane) | Self::Current(Some(lane)) => {
+                let code = LANE_COLORS[lane % LANE_COLORS.len()];
+                let bold = if matches!(self, Self::Current(_)) {
+                    "1;"
+                } else {
+                    ""
+                };
+                color.paint(&format!("{bold}{code}"), text)
+            }
+            Self::Current(None) => color.bold(text),
+            Self::Missing => color.yellow(text),
+            Self::Plain => text.to_owned(),
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ListStyle {
@@ -12,23 +37,23 @@ pub(super) enum ListStyle {
     Compact,
 }
 
-pub(super) fn parse_args(args: &[String]) -> Result<ListStyle, String> {
+pub(super) fn parse_args(args: &[String]) -> CliResult<ListStyle> {
     if args.is_empty() {
         return Ok(ListStyle::Compact);
     }
     if args == ["-l"] || args == ["--long"] {
         return Ok(ListStyle::Long);
     }
-    Err(format!(
-        "invalid ls arguments; run `{}` for usage",
-        "bs ls --help"
-    ))
+    Err(warning("invalid ls arguments")
+        .text("; run ")
+        .command("bs ls --help")
+        .text(" for usage"))
 }
 
-pub(super) fn list_stacks(style: ListStyle, invocation: &crate::Invocation) -> Result<(), String> {
+pub(super) fn list_stacks(style: ListStyle, invocation: &crate::Invocation) -> CliResult<()> {
     let worktree = git::run_git_output(&["rev-parse", "--is-inside-work-tree"])?;
     if !worktree.status.success() || String::from_utf8_lossy(&worktree.stdout).trim() != "true" {
-        return Err("not inside a Git working tree; run `bs ls` from a checkout".to_owned());
+        return Err(Diagnostic::outside_checkout("bs ls"));
     }
 
     let (_, state_path) = crate::stack::get_state_paths()?;
@@ -38,9 +63,11 @@ pub(super) fn list_stacks(style: ListStyle, invocation: &crate::Invocation) -> R
             println!("No tracked stacks.");
             return Ok(());
         }
-        Err(error) => return Err(format!("could not read tracked stacks metadata: {error}")),
+        Err(error) => {
+            return Err(failure("could not read tracked stacks metadata").detail(error));
+        }
     };
-    let state = stack::parse_state(&bytes).map_err(format_diagnostic)?;
+    let state = stack::parse_state(&bytes).map_err(|e| format_diagnostic(e.into()))?;
     let inventory = stack::inventory(&state).map_err(format_diagnostic)?;
     let stale = stack::find_stale(&state, &inventory.tips).map_err(format_diagnostic)?;
     if state.edges.is_empty() {
@@ -51,18 +78,14 @@ pub(super) fn list_stacks(style: ListStyle, invocation: &crate::Invocation) -> R
     let attached = git::run_git_output(&["symbolic-ref", "--quiet", "HEAD"])?;
     let current_ref = if attached.status.success() {
         Some(
-            String::from_utf8(attached.stdout)
-                .map_err(|error| format!("Git returned invalid text: {error}"))?
+            git::decode_stdout(attached.stdout)?
                 .trim_end_matches(['\r', '\n'])
                 .to_owned(),
         )
     } else if attached.status.code() == Some(1) {
         None
     } else {
-        return Err(format!(
-            "could not resolve current local branch: {}",
-            String::from_utf8_lossy(&attached.stderr).trim()
-        ));
+        return Err(failure("could not resolve current local branch").stderr(&attached.stderr));
     };
 
     let mut visible = std::collections::BTreeSet::new();
@@ -91,23 +114,31 @@ pub(super) fn list_stacks(style: ListStyle, invocation: &crate::Invocation) -> R
         width = width.max(pending.len());
     }
     let mut stale_paths = Vec::new();
-    let mut lines: Vec<Vec<DisplaySegment>> = Vec::new();
+    let mut lines = Vec::new();
     let mut prefix = Vec::new();
     for (branch, cutoff, children) in rows.into_iter().rev() {
         let lane = prefix.len() - children;
         prefix.truncate(lane);
         let is_missing = !inventory.tips.contains_key(branch);
-        let color = cutoff.filter(|_| !is_missing).map(|_| lane);
+        let lane_index = cutoff.filter(|_| !is_missing).map(|_| lane);
+        let color = lane_index.map_or(Segment::Plain, Segment::Lane);
+        let label = if is_missing {
+            Segment::Missing
+        } else if current_ref.as_ref() == Some(branch) {
+            Segment::Current(lane_index)
+        } else {
+            color
+        };
         let mut row = prefix.clone();
         let marker = if is_missing {
             "×"
         } else {
             get_marker(current_ref.as_deref(), branch)
         };
-        row.push((color, marker.to_owned()));
+        row.push((label, marker.to_owned()));
         for offset in 1..children {
             row.push((
-                Some(lane + offset),
+                Segment::Lane(lane + offset),
                 if offset + 1 == children {
                     "─┘"
                 } else {
@@ -117,16 +148,15 @@ pub(super) fn list_stacks(style: ListStyle, invocation: &crate::Invocation) -> R
             ));
         }
         let padding = " ".repeat((width - lane - children.max(1)) * 2);
+        row.push((Segment::Plain, format!(" {padding}")));
         row.push((
-            color,
-            format!(
-                " {padding}{}",
-                if is_missing {
-                    "(missing)"
-                } else {
-                    get_short_branch_name(branch)
-                }
-            ),
+            label,
+            if is_missing {
+                "(missing)"
+            } else {
+                get_short_branch_name(branch)
+            }
+            .to_owned(),
         ));
         lines.push(row);
         let Some(cutoff) = cutoff else { continue };
@@ -142,7 +172,7 @@ pub(super) fn list_stacks(style: ListStyle, invocation: &crate::Invocation) -> R
             for (oid, subject) in get_branch_commits(cutoff, branch)? {
                 let mut detail = prefix.clone();
                 detail.push((color, format!("│ {}", " ".repeat((width - lane - 1) * 2))));
-                detail.push((None, format_commit_detail(&oid, &subject)));
+                detail.push((Segment::Plain, format_commit_detail(&oid, &subject)));
                 lines.push(detail);
             }
         }
@@ -156,65 +186,63 @@ pub(super) fn list_stacks(style: ListStyle, invocation: &crate::Invocation) -> R
         })
     } else {
         let occupied = crate::untrack::occupied_branches(!inventory.blockers.is_empty())?;
-        warnings.push(format!(
-            "Missing local branches:\n{}{}",
-            stack::bullets(&inventory.missing),
-            stack::missing_advice(&state, &inventory, &occupied)
-        ));
+        warnings.push(
+            stack::branch_warning("Missing local branches:", &inventory.missing)
+                .append(stack::missing_advice(&state, &inventory, &occupied)),
+        );
         None
     };
     for affected in stale_paths {
         if let Some(branch) = affected.first() {
+            let problem = stack::branch_warning(
+                "stale tracked stacks metadata (missing or unreachable cutoff):",
+                &affected,
+            );
             let advice = match &inspection {
                 Some(inspection) if crate::track::can_refresh(&state, inspection, branch) => {
                     let quoted = crate::nav::bash_quote(get_short_branch_name(branch));
-                    format!("Run bs track --refresh {quoted}")
+                    problem
+                        .text("Run ")
+                        .suggest(format!("bs track --refresh {quoted}"))
                 }
-                Some(_) => "Inspect the branch history and saved parents; see bs help track for parent correction.".to_owned(),
-                None => "Resolve missing branches first, then rerun bs ls.".to_owned(),
+                Some(_) => problem
+                    .text("Inspect the branch history and saved parents; see ")
+                    .suggest("bs help track")
+                    .text(" for parent correction."),
+                None => problem
+                    .text("Resolve missing branches first, then rerun ")
+                    .suggest("bs ls")
+                    .text("."),
             };
-            warnings.push(format!(
-                "stale tracked stacks metadata (missing or unreachable cutoff):\n{}{advice}",
-                stack::bullets(&affected)
-            ));
+            warnings.push(advice);
         }
     }
 
-    let use_color = !invocation.no_color && crate::terminal::supports_color();
+    let color = invocation.stdout();
     for line in lines {
-        for (lane, segment) in line {
-            if use_color {
-                if let Some(lane) = lane {
-                    print!(
-                        "\x1b[{}m{segment}\x1b[0m",
-                        LANE_COLORS[lane % LANE_COLORS.len()]
-                    );
-                } else {
-                    print!("{segment}");
-                }
-            } else {
-                print!("{segment}");
-            }
+        for (segment, text) in line {
+            print!("{}", segment.render(color, &text));
         }
         println!();
     }
-    if !warnings.is_empty() {
-        return Err(warnings.join("\n"));
+    if let Some(warning) = warnings.into_iter().reduce(|a, b| a.text("\n").append(b)) {
+        return Err(warning);
     }
     Ok(())
 }
 
-fn format_diagnostic(error: String) -> String {
+fn format_diagnostic(diagnostic: Diagnostic) -> Diagnostic {
+    let error = diagnostic.to_string();
     let reason = error
         .strip_prefix("malformed tracked stacks metadata: ")
         .unwrap_or(&error);
-    format!(
-        "Cannot inspect tracked stacks metadata:\n  - {}",
-        sanitize_text(reason)
+    diagnostic.with_details(
+        "Cannot inspect tracked stacks metadata:",
+        format!("\n  - {}", sanitize_text(reason)),
     )
 }
 
-fn get_branch_commits(cutoff: &str, branch: &str) -> Result<Vec<(String, String)>, String> {
+fn get_branch_commits(cutoff: &str, branch: &str) -> CliResult<Vec<(String, String)>> {
     let range = format!("{cutoff}..{branch}");
     let output = git::run_git_output(&[
         "--no-pager",
@@ -232,17 +260,17 @@ fn get_branch_commits(cutoff: &str, branch: &str) -> Result<Vec<(String, String)
         "--",
     ])?;
     if !output.status.success() {
-        return Err(format!(
-            "could not list commits for {}: {}",
-            get_short_branch_name(branch),
-            sanitize_text(&String::from_utf8_lossy(&output.stderr))
-        ));
+        return Err(failure(format!(
+            "could not list commits for {}",
+            get_short_branch_name(branch)
+        ))
+        .detail(sanitize_text(&String::from_utf8_lossy(&output.stderr))));
     }
     parse_commit_records(&output.stdout).map_err(|_| {
-        format!(
+        failure(format!(
             "invalid commit history output for branch {}",
             get_short_branch_name(branch)
-        )
+        ))
     })
 }
 

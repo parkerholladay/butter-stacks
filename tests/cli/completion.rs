@@ -280,6 +280,44 @@ fn completes_help_once_and_distinguishes_literal_branch_positions() {
 }
 
 #[test]
+fn color_distinguishes_missing_pwsh_from_failed_profile_discovery() {
+    let mut f = Fixture::new();
+    fs::create_dir(f.root.join("repo")).unwrap();
+    let bin = f.root.join("bin");
+    fs::create_dir(&bin).unwrap();
+    let python = Command::new("python3")
+        .args(["-c", "import sys; print(sys.executable)"])
+        .output()
+        .unwrap();
+    assert!(python.status.success());
+    symlink(
+        String::from_utf8(python.stdout).unwrap().trim_end(),
+        bin.join("python3"),
+    )
+    .unwrap();
+    f.path = bin.clone().into_os_string();
+    let args = ["completion", "powershell"];
+    let problem = "could not discover $PROFILE.CurrentUserAllHosts";
+    let advice = "; ensure PowerShell 7.3+ (pwsh) is on PATH";
+
+    let (missing, _) = f.assert_color_parity(Terminal::Stderr, &args, false);
+
+    let warning = expected_problem(33, problem);
+    assert!(
+        missing.starts_with(&format!("{warning}{advice}: ")),
+        "{missing:?}"
+    );
+    let pwsh = bin.join("pwsh");
+    let failure = expected_problem(31, problem);
+    for script in ["exit 42", "echo invalid"] {
+        fs::write(&pwsh, format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::set_permissions(&pwsh, fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert_eq!(f.terminal_error(&args), format!("{failure}{advice}\n"));
+    }
+}
+
+#[test]
 fn prints_powershell_without_pwsh_and_explains_missing_runtime_on_install() {
     let fixture = Fixture::new();
 

@@ -1,4 +1,5 @@
 use crate::upstream::Upstream;
+use crate::{failure, warning};
 use std::{collections::BTreeSet, process::Command};
 
 use super::{
@@ -16,23 +17,31 @@ pub(super) fn run(
 ) -> Result<()> {
     validate_boundaries(chain, &inspection)?;
     if nav::is_symbolic_branch(&state.trunk)? {
-        return Err("configure a direct local branch as trunk".into());
+        return Err(warning("configure a direct local branch as trunk"));
     }
     let upstream = Upstream::resolve(&state.trunk)?;
-    let preview = dry_run.then(git::PreviewRepo::new).transpose()?;
+    let preview = dry_run
+        .then(|| git::PreviewRepo::new(invocation.stderr()))
+        .transpose()?;
     let history = preview.as_ref().map_or(History::Local, History::Preview);
     let fetched = upstream.fetch(history)?;
     let trunk = inspection.tips.get_mut(&state.trunk).unwrap();
     if dry_run {
         println!(
-            "Dry run: fetched {}/{} at {fetched}; Git may still reject checkout or merge.",
-            upstream.remote, upstream.base
+            "{}: fetched {}/{} at {fetched}; Git may still reject checkout or merge.",
+            invocation.stdout().bold("Dry run"),
+            upstream.remote,
+            upstream.base
         );
     }
     if trunk.oid != fetched {
         fast_forward(trunk, &fetched, original, history, invocation)?;
         if dry_run {
-            println!("Would fast-forward {} to {fetched}", short(&state.trunk));
+            println!(
+                "{} {} to {fetched}",
+                invocation.stdout().bold("Would fast-forward"),
+                short(&state.trunk)
+            );
         }
         trunk.oid = fetched;
     } else if dry_run {
@@ -87,7 +96,8 @@ pub(super) fn run(
     if dry_run {
         for edge in chain.iter().filter(|e| landed.contains(e.child.as_str())) {
             println!(
-                "Would untrack landed {}; keep local branch",
+                "{} landed {}; keep local branch",
+                invocation.stdout().bold("Would untrack"),
                 short(&edge.child)
             );
         }
@@ -96,7 +106,8 @@ pub(super) fn run(
             .filter(|e| landed.contains(e.parent.as_str()))
         {
             println!(
-                "Would reparent {} from {} to {}",
+                "{} {} from {} to {}",
+                invocation.stdout().bold("Would reparent"),
                 short(&edge.child),
                 short(&edge.parent),
                 short(&state.trunk)
@@ -106,7 +117,8 @@ pub(super) fn run(
             &remaining,
             &inspection,
             history,
-            &crate::create::CheckoutPreview::current()?,
+            &crate::create::CheckoutPreview::current(invocation.stderr())?,
+            invocation.stdout(),
         );
     }
     let (dir, path) = stack::get_state_paths()?;
@@ -116,10 +128,13 @@ pub(super) fn run(
         "butter-stacks.lock",
         Some(stack::serialize_state(state).as_bytes()),
         stack::serialize_state(&updated).as_bytes(),
+        invocation.stderr(),
         || {
             for reference in std::iter::once(&state.trunk).chain(chain.iter().map(|e| &e.child)) {
                 if git::resolve_reference(reference)? != inspection.tips[reference] {
-                    return Err("branch changed during sync; inspect `bs ls` and retry".into());
+                    return Err(warning("branch changed during sync")
+                        .inspect("bs ls")
+                        .text(" and retry"));
                 }
             }
             Ok(())
@@ -146,18 +161,22 @@ fn validate_saved_ranges(
             continue;
         }
         if !git::is_ancestor(&edge.cutoff, parent)? && !history.is_ancestor(&edge.cutoff, trunk)? {
-            return Err(format!(
-                "cutoff for {} is on neither its parent nor trunk; inspect `bs ls --long` and reconcile unlanded work before syncing",
+            return Err(warning(format!(
+                "cutoff for {} is on neither its parent nor trunk",
                 short(&edge.child)
-            ));
+            ))
+            .inspect("bs ls --long")
+            .text(" and reconcile unlanded work before syncing"));
         }
         let child = &inspection.tips[&edge.child].oid;
         for common in run_git(&["merge-base", "--all", parent, child])?.lines() {
             if !git::is_ancestor(common, &edge.cutoff)? {
-                return Err(format!(
-                    "cutoff for {} would replay parent commits; inspect `bs ls --long` and reconcile the shared history before syncing",
+                return Err(warning(format!(
+                    "cutoff for {} would replay parent commits",
                     short(&edge.child)
-                ));
+                ))
+                .inspect("bs ls --long")
+                .text(" and reconcile the shared history before syncing"));
             }
         }
     }
@@ -172,12 +191,11 @@ fn fast_forward(
     invocation: &mut crate::Invocation,
 ) -> Result<()> {
     if !history.is_ancestor(&trunk.oid, fetched)? {
-        return Err(
-            "cannot fast-forward trunk; reconcile local commits with upstream and retry".into(),
-        );
+        return Err(warning("cannot fast-forward trunk")
+            .text("; reconcile local commits with upstream and retry"));
     }
     let view = matches!(history, History::Preview(_))
-        .then(crate::create::CheckoutPreview::current)
+        .then(|| crate::create::CheckoutPreview::current(invocation.stderr()))
         .transpose()?;
     checkout::protect_destination(view.as_ref(), history, fetched, None)?;
     if original != trunk.reference {
@@ -191,7 +209,9 @@ fn fast_forward(
     }
     checkout::require_clean()?;
     if current()? != trunk.reference {
-        return Err("checkout changed; inspect `git status` before syncing".into());
+        return Err(warning("checkout changed")
+            .inspect("git status")
+            .text(" before syncing"));
     }
     let merge = run_git(&[
         "merge",
@@ -208,17 +228,20 @@ fn fast_forward(
     match (merge, restore(original, invocation)) {
         (Ok(_), restored) => restored.inspect(|_| invocation.status(progress)),
         (Err(error), Ok(())) => Err(error),
-        (Err(error), Err(issue)) => Err(format!(
-            "{error}\nCould not restore {}: {issue}",
-            short(original)
-        )),
+        (Err(error), Err(issue)) => Err(error
+            .text("\n")
+            .problem(format!("Could not restore {}", short(original)))
+            .text(": ")
+            .append(issue)),
     }
 }
 
 impl Upstream {
     fn preview_fetch(&self, repo: &git::PreviewRepo, args: &[&str]) -> Result<()> {
-        const UNKNOWN: &str =
-            "cannot verify upstream transport for preview; check Git configuration";
+        let unknown = || {
+            failure("cannot verify upstream transport for preview")
+                .text("; check Git configuration")
+        };
         let transport = [
             "config",
             "--null",
@@ -231,7 +254,7 @@ impl Upstream {
             || real.status != private.status
             || real.stdout != private.stdout
         {
-            return Err(UNKNOWN.into());
+            return Err(unknown());
         }
         let settings = git::run_git_output(&[
             "config",
@@ -240,15 +263,15 @@ impl Upstream {
             r"^(remote\..*\.(url|uploadpack)|url\..*\.insteadof)$",
         ])?;
         if !settings.status.success() {
-            return Err(UNKNOWN.into());
+            return Err(unknown());
         }
-        let raw = std::str::from_utf8(&settings.stdout).map_err(|_| UNKNOWN)?;
+        let raw = std::str::from_utf8(&settings.stdout).map_err(|_| unknown())?;
         let url = format!("remote.{}.url", self.remote);
         let uploadpack = format!("remote.{}.uploadpack", self.remote);
         // Unpacking can freshen matching loose objects in the real alternate.
         let mut config = vec![("fetch.unpackLimit", "1")];
         for entry in raw.split_terminator('\0') {
-            let (key, value) = entry.split_once('\n').ok_or(UNKNOWN)?;
+            let (key, value) = entry.split_once('\n').ok_or_else(unknown)?;
             if key == url || key == uploadpack || key.starts_with("url.") {
                 config.push((key, value));
             }
@@ -261,7 +284,7 @@ impl Upstream {
                     .env(format!("GIT_CONFIG_KEY_{i}"), key)
                     .env(format!("GIT_CONFIG_VALUE_{i}"), value);
             }
-            command.output().map_err(|_| UNKNOWN)
+            command.output().map_err(|_| unknown())
         };
         // Resolve the named remote in both contexts, never fetch an already rewritten URL.
         let resolve = ["ls-remote", "--get-url", "--", &self.remote];
@@ -271,13 +294,12 @@ impl Upstream {
             || !resolved.status.success()
             || expected.stdout != resolved.stdout
         {
-            return Err(UNKNOWN.into());
+            return Err(unknown());
         }
         let output = run(args)?;
         if !output.status.success() {
-            return Err(
-                "cannot fetch trunk for preview; check upstream access and configuration".into(),
-            );
+            return Err(failure("cannot fetch trunk for preview")
+                .text("; check upstream access and configuration"));
         }
         Ok(())
     }
@@ -299,10 +321,7 @@ impl Upstream {
             History::Local => {
                 let output = git::run_git_output(&args)?;
                 if !output.status.success() {
-                    return Err(format!(
-                        "cannot fetch trunk: {}",
-                        String::from_utf8_lossy(&output.stderr).trim()
-                    ));
+                    return Err(failure("cannot fetch trunk").stderr(&output.stderr));
                 }
                 run_git(&["rev-parse", "--git-path", "FETCH_HEAD"])?
                     .trim_end()
@@ -316,7 +335,7 @@ impl Upstream {
         let record = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
         let (oid, _) = record.split_once('\t').ok_or("missing fetched commit")?;
         if record.lines().count() != 1 || !oid.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err("ambiguous fetch result; check trunk's upstream".into());
+            return Err(failure("ambiguous fetch result").text("; check trunk's upstream"));
         }
         if !history.has_commit(oid)? {
             return Err("cannot verify fetched trunk commit".into());
@@ -357,9 +376,10 @@ impl Upstream {
                     && child.cutoff != edge.cutoff
                     && history.is_ancestor(&child.cutoff, trunk)?
                 {
-                    return Err(format!(
-                        "{head}'s child cutoff landed but its local tip did not; reconcile local work before syncing"
-                    ));
+                    return Err(warning(format!(
+                        "{head}'s child cutoff landed but its local tip did not"
+                    ))
+                    .text("; reconcile local work before syncing"));
                 }
             }
         }
@@ -380,19 +400,17 @@ fn verify_pr(
         "--limit", "2", "--json", "state,isCrossRepository,headRefName,baseRefName,headRefOid,mergeCommit",
         "--jq", r#".[] | [.state, (.isCrossRepository | tostring), .headRefName, .baseRefName, .headRefOid, .mergeCommit.oid] | join("\t")"#,
     ]).env("GH_PROMPT_DISABLED", "1").output()
-        .map_err(|e| format!("install and authenticate gh to verify {head}: {e}"))?;
+        .map_err(|e| warning(format!("install and authenticate gh to verify {head}")).detail(e))?;
     if !output.status.success() {
-        return Err(format!(
-            "gh could not verify {head}; check `gh auth status` and repository access: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
+        return Err(failure(format!("gh could not verify {head}")).github_access(&output.stderr));
     }
     if output.stdout.is_empty() {
         return Ok(false);
     }
-    let invalid = format!(
-        "cannot verify a unique merged PR for {head} into {base}; check local work, PR head and fetched trunk"
-    );
+    let invalid = failure(format!(
+        "cannot verify a unique merged PR for {head} into {base}"
+    ))
+    .text("; check local work, PR head and fetched trunk");
     let text = String::from_utf8(output.stdout).map_err(|_| invalid.clone())?;
     let fields: Vec<_> = text.trim_end_matches(['\r', '\n']).split('\t').collect();
     let ["MERGED", "false", branch, target, oid, merge] = fields.as_slice() else {

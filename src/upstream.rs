@@ -1,6 +1,6 @@
 use crate::git::{self, run_git};
 
-type Result<T> = std::result::Result<T, String>;
+use crate::{CliResult as Result, failure, warning};
 
 pub(super) struct Upstream {
     pub remote: String,
@@ -15,7 +15,12 @@ fn config(key: &str) -> Result<Option<String>> {
     }
     let text = String::from_utf8(output.stdout).map_err(|e| e.to_string())?;
     if !output.status.success() || text.lines().count() != 1 {
-        return Err(format!("check `{key}`; expected one upstream value"));
+        let issue = format!("check `{key}`; expected one upstream value");
+        return Err(if output.status.success() {
+            warning(issue)
+        } else {
+            failure(issue)
+        });
     }
     Ok(Some(text.lines().next().unwrap().to_owned()))
 }
@@ -31,10 +36,11 @@ impl Upstream {
         run_git(&["check-ref-format", &reference])?;
         let base = reference
             .strip_prefix("refs/heads/")
-            .ok_or("set trunk's upstream to a remote branch")?
+            .ok_or_else(|| warning("set trunk's upstream to a remote branch"))?
             .to_owned();
-        let url = run_git(&["remote", "get-url", "--", &remote])
-            .map_err(|e| format!("{e}; configure trunk's upstream or origin"))?;
+        let url = run_git(&["remote", "get-url", "--", &remote]).map_err(|e| {
+            warning("configure trunk's upstream or origin").context(format!("{e}; "))
+        })?;
         Ok(Self {
             remote,
             base,
@@ -46,19 +52,19 @@ impl Upstream {
         let repo = self
             .repo
             .as_deref()
-            .ok_or("configure a GitHub.com upstream for trunk")?;
+            .ok_or_else(|| warning("configure a GitHub.com upstream for trunk"))?;
         let urls = run_git(&["remote", "get-url", "--push", "--all", "--", &self.remote])?;
         if urls.lines().count() != 1
             || !github_repo(urls.lines().next().unwrap())
                 .is_some_and(|target| target.eq_ignore_ascii_case(repo))
         {
-            return Err(
-                "configure exactly one push URL matching trunk's GitHub.com repository".into(),
-            );
+            return Err(warning(
+                "configure exactly one push URL matching trunk's GitHub.com repository",
+            ));
         }
         let key = format!("remote.{}.mirror", self.remote);
         if config(&key)?.is_some() && run_git(&["config", "--bool", &key])?.trim() != "false" {
-            return Err(format!("cannot submit to a mirror; disable {key}"));
+            return Err(warning("cannot submit to a mirror").text(format!("; disable {key}")));
         }
         Ok(repo.strip_prefix("github.com/").unwrap())
     }

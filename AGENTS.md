@@ -40,6 +40,26 @@ in the same change:
 Implementation and passing checks aren't **Done**. The change must be merged
 and available to customers.
 
+## Use color to highlight the problem and the next step
+
+- **Choose by recovery, not exit code.** Use yellow for warnings and fixable
+  stops (missing branches, stale tracking, conflicts), red for unexpected
+  failures or uncertain state. Apply that color only to `bs:` and the problem
+  phrase. Keep context, progress, routine success and raw external output plain.
+- **Distinguish advice from references.** Use cyan for suggested `bs`, `git`
+  and `gh` commands, including arguments. Show failed or referenced commands
+  in bold using the terminal's default foreground, not white. Mark commands
+  at the source; never infer them from external text.
+- **Keep meaning clear without color.** Bold the current branch in its lane
+  color and dry-run action labels in the default foreground. Use yellow for
+  missing markers and `head unknown`.
+- **Check stdout and stderr separately.** Style only supported terminals
+  with a nonempty `TERM` other than `dumb`. `--no-color` and nonempty
+  `NO_COLOR` disable styling, including bold. Empty `NO_COLOR` disables
+  prompt colors only. Keep PR links independent. Never style redirected
+  output or completion data. Test terminal and plain output, including
+  redirecting just one stream.
+
 ## Treat Git subprocesses as expensive
 
 - **Minimize Git calls.** Every Git invocation starts a new process. Prefer

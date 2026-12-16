@@ -137,8 +137,7 @@ fn global_options_report_switch_before_replay_collision() {
     assert!(!error.contains("restacked api"));
 }
 
-#[test]
-fn global_options_keep_scope_warnings_conflict_progress_and_abort_guidance() {
+fn setup_fork_conflict() -> Fixture {
     let f = setup();
     layer(&f, "api", "api");
     layer(&f, "web", "web");
@@ -147,6 +146,68 @@ fn global_options_keep_scope_warnings_conflict_progress_and_abort_guidance() {
     git(&f, &["switch", "trunk"]);
     commit(&f, "web", "conflict");
     git(&f, &["switch", "web"]);
+    f
+}
+
+#[test]
+#[cfg(unix)]
+fn color_preserves_quiet_stop_continue_and_abort_context() {
+    use super::Terminal::Stdout;
+    let f = setup_fork_conflict();
+    let original = oid(&f, "web");
+
+    let stop = f.terminal_error(&["-q", "restack"]);
+    let retry = f.terminal_error(&["continue", "-q"]);
+
+    for error in [&stop, &retry] {
+        let message = error.strip_prefix("\x1b[33mbs:\x1b[0m ").unwrap();
+        let (detail, recovery) = message.split_once("\nFinished: api\n").unwrap();
+        assert!(!detail.contains('\x1b'));
+        assert!(recovery.starts_with("\x1b[33mStopped restacking web onto api\x1b[0m; completed branches stay restacked.\nPending: none\n"));
+        assert!(recovery.contains("Resolve and stage with `\x1b[36mgit add\x1b[0m` or `\x1b[36mgit rm\x1b[0m`, then `\x1b[36mbs continue\x1b[0m`, or `\x1b[36mbs abort\x1b[0m`"));
+        assert!(!error.contains("restacked api"));
+    }
+    assert_boundary(&f, "api", "trunk");
+    let guidance = "After handling any active rebase, retry this scope: `\x1b[36mgit switch 'web'\x1b[0m` then `\x1b[36mbs restack\x1b[0m`.\n";
+    assert!(stop.ends_with(guidance));
+    let aborted = f.terminal(Stdout(120), &["abort", "-q"], true);
+    assert_eq!(
+        aborted,
+        format!("aborted web; completed branches stay restacked\n{guidance}")
+    );
+    assert_eq!(oid(&f, "web"), original);
+    git(&f, &["switch", "mobile"]);
+    assert_eq!(
+        f.terminal(Stdout(120), &["restack", "-q"], true),
+        "\x1b[33mweb still needs restacking\x1b[0m; outside selected scope\n"
+    );
+    assert_boundary(&f, "mobile", "api");
+}
+
+#[test]
+#[cfg(unix)]
+fn color_treats_an_unsaved_boundary_as_a_fault_even_with_a_retry() {
+    let f = setup();
+    layer(&f, "alpha", "one");
+    git(&f, &["switch", "trunk"]);
+    commit(&f, "base", "advance");
+    fs::create_dir(f.root.join("repo/.git/butter-stacks.lock")).unwrap();
+
+    let error = f.terminal_error(&["restack", "--stack", "alpha"]);
+
+    let problem =
+        super::expected_problem(31, "alpha may have moved but its boundary was not saved");
+    assert!(error.starts_with(&format!("{problem}: another butter metadata update is in progress (lock exists). Inspect `\x1b[36mgit status\x1b[0m`")));
+    assert!(error.contains("use `\x1b[36mbs track --refresh\x1b[0m` only for stale cutoffs"));
+    assert!(error.ends_with(
+        "`\x1b[36mgit switch 'trunk'\x1b[0m` then `\x1b[36mbs restack --stack 'alpha'\x1b[0m`.\n"
+    ));
+    assert_eq!(oid(&f, "alpha^"), oid(&f, "trunk"));
+}
+
+#[test]
+fn global_options_keep_scope_warnings_conflict_progress_and_abort_guidance() {
+    let f = setup_fork_conflict();
 
     let stop = f.run_butter(&f.root.join("repo"), &["-q", "restack"]);
 
@@ -259,6 +320,208 @@ fn manual_completion_leaves_no_session_to_adopt() {
     assert_eq!(oid(&f, "c"), c);
     assert_boundary(&f, "c", "b");
     assert_boundary(&f, "d", "c");
+}
+
+#[test]
+#[cfg(unix)]
+fn color_distinguishes_absent_sessions_from_unverifiable_recovery_markers() {
+    let check = |f: &Fixture, code| {
+        for action in ["abort", "continue"] {
+            let styled = f.terminal_error(&[action]);
+            let plain = reject(f, &[action, "--no-color"]);
+
+            assert_eq!(super::strip_color(&styled), plain);
+            let prefix = super::expected_problem(code, "no matching Butter rebase");
+            assert!(
+                styled.starts_with(&format!("{prefix}. Inspect `\x1b[36mgit status\x1b[0m`")),
+                "{styled:?}"
+            );
+        }
+    };
+    check(&setup(), 33);
+    let f = conflict(false);
+    let dir = f.root.join("repo/.git/rebase-merge");
+    for file in ["butter", "butter-head"] {
+        let marker = dir.join(file);
+        let saved = fs::read(&marker).unwrap();
+        fs::write(&marker, "invalid\n").unwrap();
+        check(&f, 31);
+        fs::remove_file(&marker).unwrap();
+        fs::create_dir(&marker).unwrap();
+        check(&f, 31);
+        fs::remove_dir(&marker).unwrap();
+        fs::write(&marker, saved).unwrap();
+    }
+    git(&f, &["branch", "-f", "b", "a"]);
+    check(&f, 31);
+}
+
+#[test]
+#[cfg(unix)]
+fn color_only_trusts_a_verified_conflict_after_failed_continue() {
+    let mut f = conflict(false);
+    let marker = f.root.join("repo/.git/rebase-merge/butter");
+    let saved = fs::read(&marker).unwrap();
+    let check = |f: &Fixture, code| {
+        let error = f.terminal_error(&["continue"]);
+        let plain = reject(f, &["continue", "--no-color"]);
+
+        assert_eq!(super::strip_color(&error), plain);
+        assert_eq!(fs::read(&marker).unwrap(), saved);
+        assert_stop(&error, code, "\nFinished: a, b\n", "c onto b");
+        assert!(error.contains("`\x1b[36mbs continue\x1b[0m`"));
+    };
+
+    check(&f, 33);
+    f.wrap_git(
+        r#"if [ "$*" = 'rebase --continue' ]; then
+    echo 'git add' >&2
+    if [ -f ../fatal ]; then exit 128; fi
+    exit 1
+fi"#,
+    );
+    let fatal = f.root.join("fatal");
+    fs::write(&fatal, "").unwrap();
+    check(&f, 31);
+    fs::remove_file(fatal).unwrap();
+    let stopped_sha = f.root.join("repo/.git/rebase-merge/stopped-sha");
+    fs::write(&stopped_sha, "invalid\n").unwrap();
+    check(&f, 31);
+    fs::remove_file(stopped_sha).unwrap();
+    check(&f, 31);
+}
+
+#[test]
+#[cfg(unix)]
+fn color_rejects_null_and_mismatched_stopped_commits() {
+    let f = conflict(false);
+    let marker = f.root.join("repo/.git/rebase-merge/stopped-sha");
+    let other = oid(&f, "trunk");
+
+    for value in ["0".repeat(other.len()), other] {
+        fs::write(&marker, format!("{value}\n")).unwrap();
+
+        assert_uncertain_continue(&f);
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn color_rejects_a_staged_resolution_blocked_by_a_commit_hook() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = conflict(false);
+    resolve(&f, "third");
+    let hook = f.root.join("repo/.git/hooks/prepare-commit-msg");
+    fs::write(&hook, "#!/bin/sh\necho 'rejected `git add`' >&2\nexit 1\n").unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let error = assert_uncertain_continue(&f);
+
+    assert!(error.contains(" rejected `git add`\n"), "{error:?}");
+}
+
+#[cfg(unix)]
+fn assert_uncertain_continue(f: &Fixture) -> String {
+    let (error, _) = f.assert_color_parity(super::Terminal::Stderr, &["continue", "-q"], false);
+
+    assert_stop(&error, 31, "", "c onto b");
+    error
+}
+
+#[cfg(unix)]
+fn assert_stop(error: &str, code: u8, progress: &str, target: &str) {
+    let problem = format!("{progress}\x1b[{code}mStopped restacking {target}\x1b[0m;");
+    assert!(
+        error.starts_with(&format!("\x1b[{code}mbs:\x1b[0m ")),
+        "{error:?}"
+    );
+    assert!(error.contains(&problem), "{error:?}");
+}
+
+#[test]
+#[cfg(unix)]
+fn color_treats_unavailable_index_evidence_as_uncertain_on_the_initial_stop() {
+    let mut f = setup();
+    layer(&f, "topic", "shared");
+    git(&f, &["switch", "trunk"]);
+    commit(&f, "shared", "upstream");
+    git(&f, &["switch", "topic"]);
+    f.wrap_git(
+        r#"if [ "$1 $2" = "ls-files --unmerged" ]; then
+    echo 'verification unavailable' >&2
+    exit 1
+fi"#,
+    );
+
+    let error = f.terminal_error(&["restack"]);
+
+    assert_stop(&error, 31, "", "topic onto trunk");
+    assert!(!error.contains("verification unavailable"));
+}
+
+#[test]
+#[cfg(unix)]
+fn color_verifies_successive_conflicts_outside_the_current_directory() {
+    use std::os::unix::ffi::OsStrExt;
+    let mut f = setup();
+    let path = f
+        .root
+        .join("repo")
+        .join(std::ffi::OsStr::from_bytes(b"bad-\xff"));
+    let commit_bytes = |text| {
+        fs::write(&path, text).unwrap();
+        git(&f, &["add", "--", "bad-*"]);
+        git(&f, &["commit", "-m", text]);
+    };
+    layer(&f, "topic", "shared");
+    let first = oid(&f, "topic");
+    commit_bytes("second");
+    let second = oid(&f, "topic");
+    git(&f, &["switch", "trunk"]);
+    commit(&f, "shared", "upstream");
+    commit_bytes("different");
+    git(&f, &["switch", "topic"]);
+    f.wrap_git(
+        r#"case "$1 $2" in
+    'rev-parse --verify'|'ls-files --unmerged') echo "$*" >> "$HOME/calls";;
+esac"#,
+    );
+    let run = |args: &[&str]| {
+        f.terminal_command(Some(super::Terminal::Stderr))
+            .current_dir(f.root.join("repo/target"))
+            .env("TERM", "xterm")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let check = |action, expected: &str| {
+        let out = run(&[action, "-q"]);
+
+        assert_eq!(out.status.code(), Some(1));
+        assert!(out.stdout.is_empty());
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert_stop(&error, 33, "", "topic onto trunk");
+        assert_eq!(oid(&f, "REBASE_HEAD"), expected);
+    };
+
+    check("restack", &first);
+    check("continue", &first);
+    resolve(&f, "shared");
+    check("continue", &second);
+    let calls = f.home.join("calls");
+    fs::write(&calls, "").unwrap();
+    assert_eq!(run(&["continue", "--no-color"]).status.code(), Some(1));
+    fs::write(path, "resolved").unwrap();
+    git(&f, &["add", "--", "bad-*"]);
+    let done = run(&["continue"]);
+
+    assert!(done.status.success(), "{done:?}");
+    let trace = fs::read_to_string(calls).unwrap();
+    assert!(
+        !trace.contains("REBASE_HEAD") && !trace.contains("ls-files --unmerged"),
+        "{trace}"
+    );
+    assert_boundary(&f, "topic", "trunk");
 }
 
 #[test]

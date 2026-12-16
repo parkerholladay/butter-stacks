@@ -1,4 +1,5 @@
-use super::Result;
+use super::{Diagnostic, Result};
+use crate::{failure, warning};
 use serde_json::Value;
 use std::process::Command;
 
@@ -30,19 +31,27 @@ fn api(method: &str, path: &str, fields: &[(&str, &str)], paginate: bool) -> Res
     let output = command
         .env("GH_PROMPT_DISABLED", "1")
         .output()
-        .map_err(|e| format!("install GitHub CLI (gh) and run `gh auth login`: {e}"))?;
+        .map_err(|e| {
+            warning("install GitHub CLI (gh)")
+                .text(" and run ")
+                .command("gh auth login")
+                .detail(e)
+        })?;
     if !output.status.success() {
-        return Err(format!(
-            "gh {method} {path} failed; check `gh auth status` and repository access: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
+        return Err(
+            Diagnostic::failed_command(format!("gh {method} {path}")).github_access(&output.stderr)
+        );
     }
     Ok(output.stdout)
 }
 
 fn object(method: &str, path: &str, fields: &[(&str, &str)]) -> Result<Value> {
     serde_json::from_slice(&api(method, path, fields, false)?)
-        .map_err(|error| format!("invalid gh response for {path}: {error}"))
+        .map_err(|error| invalid_response(path, error))
+}
+
+fn invalid_response(path: &str, error: serde_json::Error) -> Diagnostic {
+    failure(format!("invalid gh response for {path}")).detail(error)
 }
 
 fn id(value: &Value) -> Result<u64> {
@@ -65,9 +74,9 @@ impl<'a> Github<'a> {
         let mut items = pages
             .next()
             .ok_or_else(|| format!("empty gh response for {path}"))?
-            .map_err(|e| format!("invalid gh response for {path}: {e}"))?;
+            .map_err(|e| invalid_response(&path, e))?;
         for page in pages {
-            items.extend(page.map_err(|e| format!("invalid gh response for {path}: {e}"))?);
+            items.extend(page.map_err(|e| invalid_response(&path, e))?);
         }
         Ok(items)
     }
@@ -79,14 +88,14 @@ impl<'a> Github<'a> {
                 "pulls",
                 &[("state", "all"), ("head", &format!("{owner}:{head}"))],
             )
-            .map_err(|e| format!("reading PRs for {head}: {e}"))?;
+            .map_err(|e| e.context(format!("reading PRs for {head}: ")))?;
         let mut open = None;
         let mut closed = false;
         for pr in pulls {
             let source = &pr["head"];
-            let invalid = format!("cannot verify PR information for {head}");
-            let branch = source["ref"].as_str().ok_or(&invalid)?;
-            let repo = source["repo"]["full_name"].as_str().ok_or(&invalid)?;
+            let invalid = || failure(format!("cannot verify PR information for {head}"));
+            let branch = source["ref"].as_str().ok_or_else(invalid)?;
+            let repo = source["repo"]["full_name"].as_str().ok_or_else(invalid)?;
             if branch != head || !repo.eq_ignore_ascii_case(self.repo) {
                 continue;
             }
@@ -94,7 +103,7 @@ impl<'a> Github<'a> {
                 Some("open") if open.is_none() => {
                     open = Some(Pull {
                         number: id(&pr["number"])?,
-                        base: pr["base"]["ref"].as_str().ok_or(&invalid)?.to_owned(),
+                        base: pr["base"]["ref"].as_str().ok_or_else(invalid)?.to_owned(),
                         head_changed: tip.zip(source["sha"].as_str()).and_then(|(tip, sha)| {
                             (sha.len() == tip.len() && sha.bytes().all(|b| b.is_ascii_hexdigit()))
                                 .then(|| !tip.eq_ignore_ascii_case(sha))
@@ -102,21 +111,21 @@ impl<'a> Github<'a> {
                     });
                 }
                 Some("open") => {
-                    return Err(format!(
-                        "ambiguous open PRs for {head}; resolve duplicate PRs first"
-                    ));
+                    return Err(warning(format!("ambiguous open PRs for {head}"))
+                        .text("; resolve duplicate PRs first"));
                 }
                 Some("closed") => {
-                    let sha = source["sha"].as_str().ok_or(&invalid)?;
+                    let sha = source["sha"].as_str().ok_or_else(invalid)?;
                     closed |= tip.is_some_and(|t| t == sha);
                 }
-                _ => return Err(invalid),
+                _ => return Err(invalid()),
             }
         }
         if closed && open.is_none() {
-            return Err(format!(
-                "a closed or merged PR already covers {head}; inspect it before submitting new work"
-            ));
+            return Err(
+                warning(format!("a closed or merged PR already covers {head}"))
+                    .text("; inspect it before submitting new work"),
+            );
         }
         Ok(open)
     }
@@ -150,9 +159,8 @@ impl<'a> Github<'a> {
                 || id(&item["user"]["id"])? != self.viewer
                 || !is_navigation(body, number)
             {
-                return Err(format!(
-                    "conflicting Butter comment on #{number}; review edited, foreign or duplicate comments before retrying"
-                ));
+                return Err(warning(format!("conflicting Butter comment on #{number}"))
+                    .text("; review edited, foreign or duplicate comments before retrying"));
             }
             found = Some(Comment {
                 id: id(&item["id"])?,
@@ -172,7 +180,7 @@ impl<'a> Github<'a> {
             &format!("repos/{}/{path}", self.repo),
             &[("body", body)],
         )
-        .map_err(|e| format!("writing comment for #{number}: {e}"))?;
+        .map_err(|e| e.context(format!("writing comment for #{number}: ")))?;
         Ok(())
     }
 }

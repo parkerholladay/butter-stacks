@@ -76,6 +76,41 @@ fn moving_stack() -> Fixture {
 }
 
 #[test]
+#[cfg(unix)]
+fn color_marks_preview_actions_without_changing_data_or_state() {
+    let f = moving_stack();
+    repair::git(&f, &["branch", "api", "trunk"]);
+    let before = snapshot(&f.root);
+
+    for (args, labels) in [
+        (
+            &["create", "child", "-a"][..],
+            &[
+                "Would stage",
+                "Would commit",
+                "Would create, switch to and track",
+            ][..],
+        ),
+        (&["track", "api", "--parent", "trunk"], &["Would track"]),
+        (&["untrack", "topic"], &["Would untrack"]),
+        (&["restack"], &["Dry run", "Would replay"]),
+        (&["sync"], &["Dry run", "Would fast-forward"]),
+    ] {
+        let args = [args, &["--dry-run", "-q", "--no-interactive"]].concat();
+
+        let (colored, _) = f.assert_color_parity(Terminal::Stdout(120), &args, true);
+
+        for label in labels {
+            assert!(
+                colored.contains(&format!("\x1b[1m{label}\x1b[0m")),
+                "{args:?}: {colored:?}"
+            );
+        }
+        assert_eq!(snapshot(&f.root), before, "{args:?}");
+    }
+}
+
+#[test]
 fn create_short_cluster_previews_match_split_flags_without_writes() {
     let f = repair::setup();
     fs::write(f.root.join("repo/new"), "new").unwrap();
