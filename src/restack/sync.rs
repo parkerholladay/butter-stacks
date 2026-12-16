@@ -3,8 +3,8 @@ use crate::{failure, warning};
 use std::{collections::BTreeSet, process::Command};
 
 use super::{
-    Edge, History, Result, Scope, StackState, checkout, current, git, nav, plan_replay, replay,
-    restore, run_git, short, stack, store, validate_boundaries,
+    Edge, History, ReplayPlan, Result, Scope, StackState, checkout, current, execute_replay, git,
+    nav, plan_replay, replay, restore, run_git, short, stack, store, validate_boundaries,
 };
 
 pub(super) fn run(
@@ -20,6 +20,7 @@ pub(super) fn run(
         return Err(warning("configure a direct local branch as trunk"));
     }
     let upstream = Upstream::resolve(&state.trunk)?;
+    let tracking = upstream.tracking_ref(&state.trunk)?;
     let preview = dry_run
         .then(|| git::PreviewRepo::new(invocation.stderr()))
         .transpose()?;
@@ -47,7 +48,22 @@ pub(super) fn run(
     } else if dry_run {
         println!("{} is up to date", short(&state.trunk));
     }
-    if !dry_run {
+    let selected = Scope {
+        branch: original,
+        reorder_start: None,
+        descendants_only: false,
+        landed: None,
+        roots: vec![chain[0].child.clone()],
+    };
+    if dry_run {
+        println!(
+            "{} {tracking} to {}",
+            invocation.stdout().bold("Would refresh"),
+            trunk.oid
+        );
+    } else {
+        run_git(&["update-ref", "--no-deref", &tracking, &trunk.oid])?;
+        selected.verify_selected(&inspection, state)?;
         invocation.status(format_args!(
             "{} is up to date with {}/{}",
             short(&state.trunk),
@@ -58,10 +74,33 @@ pub(super) fn run(
 
     let landed = upstream.landed_prefixes(state, chain, &inspection, history)?;
     if landed.is_empty() {
-        if dry_run || !invocation.quiet {
-            println!("No confirmed landing; stack unchanged");
+        let root = chain[0];
+        let trunk = &inspection.tips[&state.trunk].oid;
+        if history.is_ancestor(trunk, &inspection.tips[&root.child].oid)? {
+            if dry_run || !invocation.quiet {
+                println!("No confirmed landing; stack unchanged");
+            }
+            return Ok(());
         }
-        return Ok(());
+        let plan = plan_replay(state, chain, &inspection, history, None)?;
+        validate_saved_ranges(chain, &inspection, trunk, history, Some(&plan))?;
+        if dry_run {
+            return plan.preview(
+                chain,
+                &inspection,
+                history,
+                &crate::create::CheckoutPreview::current(invocation.stderr())?,
+                invocation.stdout(),
+            );
+        }
+        return execute_replay(
+            state.clone(),
+            &plan.inherited,
+            &selected,
+            inspection,
+            true,
+            invocation,
+        );
     }
     let survivors: Vec<_> = chain
         .iter()
@@ -73,6 +112,7 @@ pub(super) fn run(
         &inspection,
         &inspection.tips[&state.trunk].oid,
         history,
+        None,
     )?;
     let mut updated = state.clone();
     updated.edges.retain(|e| !landed.contains(e.child.as_str()));
@@ -131,16 +171,7 @@ pub(super) fn run(
         Some(stack::serialize_state(state).as_bytes()),
         stack::serialize_state(&updated).as_bytes(),
         invocation.stderr(),
-        || {
-            for reference in std::iter::once(&state.trunk).chain(chain.iter().map(|e| &e.child)) {
-                if git::resolve_reference(reference)? != inspection.tips[reference] {
-                    return Err(warning("branch changed during sync")
-                        .inspect("bs ls")
-                        .text(" and retry"));
-                }
-            }
-            Ok(())
-        },
+        || selected.verify_selected(&inspection, state),
     )?;
     for edge in chain.iter().filter(|e| landed.contains(e.child.as_str())) {
         invocation.completed(format_args!(
@@ -156,13 +187,17 @@ fn validate_saved_ranges(
     inspection: &stack::Inspection,
     trunk: &str,
     history: History<'_>,
+    plan: Option<&ReplayPlan>,
 ) -> Result<()> {
     for edge in survivors {
         let parent = &inspection.tips[&edge.parent].oid;
-        if *parent == edge.cutoff {
-            continue;
-        }
-        if !git::is_ancestor(&edge.cutoff, parent)? && !history.is_ancestor(&edge.cutoff, trunk)? {
+        let cutoff = plan
+            .and_then(|plan| plan.rewrites.get(&edge.child))
+            .unwrap_or(&edge.cutoff);
+        if parent != cutoff
+            && !history.is_ancestor(cutoff, parent)?
+            && (parent == trunk || !history.is_ancestor(cutoff, trunk)?)
+        {
             return Err(warning(format!(
                 "cutoff for {} is on neither its parent nor trunk",
                 short(&edge.child)
@@ -171,10 +206,15 @@ fn validate_saved_ranges(
             .text(" and reconcile unlanded work before syncing"));
         }
         let child = &inspection.tips[&edge.child].oid;
-        for common in run_git(&["merge-base", "--all", parent, child])?.lines() {
-            if !git::is_ancestor(common, &edge.cutoff)? {
+        let check_trunk = plan.is_some() && parent != trunk;
+        if child == cutoff || (parent == cutoff && !check_trunk) {
+            continue;
+        }
+        let bases = history.merge_bases(child, parent, check_trunk.then_some(trunk))?;
+        for common in bases.lines() {
+            if common != cutoff && !history.is_ancestor(common, cutoff)? {
                 return Err(warning(format!(
-                    "cutoff for {} would replay parent commits",
+                    "cutoff for {} would replay shared commits",
                     short(&edge.child)
                 ))
                 .inspect("bs ls --long")

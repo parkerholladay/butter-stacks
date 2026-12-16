@@ -7,6 +7,17 @@ pub(super) enum History<'a> {
 }
 
 impl History<'_> {
+    pub fn merge_bases(self, child: &str, parent: &str, trunk: Option<&str>) -> Result<String> {
+        // Git compares the first commit with a hypothetical merge of the rest.
+        let mut args = vec!["merge-base", "--all", child, parent];
+        args.extend(trunk);
+        let output = self.output(&args)?;
+        if !output.status.success() {
+            return Err(crate::failure("cannot verify shared history").stderr(&output.stderr));
+        }
+        git::decode_stdout(output.stdout)
+    }
+
     pub fn output(self, args: &[&str]) -> Result<git::GitOutput> {
         match self {
             Self::Local => Ok(git::run_git_output(args)?),

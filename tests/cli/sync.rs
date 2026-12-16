@@ -274,7 +274,16 @@ fn selects_from_trunk_and_fetches_only_the_configured_upstream() {
     git(&f, &["config", "branch.trunk.merge", "refs/heads/main"]);
     git(&f, &["config", "fetch.prune", "true"]);
     git(&f, &["update-ref", "refs/remotes/source/keep", "c"]);
-    let before = rows(&f);
+    git(
+        &f,
+        &[
+            "config",
+            "remote.source.fetch",
+            "+refs/heads/*:refs/remotes/mapped/*",
+        ],
+    );
+    git(&f, &["update-ref", "refs/remotes/source/main", "c"]);
+    git(&f, &["update-ref", "refs/remotes/mapped/main", "trunk"]);
     let c = oid(&f, "c");
 
     assert!(bs(&f, &["--help"]).contains("sync"));
@@ -290,17 +299,272 @@ fn selects_from_trunk_and_fetches_only_the_configured_upstream() {
         "{plan}"
     );
     assert!(
-        plan.contains("source/main") && plan.contains("No confirmed landing"),
+        plan.contains("source/main") && plan.contains("Would replay a"),
         "{plan}"
     );
     bs(&f, &["sync", "--stack", "a"]);
 
-    assert_eq!(oid(&f, "HEAD"), remote(&f, &["rev-parse", "main"]));
-    assert_eq!(rows(&f), before);
-    assert_eq!(oid(&f, "c"), c);
+    assert_eq!(git(&f, &["branch", "--show-current"]), "trunk");
+    assert_eq!(oid(&f, "HEAD"), tip);
+    assert_eq!(oid(&f, "mapped/main"), tip);
+    assert_eq!(oid(&f, "source/main"), c);
+    assert_eq!(oid(&f, "c~4"), tip);
+    assert!(plan.contains("Would refresh refs/remotes/mapped/main"));
     assert_eq!(git(&f, &["tag"]), "");
     assert_eq!(oid(&f, "source/keep"), c);
     assert!(!git(&f, &["branch", "-r"]).contains("source/c"));
+    assert!(!git(&f, &["branch", "-r"]).contains("mapped/c"));
+}
+
+#[test]
+fn syncs_a_second_stack_from_its_tip_when_trunk_is_already_current() {
+    let f = setup();
+    fork_mobile(&f);
+    git(&f, &["switch", "a"]);
+    bs(&f, &["create", "empty", "--no-interactive"]);
+    git(&f, &["switch", "c"]);
+    let old = oid(&f, "trunk");
+    let c = oid(&f, "c");
+    remote(&f, &["commit", "--allow-empty", "-m", "advance"]);
+    let upstream = remote(&f, &["show-ref"]);
+    let tip = remote(&f, &["rev-parse", "trunk"]);
+    git(&f, &["switch", "trunk"]);
+    bs(&f, &["sync", "--stack", "other"]);
+    assert_eq!(oid(&f, "c"), c);
+    assert_eq!(oid(&f, "other^"), tip);
+    assert_eq!(oid(&f, "origin/trunk"), tip);
+    let other = oid(&f, "other");
+    git(&f, &["update-ref", "refs/remotes/origin/trunk", &old]);
+    git(&f, &["switch", "c"]);
+
+    let plan = preview(&f, &["sync", "--dry-run"], true);
+    assert!(bs(&f, &["sync", "-q"]).is_empty());
+
+    assert_eq!(oid(&f, "origin/trunk"), tip);
+    assert!(plan.contains("Would refresh refs/remotes/origin/trunk"));
+    assert!(plan.contains("Would replay mobile") && !plan.contains("other"));
+    assert_eq!(git(&f, &["branch", "--show-current"]), "c");
+    assert_eq!(
+        git(&f, &["log", "--format=%s", "trunk..c"]),
+        "c\nb\nsecond\na"
+    );
+    for (child, parent, depth) in [
+        ("a", "trunk", 2),
+        ("b", "a", 1),
+        ("c", "b", 1),
+        ("mobile", "a", 1),
+        ("empty", "a", 0),
+    ] {
+        let base = oid(&f, parent);
+        assert_eq!(oid(&f, &format!("{child}~{depth}")), base);
+        assert!(rows(&f).contains(&format!(
+            "refs/heads/{child}\trefs/heads/{parent}\t{base}\n"
+        )));
+    }
+    assert_eq!(oid(&f, "other"), other);
+    assert_eq!(remote(&f, &["show-ref"]), upstream);
+    let after = (rows(&f), git(&f, &["show-ref"]));
+    assert!(bs(&f, &["sync"]).contains("stack unchanged"));
+    assert_eq!((rows(&f), git(&f, &["show-ref"])), after);
+}
+
+#[test]
+fn preserves_a_newly_inherited_parent_boundary_before_moving_the_parent() {
+    let f = setup();
+    git(&f, &["switch", "b"]);
+    commit(&f, "new", "new parent work");
+    let parent = oid(&f, "b");
+    git(&f, &["rebase", "b", "c"]);
+    let child = oid(&f, "c");
+    remote(&f, &["commit", "--allow-empty", "-m", "advance"]);
+
+    let plan = preview(&f, &["sync", "--dry-run"], true);
+    bs(&f, &["sync"]);
+
+    assert!(plan.contains(&format!("Would replay c {parent}..{child} onto b")));
+    assert_eq!(oid(&f, "c^"), oid(&f, "b"));
+    assert_eq!(oid(&f, "c~5"), oid(&f, "trunk"));
+    assert_eq!(git(&f, &["log", "--format=%s", "b..c"]), "c");
+}
+
+#[test]
+fn rejects_partially_shared_parent_work_before_moving_the_stack() {
+    let f = setup();
+    git(&f, &["switch", "b"]);
+    commit(&f, "new", "shared");
+    git(&f, &["rebase", "b", "c"]);
+    git(&f, &["switch", "b"]);
+    commit(&f, "later", "not shared");
+    remote(&f, &["commit", "--allow-empty", "-m", "advance"]);
+    let stack = || (rows(&f), oid(&f, "a"), oid(&f, "b"), oid(&f, "c"));
+    let before = stack();
+
+    assert!(preview(&f, &["sync", "--dry-run"], false).contains("cutoff for c"));
+    assert!(reject(&f, &["sync"]).contains("cutoff for c"));
+
+    assert_eq!(stack(), before);
+}
+
+#[test]
+fn refuses_symbolic_and_local_tracking_destinations_before_fast_forward() {
+    let f = setup();
+    remote(&f, &["commit", "--allow-empty", "-m", "advance"]);
+    git(
+        &f,
+        &["symbolic-ref", "refs/remotes/origin/trunk", "refs/heads/c"],
+    );
+    git(&f, &["config", "branch.trunk.remote", "origin"]);
+    git(&f, &["config", "branch.trunk.merge", "refs/heads/trunk"]);
+    let before = git(&f, &["show-ref"]);
+
+    for target in ["refs/remotes/origin/trunk", "refs/heads/c"] {
+        let mapping = format!("+refs/heads/trunk:{target}");
+        git(&f, &["config", "remote.origin.fetch", &mapping]);
+
+        assert!(preview(&f, &["sync", "--dry-run"], false).contains("tracking"));
+        assert!(reject(&f, &["sync"]).contains("tracking"));
+
+        assert_eq!(git(&f, &["show-ref"]), before);
+    }
+}
+
+#[test]
+fn resolves_an_implicit_upstream_through_the_remote_fetch_mapping() {
+    let f = setup();
+    let old = oid(&f, "trunk");
+    git(&f, &["update-ref", "refs/remotes/origin/trunk", &old]);
+    let mapping = "+refs/heads/*:refs/remotes/custom/*";
+    git(&f, &["config", "remote.origin.fetch", mapping]);
+    remote(&f, &["commit", "--allow-empty", "-m", "advance"]);
+    let tip = remote(&f, &["rev-parse", "trunk"]);
+
+    let plan = preview(&f, &["sync", "--dry-run"], true);
+    bs(&f, &["sync"]);
+
+    assert!(plan.contains("Would refresh refs/remotes/custom/trunk"));
+    assert_eq!(oid(&f, "custom/trunk"), tip);
+    assert_eq!(oid(&f, "origin/trunk"), old);
+}
+
+#[test]
+fn refuses_missing_or_competing_fetch_mappings_in_both_directions() {
+    let f = setup();
+    remote(&f, &["commit", "--allow-empty", "-m", "advance"]);
+    git(&f, &["update-ref", "refs/remotes/origin/trunk", "other"]);
+    let before = git(&f, &["show-ref"]);
+    let release = "+refs/heads/release:refs/remotes/origin/trunk";
+    let wildcard = "+refs/heads/*:refs/remotes/origin/*";
+    for mappings in [
+        vec![release],
+        vec![wildcard, release],
+        vec![wildcard, "+refs/heads/release:remotes/origin/trunk"],
+        vec![wildcard, "+trunk:refs/remotes/other/trunk"],
+        vec![wildcard, "+heads/trunk:refs/remotes/other/trunk"],
+        vec![wildcard, "+refs/heads/trunk:refs/remotes/other/trunk"],
+        vec![wildcard, "^refs/heads/trunk"],
+    ] {
+        git(&f, &["config", "--unset-all", "remote.origin.fetch"]);
+        for mapping in mappings {
+            git(&f, &["config", "--add", "remote.origin.fetch", mapping]);
+        }
+
+        assert!(preview(&f, &["sync", "--dry-run"], false).contains("tracking"));
+        assert!(reject(&f, &["sync"]).contains("tracking"));
+
+        assert_eq!(git(&f, &["show-ref"]), before);
+    }
+}
+
+#[test]
+fn rejects_trunk_work_reverted_upstream_inside_a_child_of_an_empty_root() {
+    let f = setup();
+    git(&f, &["switch", "trunk"]);
+    bs(&f, &["create", "empty", "--no-interactive"]);
+    bs(&f, &["create", "child", "--no-interactive"]);
+    commit(&f, "shared", "shared");
+    commit(&f, "own", "own");
+    remote(&f, &["fetch", "origin", "child"]);
+    remote(&f, &["merge", "--ff-only", "FETCH_HEAD^"]);
+    remote(&f, &["revert", "--no-edit", "HEAD"]);
+    let stack = || (rows(&f), oid(&f, "empty"), oid(&f, "child"));
+    let before = stack();
+
+    assert!(preview(&f, &["sync", "--dry-run"], false).contains("cutoff for child"));
+    assert!(reject(&f, &["sync"]).contains("cutoff for child"));
+
+    assert_eq!(stack(), before);
+}
+
+#[cfg(unix)]
+fn install_pending_branch_hook(f: &Fixture, hook: &str) {
+    use super::PermissionsExt;
+    let path = f.root.join("repo/.git/hooks").join(hook);
+    fs::write(
+        &path,
+        "#!/bin/sh\ngit update-ref refs/heads/b other && rm \"$0\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn stops_before_replay_when_post_merge_changes_a_child() {
+    let f = setup();
+    remote(&f, &["commit", "--allow-empty", "-m", "advance"]);
+    install_pending_branch_hook(&f, "post-merge");
+    let before = (rows(&f), oid(&f, "a"), oid(&f, "c"));
+
+    let error = reject(&f, &["sync"]);
+
+    assert!(error.contains("branch changed: b"), "{error}");
+    assert_eq!(oid(&f, "b"), oid(&f, "other"));
+    assert_eq!((rows(&f), oid(&f, "a"), oid(&f, "c")), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn preserves_a_pending_child_changed_by_a_replay_hook() {
+    let f = setup();
+    remote(&f, &["commit", "--allow-empty", "-m", "advance"]);
+    install_pending_branch_hook(&f, "post-rewrite");
+    let c = oid(&f, "c");
+
+    let error = reject(&f, &["sync"]);
+
+    assert!(error.contains("branch changed: b"), "{error}");
+    assert_eq!(oid(&f, "b"), oid(&f, "other"));
+    assert_eq!(oid(&f, "c"), c);
+}
+
+#[cfg(unix)]
+#[test]
+fn continues_a_behind_stack_unless_a_hook_moves_pending_work() {
+    for has_hook in [false, true] {
+        let f = setup();
+        fs::write(f.root.join("upstream/a"), "incoming").unwrap();
+        remote(&f, &["add", "a"]);
+        remote(&f, &["commit", "-m", "conflict"]);
+        let c = oid(&f, "c");
+        assert!(reject(&f, &["sync"]).contains("bs continue"));
+        fs::write(f.root.join("repo/a"), "resolution").unwrap();
+        git(&f, &["add", "a"]);
+
+        if has_hook {
+            install_pending_branch_hook(&f, "post-rewrite");
+            let error = reject(&f, &["continue"]);
+
+            assert!(error.contains("branch changed: b"), "{error}");
+            assert_eq!(oid(&f, "b"), oid(&f, "other"));
+            assert_eq!(oid(&f, "c"), c);
+        } else {
+            bs(&f, &["continue"]);
+
+            assert_eq!(git(&f, &["branch", "--show-current"]), "c");
+            assert_eq!(oid(&f, "c~4"), oid(&f, "trunk"));
+            assert_eq!(git(&f, &["show", "c:a"]), "resolution");
+        }
+    }
 }
 
 #[test]
@@ -785,8 +1049,11 @@ fn rejects_failed_ambiguous_or_mismatched_squash_evidence() {
         assert_eq!(rows(&f), before);
     }
     fs::write(f.root.join("answer"), "").unwrap();
-    bs(&f, &["sync"]);
+    let plan = preview(&f, &["sync", "--dry-run"], true);
+    assert!(plan.contains("Would replay a") && !plan.contains("Would untrack"));
     assert_eq!(rows(&f), before);
+    bs(&f, &["sync"]);
+    assert!(rows(&f).contains(&format!("refs/heads/a\trefs/heads/trunk\t{merge}")));
 }
 
 #[test]

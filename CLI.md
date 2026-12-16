@@ -41,7 +41,7 @@ From `web`, these commands have different scopes:
 | `bs modify` | Commit on `web`, then replay `ui` |
 | `bs reorder` | Edit `api` and `web`; replay the stack including `mobile` and `ui` |
 | `bs restack` | `api`, `web`, `ui` |
-| `bs sync` | Updates `main` and checks the whole `api` stack, including `mobile`, for landings |
+| `bs sync` | Updates `main` and its remote-tracking ref, checks for landings and restacks the whole `api` stack (including `mobile`) if behind |
 
 Repository commands require Git 2.39 or newer and a checkout. `bs` shares
 tracking data across linked worktrees. Prompts require both standard input and
@@ -538,14 +538,16 @@ to `origin` and the branch name defaults to the local trunk name.
 `bs sync [--stack <root-branch>] [--dry-run]`
 
 Fetch upstream trunk and fast-forward local trunk without resetting divergent
-local work. `bs sync` checks the selected stack from the root outward,
-including sibling arms. **If nothing has landed, the stack stays unchanged**;
-use `bs restack` to replay it onto a newer trunk.
+local work. Refresh the upstream remote-tracking ref (for example, `origin/main`)
+even when local trunk is already current. `bs sync` checks the selected stack
+from the root outward, including sibling arms. **If nothing has landed**, it
+restacks the whole selected stack unless the root already contains current
+trunk. Other stacks are left alone.
 
 | Option | Purpose | Default |
 | --- | --- | --- |
 | `--stack <root-branch>` | Select a stack from trunk | Required on trunk; elsewhere omit it to check the current stack |
-| `--dry-run` | Preview the trunk update, landed branches, new parents and replay order | Apply the sync |
+| `--dry-run` | Preview trunk and remote-tracking updates, landed branches, new parents and replay order | Apply the sync |
 | `-h`, `--help` | Show usage instead of syncing | Off |
 
 Git history identifies tips already in trunk. On GitHub.com, verifying a
@@ -557,7 +559,7 @@ and restacks their descendants with them. It does not push.
 The preview still contacts upstream and may read GitHub, but leaves your
 refs, `FETCH_HEAD` and tracking untouched.
 It can't guarantee a conflict-free replay. A real sync can fast-forward
-trunk before a later landing check fails.
+trunk and refresh its remote-tracking ref before a later landing check fails.
 
 ```sh
 # From web, check the whole api stack.

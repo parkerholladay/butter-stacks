@@ -23,7 +23,7 @@ Update and publish
   bs modify                    Amend this branch and restack its descendants
   bs reorder                   Edit the order from trunk to this branch
   bs restack                   Rebase branches onto their parents
-  bs sync                      Update trunk and reconcile landed changes
+  bs sync                      Update trunk and restack the selected stack
   bs submit                    Publish GitHub PRs through the current branch
 
   bs help --all                Browse all commands and global options
@@ -239,10 +239,12 @@ If a rebase stops, resolve and stage conflicts, then run bs continue.",
             Command {
                 name: "sync",
                 arguments: &["[--stack <root-branch>] [--dry-run]"],
-                purpose: "Update trunk and restack branches affected by landings.",
-                details: "Start clean. Fetch and fast-forward trunk from its upstream. Check the
-entire current stack for landed branches; untrack them but keep local
-branches. From trunk only, --stack is required to select a stack root.
+                purpose: "Update trunk and restack the selected stack.",
+                details: "Start clean. Fetch and fast-forward trunk, then refresh its
+remote-tracking ref. Keep landed branches locally but stop tracking them.
+If nothing landed and the root lacks current trunk, restack the whole
+stack, including siblings.
+From trunk only, --stack is required to select a stack root.
 
   --dry-run  Fetch into temporary storage and preview trunk, tracking
              and replay changes without applying them. Verifying a

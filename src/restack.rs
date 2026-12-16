@@ -109,8 +109,25 @@ pub(super) fn start_with_options(
             invocation.stdout(),
         );
     }
-    let mut prepared = state.clone();
-    for edge in &plan.inherited {
+    execute_replay(
+        state,
+        &plan.inherited,
+        &scope,
+        inspection,
+        false,
+        invocation,
+    )
+}
+
+fn execute_replay(
+    mut prepared: StackState,
+    inherited: &[Edge],
+    scope: &Scope<'_>,
+    inspection: stack::Inspection,
+    verify: bool,
+    invocation: &mut crate::Invocation,
+) -> Result<()> {
+    for edge in inherited {
         let parent = &inspection.tips[&edge.parent].oid;
         save_boundary(
             &mut prepared,
@@ -128,8 +145,8 @@ pub(super) fn start_with_options(
         prepared.clone(),
         &scope.edges(&prepared),
         0,
-        &scope,
-        None,
+        scope,
+        verify.then_some(inspection),
         invocation,
     )
 }
@@ -608,14 +625,15 @@ pub(super) fn resume(command: &str, invocation: &mut crate::Invocation) -> Resul
     let edge = *edges.get(index).ok_or_else(invalid)?;
     let child = &edge.child;
     let branch = scope.branch;
-    let verify = scope.descendants_only || scope.reorder_start.is_some();
-    if let Some(start) = scope.reorder_start {
-        if edges.first().is_none_or(|root| root.parent != state.trunk)
+    let verify = scope.descendants_only || !scope.roots.is_empty();
+    if let Some(start) = scope.reorder_start
+        && (edges.first().is_none_or(|root| root.parent != state.trunk)
             || !edges.iter().any(|edge| edge.child == start)
-            || !edges.iter().any(|edge| edge.child == branch)
-        {
-            return Err(invalid());
-        }
+            || !edges.iter().any(|edge| edge.child == branch))
+    {
+        return Err(invalid());
+    }
+    if !scope.roots.is_empty() {
         scope.verify_selected(&inspection, &state)?;
     }
     let tip = &inspection.tips[child].oid;

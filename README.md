@@ -84,9 +84,11 @@ to add a commit instead.
 From `web`, `bs restack` visits `api`, `web`, then `ui`, leaving `mobile` alone.
 Run it from `api` to include both arms.
 
-`bs sync` updates trunk and checks for landings across the selected stack.
-Once `api` lands, syncing from `web` restacks both surviving arms onto trunk,
-then `ui` onto `web`. Landed branches stay local but are no longer tracked.
+`bs sync` updates trunk and its remote-tracking ref, then checks the selected
+stack for landings. Even if nothing lands, syncing from `web` restacks both
+arms when `api` is behind trunk. Other stacks stay put. Once `api` lands,
+syncing from `web` restacks both surviving arms onto trunk, then `ui` onto
+`web`. Landed branches stay local but are no longer tracked.
 
 ## Installing
 
