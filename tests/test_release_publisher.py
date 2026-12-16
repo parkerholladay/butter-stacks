@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/publish-release.py"
@@ -22,7 +22,7 @@ REF = f"refs/tags/{TAG}"
 NOTES = "private fixture notes"
 DRAFT = dict(id=1, tag_name=TAG, draft=True, name=TAG, body=NOTES, assets=[])
 CREATE = ["POST /git/refs", "POST /releases"]
-UPLOAD = ["POST /releases/1/assets"] * 4
+UPLOAD = ["POST /releases/1/assets"] * 6
 PUBLISH = ["PATCH /releases/1"]
 
 
@@ -33,10 +33,16 @@ class PublisherTests(unittest.TestCase):
         self.addCleanup(os.chdir, Path.cwd())
         os.chdir(directory.name)
         Path("CHANGELOG.md").write_text(f"## [Unreleased]\n\n## 1.2.3\n{NOTES}")
+        Path("scripts").mkdir()
+        self.files = {"install.sh": b"echo install\n", "install.ps1": b"Write-Output install\r\n"}
+        for name, content in self.files.items():
+            (Path("scripts") / name).write_bytes(content)
         for target, extension in publisher.TARGETS.items():
             folder = Path(f"downloaded/release-1-{target}")
             folder.mkdir(parents=True)
-            (folder / f"butter-{TAG}-{target}.{extension}").write_bytes(b"archive")
+            name = f"butter-{TAG}-{target}.{extension}"
+            self.files[name] = target.encode()
+            (folder / name).write_bytes(self.files[name])
         self.enterContext(patch.dict(os.environ, REPOSITORY=REPO, PUSH_SHA=SHA,
                                      GH_TOKEN="private-token", PR_NUMBER="7", GITHUB_RUN_ATTEMPT="1"))
         self.enterContext(patch.object(publisher, "get_candidate", return_value={"number": 7}))
@@ -48,6 +54,8 @@ class PublisherTests(unittest.TestCase):
         self.enterContext(patch("time.sleep", self.delays.append))
         self.writes = []
         self.assets = []
+        self.uploads = {}
+        self.corrupt_asset = None
         self.tag = None
         self.tag_response = None
         self.created = {"id": 1}
@@ -95,8 +103,11 @@ class PublisherTests(unittest.TestCase):
                 self.tag = "b" * 40
             return self.by_id, {}
         if action == "POST /releases/1/assets":
-            digest = hashlib.sha256(upload.read_bytes()).hexdigest()
-            self.assets.append(dict(name=upload.name, size=upload.stat().st_size,
+            name, = parse_qs(parsed.query)["name"]
+            content = upload.read_bytes()
+            self.uploads[name] = content
+            digest = hashlib.sha256(content).hexdigest() if name != self.corrupt_asset else "0" * 64
+            self.assets.append(dict(name=name, size=len(content),
                                     digest="sha256:" + digest, state="uploaded"))
             return {}, {}
         if action == "GET /releases/1/assets":
@@ -252,6 +263,51 @@ class PublisherTests(unittest.TestCase):
                     publisher.publish()
 
                 self.assertEqual(self.writes, [])
+
+    def test_publishes_archives_and_checkout_installers_with_checksums(self):
+        expected = [f"{hashlib.sha256(data).hexdigest()}  {name}"
+                    for name, data in self.files.items()]
+
+        publisher.publish()
+
+        self.assertEqual(self.writes, CREATE + UPLOAD + PUBLISH)
+        sums = self.uploads.pop("SHA256SUMS")
+        self.assertEqual(self.uploads, self.files)
+        self.assertCountEqual(sums.decode("ascii").splitlines(), expected)
+
+    def test_invalid_installer_stops_before_tag_creation(self):
+        path = Path("scripts/install.sh")
+        for kind in ("missing", "empty", "symlink", "directory"):
+            with self.subTest(kind=kind):
+                path.unlink(missing_ok=True)
+                if kind == "empty":
+                    path.touch()
+                elif kind == "symlink":
+                    path.symlink_to("install.ps1")
+                elif kind == "directory":
+                    path.mkdir()
+
+                with self.assertRaisesRegex(ValueError, "install.sh"):
+                    publisher.publish()
+
+                self.assertEqual(self.writes, [])
+
+    def test_rejects_installer_in_downloaded_archive_tree(self):
+        folder = next(Path("downloaded").iterdir())
+        (folder / "install.sh").write_bytes(b"unexpected")
+
+        with self.assertRaisesRegex(ValueError, "unexpected files"):
+            publisher.publish()
+
+        self.assertEqual(self.writes, [])
+
+    def test_corrupt_installer_upload_prevents_publish(self):
+        self.corrupt_asset = "install.ps1"
+
+        with self.assertRaisesRegex(ValueError, "digest"):
+            publisher.publish()
+
+        self.assertEqual(self.writes, CREATE + UPLOAD)
 
     def test_incomplete_upload_prevents_publish(self):
         self.incomplete = True
