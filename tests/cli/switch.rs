@@ -111,6 +111,24 @@ mod picker {
         keys: &str,
         change: &str,
         success: bool,
+        size: (u16, u16),
+    ) -> String {
+        run_picker(
+            f,
+            &[&["switch"][..], args].concat(),
+            keys,
+            change,
+            success,
+            size,
+        )
+    }
+
+    fn run_picker(
+        f: &Fixture,
+        args: &[&str],
+        keys: &str,
+        change: &str,
+        success: bool,
         (width, height): (u16, u16),
     ) -> String {
         let out = f
@@ -159,7 +177,6 @@ sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
                 keys,
                 change,
                 env!("CARGO_BIN_EXE_bs"),
-                "switch",
             ])
             .args(args)
             .output()
@@ -173,6 +190,46 @@ sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
         assert_eq!(out.status.code(), Some(i32::from(!success)), "{text}");
         assert!(text.contains("Choose a branch"), "{text}");
         text
+    }
+
+    #[test]
+    fn move_filters_destinations_cancels_and_rechecks_before_saving() {
+        let f = setup();
+        add_layer(&f, "api", "trunk");
+        add_layer(&f, "web", "api");
+        add_layer(&f, "widget", "web");
+        add_layer(&f, "other", "trunk");
+        let repo = f.root.join("repo");
+        let before = get_navigation_snapshot(&f, &repo);
+        let pick = |keys, change, success| {
+            run_picker(
+                &f,
+                &["move", "-s", "web", "--no-color"],
+                keys,
+                change,
+                success,
+                (120, 24),
+            )
+        };
+
+        let menu = pick("\x1b", "", false);
+
+        assert!(
+            menu.contains("Move cancelled") && menu.contains("api") && menu.contains("trunk"),
+            "{menu}"
+        );
+        assert!(!menu.contains("web") && !menu.contains("widget"), "{menu}");
+        assert_eq!(get_navigation_snapshot(&f, &repo), before);
+        let error = pick("trunk\r", "branch -f api trunk", false);
+        assert!(error.contains("branch changed"), "{error}");
+        assert_eq!(get_navigation_snapshot(&f, &repo).metadata, before.metadata);
+        git(&f, &["branch", "-f", "api", "web^"]);
+        pick("trunk\r", "", true);
+        assert_eq!(current(&f), "other");
+        assert_eq!(
+            git(&f, &["log", "--format=%s", "trunk..web"]),
+            "work on web"
+        );
     }
 
     #[test]

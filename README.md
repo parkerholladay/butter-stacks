@@ -66,6 +66,7 @@ checked out elsewhere, `bs` can suggest a `cd` command.
 | Command       | Action                                            |
 | ------------- | ------------------------------------------------- |
 | `bs restack`  | Rebase each branch onto its parent, bottom up     |
+| `bs move`     | Move a branch and its descendants to a new parent |
 | `bs reorder`  | Edit the current path in Git's editor and restack |
 | `bs continue` | Resume after staging conflict resolutions         |
 | `bs abort`    | Cancel only the current rebase                    |

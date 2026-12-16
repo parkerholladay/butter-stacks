@@ -21,6 +21,7 @@ Explore
 
 Update and publish
   bs modify                    Amend this branch and restack its descendants
+  bs move [<destination>]      Move a branch and its descendants
   bs reorder                   Edit the order from trunk to this branch
   bs restack                   Rebase branches onto their parents
   bs sync                      Update trunk and restack the selected stack
@@ -207,6 +208,24 @@ bs abort to cancel only the current rebase.",
                 examples: "bs modify --dry-run\n  bs modify -n\n  bs modify -cam \"Add validation\"",
             },
             Command {
+                name: "move",
+                arguments: &["[<destination>] [-s|--source <branch>] [--dry-run]"],
+                purpose: "Move a tracked branch and its descendants onto a local branch.",
+                details: "Start clean. Choose trunk or a tracked branch outside the source subtree.
+Omit the destination to pick interactively, or use bs move -- help for
+a branch named help. The same parent restacks against its latest local tip.
+
+  -s, --source <branch>  Move this branch instead of the current one.
+                         Trunk cannot be moved.
+  --dry-run              Preview links, ranges and checkout without saving.
+                         Git may still encounter conflicts.
+
+Return to the starting branch after replay. Resolve and stage conflicts,
+then run bs continue, or use bs abort to return without undoing the new
+parent or completed replays.",
+                examples: "bs move\n  bs move main -s web --dry-run\n  bs move --source web main",
+            },
+            Command {
                 name: "reorder",
                 arguments: &["[--dry-run]"],
                 purpose: "Reorder the current tracked path in your Git editor.",
@@ -254,7 +273,7 @@ From trunk only, --stack is required to select a stack root.
             Command {
                 name: "continue",
                 arguments: &[],
-                purpose: "Resume a rebase stopped during modify, reorder, restack or sync.",
+                purpose: "Resume a rebase stopped during modify, move, reorder, restack or sync.",
                 details: "Resolve conflicts and stage the resolutions with git add first.",
                 examples: "git add api.rs\n  bs continue",
             },
@@ -262,7 +281,7 @@ From trunk only, --stack is required to select a stack root.
                 name: "abort",
                 arguments: &[],
                 purpose: "Cancel only the current restack rebase.",
-                details: "The modify commit, reordered links and completed replays are not rolled back.",
+                details: "The modify commit, moved or reordered links and completed replays are not rolled back.",
                 examples: "bs abort",
             },
         ],
@@ -345,8 +364,8 @@ even an empty NO_COLOR disables prompt colors.
   -V, --version  Show the installed version
 
 Put help, -h or --help before or after a command for details and examples.
-Use -- before a literal branch named help with init, create, track, untrack
-or switch.",
+Use -- before a literal branch named help with init, create, track, untrack,
+switch or move.",
     );
     index
 }

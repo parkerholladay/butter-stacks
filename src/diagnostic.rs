@@ -44,8 +44,8 @@ pub(crate) fn failure(reason: impl Into<String>) -> Diagnostic {
 }
 
 impl Diagnostic {
-    pub fn switch_cancelled() -> Self {
-        Self::new(Style::PromptCancellation, "✖ Switch cancelled")
+    pub fn cancelled(action: &str) -> Self {
+        Self::new(Style::PromptCancellation, format!("✖ {action} cancelled"))
     }
 
     pub fn advice(text: impl Into<String>) -> Self {

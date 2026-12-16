@@ -159,7 +159,7 @@ fn completes_modify_only_with_compatible_remaining_options() {
     assert_eq!(
         replies,
         format!(
-            "[modify]\n[modify]\n[-c --commit -a --all -u --update -m --message -n --no-edit --edit --dry-run help --help -h {globals}]\n[]\n[]\n[--dry-run {globals}]\n[-c --commit {globals}]\n[--dry-run {globals}]\n[]\n[]\n[]\n[]\n[]\n[--message]\n"
+            "[modify move]\n[modify move]\n[-c --commit -a --all -u --update -m --message -n --no-edit --edit --dry-run help --help -h {globals}]\n[]\n[]\n[--dry-run {globals}]\n[-c --commit {globals}]\n[--dry-run {globals}]\n[]\n[]\n[]\n[]\n[]\n[--message]\n"
         )
     );
 }
@@ -522,6 +522,8 @@ fn loads_powershell_profile_and_completes_literal_live_refs() {
         Tab 'bs switch -- t'
         Tab 'bs switch --stack b'
         Tab 'bs switch trunk b'
+        Tab 'bs move -s b'
+        Tab 'bs move --source base t'
         Tab 'bs init literal/'
         Tab 'bs track ''literal/O''''Brien$name'' --parent t'
         git branch -m feature/auth feature/login
@@ -536,7 +538,7 @@ fn loads_powershell_profile_and_completes_literal_live_refs() {
     );
     assert_eq!(
         String::from_utf8(output.stdout).unwrap(),
-        "[--quiet]\n[--no-color]\n[track]\n[submit]\n[--help]\n[--long]\n[--dry-run]\n[]\n[--dry-run]\n[]\n[]\n[feature/auth]\n[]\n[--dry-run,-q,--quiet,--no-interactive,--no-color,base]\n[--dry-run]\n[--dry-run]\n[base]\n[base]\n[]\n[switch]\n[--stack]\n[base]\n[trunk]\n[]\n[]\n['literal/O''Brien$name']\n[trunk]\n[feature/login]\n"
+        "[--quiet]\n[--no-color]\n[track]\n[submit]\n[--help]\n[--long]\n[--dry-run]\n[]\n[--dry-run]\n[]\n[]\n[feature/auth]\n[]\n[--dry-run,-q,--quiet,--no-interactive,--no-color,base]\n[--dry-run]\n[--dry-run]\n[base]\n[base]\n[]\n[switch]\n[--stack]\n[base]\n[trunk]\n[]\n[]\n[base]\n[trunk]\n['literal/O''Brien$name']\n[trunk]\n[feature/login]\n"
     );
 }
 
@@ -678,6 +680,8 @@ fn loads_fish_completions_and_tracks_live_refs() {
         complete -C 'bs switch -- t'
         complete -C 'bs switch --stack b'
         complete -C 'bs switch trunk b'
+        complete -C 'bs move -s b'
+        complete -C 'bs move --source base t'
         git branch -m feature/auth feature/login
         complete -C 'bs init feature/'
     ",
@@ -685,7 +689,7 @@ fn loads_fish_completions_and_tracks_live_refs() {
 
     assert_eq!(
         replies,
-        "--quiet\n--no-color\ntrack\nsubmit\n--help\n--long\n--dry-run\n--dry-run\nfeature/auth\nliteral/$name\n--dry-run\nbase\n--dry-run\n--dry-run\nbase\nbase\nswitch\n--stack\nbase\ntrunk\nfeature/login\n"
+        "--quiet\n--no-color\ntrack\nsubmit\n--help\n--long\n--dry-run\n--dry-run\nfeature/auth\nliteral/$name\n--dry-run\nbase\n--dry-run\n--dry-run\nbase\nbase\nswitch\n--stack\nbase\ntrunk\nbase\ntrunk\nfeature/login\n"
     );
 }
 
@@ -698,6 +702,7 @@ fn loads_zsh_completions_and_tracks_live_refs() {
                'bs reorder --d' 'bs modify -cam --d' 'bs modify -cam fix --d' 'bs modify --edit --c'
                'bs track --refresh --d' 'bs track --refresh --dry-run b' 'bs create api --d' 'bs restack --stack base --d' 'bs --quiet sync --dry-run --stack b'
                'bs sw' 'bs switch --s' 'bs switch b' 'bs switch -- t' 'bs switch --stack b' 'bs switch trunk b'
+               'bs move -s b' 'bs move --source base t'
                'bs untrack b' 'bs untrack --missing b' 'bs init feature/')
         zle-line-init() {
             if (( ! $#lines )); then
@@ -733,7 +738,42 @@ fn loads_zsh_completions_and_tracks_live_refs() {
     );
     assert_eq!(
         fs::read_to_string(fixture.home.join("replies")).unwrap(),
-        "bs --quiet\nbs -q ls --no-color\nbs track\nbs help submit\nbs down --help\nbs ls --long\nbs init missing\nbs track feature/auth\nbs track b\nbs init literal/\\$name\nbs reorder --dry-run\nbs modify -cam --d\nbs modify -cam fix --dry-run\nbs modify --edit --c\nbs track --refresh --dry-run\nbs track --refresh --dry-run base\nbs create api --dry-run\nbs restack --stack base --dry-run\nbs --quiet sync --dry-run --stack base\nbs switch\nbs switch --stack\nbs switch base\nbs switch -- trunk\nbs switch --stack b\nbs switch trunk b\nbs untrack base\nbs untrack --missing b\nbs init feature/login\n"
+        "bs --quiet\nbs -q ls --no-color\nbs track\nbs help submit\nbs down --help\nbs ls --long\nbs init missing\nbs track feature/auth\nbs track b\nbs init literal/\\$name\nbs reorder --dry-run\nbs modify -cam --d\nbs modify -cam fix --dry-run\nbs modify --edit --c\nbs track --refresh --dry-run\nbs track --refresh --dry-run base\nbs create api --dry-run\nbs restack --stack base --dry-run\nbs --quiet sync --dry-run --stack base\nbs switch\nbs switch --stack\nbs switch base\nbs switch -- trunk\nbs switch --stack b\nbs switch trunk b\nbs move -s base\nbs move --source base trunk\nbs untrack base\nbs untrack --missing b\nbs init feature/login\n"
+    );
+}
+
+#[test]
+fn completes_move_names_in_both_orders_without_suggesting_cycles() {
+    use super::repair::{add_layer, git, setup};
+    let f = setup();
+    add_layer(&f, "api", "trunk");
+    add_layer(&f, "web", "api");
+    add_layer(&f, "other", "trunk");
+    git(&f, &["branch", "outside"]);
+    git(&f, &["switch", "api"]);
+
+    let replies = run_completion(
+        &f,
+        &f.root.join("repo"),
+        "
+        tab move --s
+        tab move -- ''
+        tab move --source ''
+        tab move --dry-run -s web -- ''
+        tab move web --source ''
+        tab move trunk -s a
+        tab move --source api trunk --d
+        tab move trunk --dry-run -s api --s
+        tab move trunk -s --q
+        tab move -s api -s ''
+        tab move -s trunk t
+        tab move outside --source ''
+    ",
+    );
+
+    assert_eq!(
+        replies,
+        "[--source]\n[other trunk]\n[api other web]\n[api other trunk]\n[other]\n[api]\n[--dry-run]\n[]\n[]\n[]\n[]\n[]\n"
     );
 }
 

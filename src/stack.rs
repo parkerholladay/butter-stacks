@@ -161,7 +161,10 @@ pub(super) fn validate_state(state: &StackState) -> CliResult<()> {
 }
 
 pub(super) fn inspect_state(state: &StackState) -> CliResult<Inspection> {
-    let inventory = inventory(state)?;
+    inspect_inventory(state, inventory(state)?)
+}
+
+pub(super) fn inspect_inventory(state: &StackState, inventory: Inventory) -> CliResult<Inspection> {
     if let Some(branch) = inventory.missing.first() {
         return Err(warning(format!("missing local branch `{branch}`")).inspect("bs ls"));
     }

@@ -1,6 +1,6 @@
 use super::{
-    Edge, History, Result, Scope, checkout, current, failure, fs, git, load, plan_replay, replay,
-    run_git, short, stack, store, warning,
+    Edge, History, Reparent, Result, Scope, checkout, current, failure, fs, git, is_inherited,
+    load, plan_replay, replay, run_git, short, stack, store, warning,
 };
 use crate::{Invocation, create::CheckoutPreview};
 
@@ -51,6 +51,8 @@ fn edit(view: &CheckoutPreview, original: &[&str], trunk: &str) -> Result<Vec<St
 }
 
 fn check_reserved_branches(common: &std::path::Path, chain: &[&Edge]) -> Result<()> {
+    let moved: std::collections::HashSet<_> =
+        chain.iter().map(|edge| edge.child.as_bytes()).collect();
     // Worktree porcelain reports a detached HEAD while Git still owns the branch.
     for dir in crate::untrack::worktree_dirs(common)? {
         let bisect = dir.join("BISECT_START");
@@ -73,9 +75,8 @@ fn check_reserved_branches(common: &std::path::Path, chain: &[&Edge]) -> Result<
             }
             let head = fs::read(rebase.join("head-name"))
                 .map_err(|e| failure("cannot verify worktree rebase").detail(e))?;
-            if chain
-                .iter()
-                .any(|edge| edge.child.as_bytes() == head.trim_ascii_end())
+            if moved.contains(head.trim_ascii_end())
+                || (backend == "rebase-merge" && has_pending_updates(&rebase, &moved)?)
             {
                 return Err(warning("a worktree has a rebase in progress")
                     .inspect("git worktree list")
@@ -84,6 +85,20 @@ fn check_reserved_branches(common: &std::path::Path, chain: &[&Edge]) -> Result<
         }
     }
     Ok(())
+}
+
+fn has_pending_updates(
+    rebase: &std::path::Path,
+    moved: &std::collections::HashSet<&[u8]>,
+) -> Result<bool> {
+    let updates = match fs::read(rebase.join("update-refs")) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(failure("cannot verify worktree rebase updates").detail(error)),
+    };
+    Ok(updates
+        .split(|byte| *byte == b'\n')
+        .any(|line| moved.contains(line.trim_ascii_end())))
 }
 
 pub(crate) fn run(dry_run: bool, invocation: &mut Invocation) -> Result<()> {
@@ -108,19 +123,53 @@ pub(crate) fn run(dry_run: bool, invocation: &mut Invocation) -> Result<()> {
         invocation.status("Order unchanged");
         return Ok(());
     }
+    reparent(
+        &state,
+        inspection,
+        &start,
+        &root.child,
+        Change::Reorder(&order),
+        dry_run,
+        invocation,
+    )
+}
+
+pub(super) enum Change<'a> {
+    Reorder(&'a [String]),
+    Move(&'a str),
+}
+
+pub(super) fn reparent(
+    state: &stack::StackState,
+    inspection: stack::Inspection,
+    start: &str,
+    source: &str,
+    change: Change<'_>,
+    dry_run: bool,
+    invocation: &mut Invocation,
+) -> Result<()> {
+    let (branch, root, reparent, action) = match change {
+        Change::Reorder(order) => (
+            order[0].as_str(),
+            order.last().unwrap().as_str(),
+            Reparent::Reorder { start },
+            "reorder",
+        ),
+        Change::Move(_) => (start, source, Reparent::Move, "move"),
+    };
     let scope = Scope {
-        branch: &order[0],
-        reorder_start: Some(&start),
-        roots: vec![order.last().unwrap().clone()],
+        branch,
+        reparent: Some(reparent),
+        roots: vec![root.to_owned()],
         descendants_only: false,
         landed: None,
     };
     let (dir, file) = stack::get_state_paths()?;
-    let before = stack::serialize_state(&state);
+    let before = stack::serialize_state(state);
     if fs::read(&file).map_err(stack::read_error)? != before.as_bytes() {
-        return Err(failure("tracking changed during reorder").inspect("bs ls --long"));
+        return Err(failure(format!("tracking changed during {action}")).inspect("bs ls --long"));
     }
-    let chain = state.subtree(&root.child);
+    let chain = state.subtree(source);
     check_reserved_branches(&dir, &chain)?;
     let occupied = crate::untrack::occupied_branches(true)?;
     for edge in &chain {
@@ -139,33 +188,52 @@ pub(crate) fn run(dry_run: bool, invocation: &mut Invocation) -> Result<()> {
     let view = CheckoutPreview::current(invocation.stderr())?;
     checkout::check_clean(Some(&view))?;
     // Force planning of every original range before changing any parent.
-    let ranges = plan_replay(
-        &state,
+    let ranges = plan_replay(state, &chain, &inspection, History::Local, Some(source))?;
+    ranges.validate_ranges(
         &chain,
         &inspection,
-        History::Local,
-        Some(&root.child),
+        if scope.is_move() {
+            "moving"
+        } else {
+            "reordering"
+        },
     )?;
-    ranges.validate_ranges(&chain, &inspection, "reordering")?;
     let mut updated = state.clone();
     for edge in &mut updated.edges {
         if let Some(base) = ranges.rewrites.get(&edge.child) {
             edge.cutoff.clone_from(base);
         }
-        if let Some(index) = order.iter().position(|branch| branch == &edge.child) {
-            edge.parent
-                .clone_from(order.get(index + 1).unwrap_or(&state.trunk));
+        match change {
+            Change::Move(target) => {
+                if edge.child == source {
+                    edge.parent = target.to_owned();
+                }
+            }
+            Change::Reorder(order) => {
+                if let Some(index) = order.iter().position(|branch| branch == &edge.child) {
+                    edge.parent
+                        .clone_from(order.get(index + 1).unwrap_or(&state.trunk));
+                }
+            }
         }
     }
     stack::validate_graph(&updated)?;
     let validate = || {
         if current()? != start {
-            return Err(failure("checkout changed during reorder").inspect("git status"));
+            return Err(failure(format!("checkout changed during {action}")).inspect("git status"));
         }
-        scope.verify_selected(&inspection, &updated)
+        scope.verify_with_parent(&inspection, &updated, Some(&chain[0].parent))
     };
     validate()?;
     let edges = scope.edges(&updated);
+    // Abort keeps the new link. Check that a retry could still use the saved range.
+    if scope.is_move() && edges[0].parent != chain[0].parent {
+        let parent = &inspection.tips[&edges[0].parent].oid;
+        let tip = &inspection.tips[source].oid;
+        if !is_inherited(History::Local, edges[0], parent, tip)? {
+            ranges.validate_ranges(&edges[..1], &inspection, "moving")?;
+        }
+    }
     if dry_run {
         preview_links(&chain, &edges, invocation.stdout());
     }
@@ -188,7 +256,15 @@ pub(crate) fn run(dry_run: bool, invocation: &mut Invocation) -> Result<()> {
         invocation.stderr(),
         validate,
     )?;
-    invocation.completed("Saved new branch order and replay cutoffs");
+    if let Change::Move(target) = change {
+        invocation.completed(format_args!(
+            "Saved parent {} for {} and replay cutoffs",
+            short(target),
+            short(source)
+        ));
+    } else {
+        invocation.completed("Saved new branch order and replay cutoffs");
+    }
     replay(
         updated.clone(),
         &edges,

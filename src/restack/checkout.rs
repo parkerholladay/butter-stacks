@@ -69,18 +69,18 @@ fn staged() -> Result<Vec<u8>> {
     ])
 }
 
-pub(super) fn record_pause(dir: &Path) -> Result<()> {
+pub(super) fn record_pause(dir: &Path, scope: &super::Scope<'_>) -> Result<()> {
     let head = git::run_git(&["rev-parse", "--verify", "HEAD"])?;
     fs::write(dir.join("butter-pause"), staged()?)
         .and_then(|()| fs::write(dir.join("butter-head"), head))
-        .map_err(|e| super::recovery(failure("cannot record paused paths").detail(e)))
+        .map_err(|e| scope.recovery(failure("cannot record paused paths").detail(e)))
 }
 
-pub(super) fn protect_abort(dir: &Path) -> Result<()> {
+pub(super) fn protect_abort(dir: &Path, scope: &super::Scope<'_>) -> Result<()> {
     // Git's actual unmerged paths may differ from the patch after a rename.
     // Auto-staged paths are safe to discard only if their entries haven't changed.
     let saved = fs::read(dir.join("butter-pause"))
-        .map_err(|e| super::recovery(failure("cannot verify paused paths").detail(e)))?;
+        .map_err(|e| scope.recovery(failure("cannot verify paused paths").detail(e)))?;
     let mut fields = filenames(&saved);
     let mut original = BTreeMap::new();
     while let Some(info) = fields.next() {

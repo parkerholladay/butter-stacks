@@ -103,13 +103,28 @@ impl Scope<'_> {
         expected: &stack::Inspection,
         state: &StackState,
     ) -> Result<()> {
+        self.verify_with_parent(expected, state, None)
+    }
+
+    pub(super) fn verify_with_parent(
+        &self,
+        expected: &stack::Inspection,
+        state: &StackState,
+        old_parent: Option<&str>,
+    ) -> Result<()> {
         let direct = direct_tips(&["refs/heads/"])?;
-        if self.descendants_only {
+        if let Some(old_parent) = old_parent {
+            verify_tip(expected, &direct, old_parent)?;
+        }
+        if self.descendants_only || self.is_move() {
             verify_tip(expected, &direct, self.branch)?;
         } else {
             verify_tip(expected, &direct, &state.trunk)?;
         }
         for edge in self.edges(state) {
+            if self.is_move() && edge.child == self.roots[0] {
+                verify_tip(expected, &direct, &edge.parent)?;
+            }
             verify_tip(expected, &direct, &edge.child)?;
         }
         Ok(())

@@ -15,12 +15,13 @@ use crate::{
 mod checkout;
 mod history;
 mod modify;
+pub(crate) mod move_branch;
 pub(crate) mod reorder;
 mod scope;
 mod sync;
 use history::History;
 pub(crate) use modify::plan_modify;
-use scope::Scope;
+use scope::{Reparent, Scope};
 
 fn short(reference: &str) -> &str {
     reference.strip_prefix("refs/heads/").unwrap_or(reference)
@@ -90,7 +91,7 @@ pub(super) fn start_with_options(
     }
     let scope = Scope {
         branch: &original,
-        reorder_start: None,
+        reparent: None,
         descendants_only: false,
         landed: None,
         roots: (original == state.trunk)
@@ -135,6 +136,7 @@ fn execute_replay(
             parent,
             &inspection.tips[&edge.child].oid,
             invocation.stderr(),
+            scope,
         )?;
         invocation.completed(format_args!(
             "Recorded inherited boundary for {}",
@@ -407,7 +409,7 @@ fn replay_one(
         return Ok(());
     }
     let mut transition = None;
-    if scope.reorder_start.is_some() || !is_inherited(History::Local, edge, &parent, &tip)? {
+    if scope.reparent.is_some() || !is_inherited(History::Local, edge, &parent, &tip)? {
         if current()? != edge.child {
             checkout::protect_files(&tip, None)?;
             nav::switch_for_update(&edge.child, scope.branch, invocation)?;
@@ -420,7 +422,7 @@ fn replay_one(
         if current()? != edge.child
             || (expected.is_none() && git::resolve_reference(&edge.child)?.oid != tip)
         {
-            return Err(recovery(failure(format!(
+            return Err(scope.recovery(failure(format!(
                 "checkout changed before replaying {child}"
             ))));
         }
@@ -442,20 +444,25 @@ fn replay_one(
         ]) {
             let dir = rebase_dir()?;
             if !matches_rebase(&dir, edge, &tip, &parent) {
+                if scope.is_move() {
+                    return Err(error.inspect("git status"));
+                }
                 return Err(error
                     .inspect("git status")
                     .text(" before rerunning ")
                     .command("bs restack"));
             }
             let marker = if let Some(expected) = &expected {
-                scope.verify_selected(expected, state).map_err(recovery)?;
+                scope
+                    .verify_selected(expected, state)
+                    .map_err(|e| scope.recovery(e))?;
                 scope.marker(state, expected, index)
             } else {
                 scope.marker(state, &stack::inspect_state(state)?, index)
             };
-            checkout::record_pause(&dir)?;
+            checkout::record_pause(&dir, scope)?;
             fs::write(dir.join("butter"), marker)
-                .map_err(|e| recovery(failure("could not mark stopped rebase").detail(e)))?;
+                .map_err(|e| scope.recovery(failure("could not mark stopped rebase").detail(e)))?;
             invocation.discard_since(checkpoint);
             let is_verified = invocation.stderr().0
                 && fs::read(dir.join("stopped-sha"))
@@ -468,14 +475,14 @@ fn replay_one(
             ));
         }
     }
-    let updated = finish(state, edge, &parent, transition, invocation)?;
+    let updated = finish(state, edge, &parent, transition, invocation, scope)?;
     if let Some(expected) = expected {
         expected.tips.get_mut(&edge.child).unwrap().oid = updated;
     }
     Ok(())
 }
 
-fn recovery(reason: Diagnostic) -> Diagnostic {
+fn recovery_checks(reason: Diagnostic) -> Diagnostic {
     reason
         .text(". Inspect ")
         .command("git status")
@@ -483,9 +490,24 @@ fn recovery(reason: Diagnostic) -> Diagnostic {
         .command("bs ls --long")
         .text("; use ")
         .command("bs track --refresh")
-        .text(" only for stale cutoffs, then rerun ")
+        .text(" only for stale cutoffs")
+}
+
+fn recovery(reason: Diagnostic) -> Diagnostic {
+    recovery_checks(reason)
+        .text(", then rerun ")
         .command("bs restack")
         .text(".")
+}
+
+impl Scope<'_> {
+    fn recovery(&self, reason: Diagnostic) -> Diagnostic {
+        if self.is_move() {
+            recovery_checks(reason).text(".")
+        } else {
+            recovery(reason)
+        }
+    }
 }
 
 fn restore(
@@ -610,29 +632,39 @@ pub(super) fn resume(command: &str, invocation: &mut crate::Invocation) -> Resul
     let dir = rebase_dir()?;
     crate::create::ensure_no_other_operation(dir.parent().unwrap())?;
     const NO_MATCH: &str = "no matching Butter rebase";
-    let invalid = || recovery(failure(NO_MATCH));
     let saved = fs::read_to_string(dir.join("butter")).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
             recovery(warning(NO_MATCH))
         } else {
-            invalid()
+            recovery(failure(NO_MATCH))
         }
     })?;
     let state = load()?;
     let mut inspection = stack::inspect_state(&state)?;
-    let (scope, index) = Scope::parse(&saved).ok_or_else(invalid)?;
+    let (scope, index) = Scope::parse(&saved).ok_or_else(|| recovery(failure(NO_MATCH)))?;
+    let invalid = || scope.recovery(failure(NO_MATCH));
     let edges = scope.edges(&state);
     let edge = *edges.get(index).ok_or_else(invalid)?;
     let child = &edge.child;
     let branch = scope.branch;
     let verify = scope.descendants_only || !scope.roots.is_empty();
-    if let Some(start) = scope.reorder_start
-        && (edges.first().is_none_or(|root| root.parent != state.trunk)
-            || !edges.iter().any(|edge| edge.child == start)
-            || !edges.iter().any(|edge| edge.child == branch))
-    {
-        return Err(invalid());
-    }
+    let return_branch = match scope.reparent {
+        Some(Reparent::Move) => {
+            move_branch::include_return_branch(&mut inspection.tips, branch)?;
+            validate_boundaries(&edges, &inspection)?;
+            branch
+        }
+        Some(Reparent::Reorder { start }) => {
+            if edges[0].parent != state.trunk
+                || !edges.iter().any(|edge| edge.child == start)
+                || !edges.iter().any(|edge| edge.child == branch)
+            {
+                return Err(invalid());
+            }
+            start
+        }
+        None => branch,
+    };
     if !scope.roots.is_empty() {
         scope.verify_selected(&inspection, &state)?;
     }
@@ -649,6 +681,7 @@ pub(super) fn resume(command: &str, invocation: &mut crate::Invocation) -> Resul
                     || git::resolve_reference(branch)?.oid != oid
             }
             None if scope.descendants_only => !state.edges.iter().any(|e| e.child == branch),
+            None if scope.is_move() => false,
             None => branch != state.trunk && !edges.iter().any(|e| e.child == branch),
         }
         || git::run_git_output(&["symbolic-ref", "-q", "HEAD"])?
@@ -660,7 +693,7 @@ pub(super) fn resume(command: &str, invocation: &mut crate::Invocation) -> Resul
     }
     if command == "abort" {
         checkout::protect_files(tip, None)?;
-        checkout::protect_abort(&dir)?;
+        checkout::protect_abort(&dir, &scope)?;
         run_git(&["rebase", "--abort"])?;
         println!(
             "aborted {}; completed branches stay restacked",
@@ -672,14 +705,15 @@ pub(super) fn resume(command: &str, invocation: &mut crate::Invocation) -> Resul
                 .rerun(&state, &edges[index..])
                 .render(invocation.stdout())
         );
-        return restore(scope.reorder_start.unwrap_or(branch), verify, invocation);
+        return restore(return_branch, verify, invocation);
     }
-    if scope.reorder_start.is_some() {
-        // The marker pins the original ranges. A newly assigned parent is not
-        // evidence that the child inherited any part of its work.
-        validate_boundaries(&edges[index..], &inspection)?;
-    } else {
-        plan_replay(&state, &edges[index..], &inspection, History::Local, None)?;
+    // A newly assigned parent cannot prove inheritance. Keep the pinned ranges.
+    match scope.reparent {
+        Some(Reparent::Move) => {}
+        Some(Reparent::Reorder { .. }) => validate_boundaries(&edges[index..], &inspection)?,
+        None => {
+            plan_replay(&state, &edges[index..], &inspection, History::Local, None)?;
+        }
     }
     checkout::protect_files(parent, Some((&edge.cutoff, tip)))?;
     let stopped_at = fs::read(dir.join("stopped-sha")).ok();
@@ -697,9 +731,9 @@ pub(super) fn resume(command: &str, invocation: &mut crate::Invocation) -> Resul
             if verify {
                 scope
                     .verify_selected(&inspection, &state)
-                    .map_err(recovery)?;
+                    .map_err(|e| scope.recovery(e))?;
             }
-            checkout::record_pause(&dir)?;
+            checkout::record_pause(&dir, &scope)?;
         }
         let is_verified = is_matching
             && output.status.code() == Some(1)
@@ -714,7 +748,7 @@ pub(super) fn resume(command: &str, invocation: &mut crate::Invocation) -> Resul
     }
     let mut updated = state.clone();
     let updated_tip =
-        finish(&mut updated, edge, parent, transition, invocation).map_err(|error| {
+        finish(&mut updated, edge, parent, transition, invocation, &scope).map_err(|error| {
             error
                 .text("\n")
                 .append(scope.rerun(&state, &edges[index..]))
@@ -736,6 +770,7 @@ fn finish(
     parent: &str,
     transition: Option<git::RefTransition<'_>>,
     invocation: &mut crate::Invocation,
+    scope: &Scope<'_>,
 ) -> Result<String> {
     let tip = git::resolve_reference(&edge.child)?.oid;
     if let Some(transition) = transition {
@@ -751,7 +786,7 @@ fn finish(
                 .text(" before retrying")
         })?;
     }
-    save_boundary(state, edge, parent, &tip, invocation.stderr())?;
+    save_boundary(state, edge, parent, &tip, invocation.stderr(), scope)?;
     invocation.completed(format_args!(
         "restacked {} onto {}",
         short(&edge.child),
@@ -766,6 +801,7 @@ fn save_boundary(
     parent: &str,
     tip: &str,
     color: crate::terminal::Color,
+    scope: &Scope<'_>,
 ) -> Result<()> {
     let child = short(&edge.child);
     let (dir, path) = stack::get_state_paths()?;
@@ -796,7 +832,7 @@ fn save_boundary(
         validate,
     )
     .map_err(|e| {
-        recovery(
+        scope.recovery(
             failure(format!(
                 "{child} may have moved but its boundary was not saved"
             ))

@@ -50,7 +50,7 @@ pub(super) fn run(
     }
     let selected = Scope {
         branch: original,
-        reorder_start: None,
+        reparent: None,
         descendants_only: false,
         landed: None,
         roots: vec![chain[0].child.clone()],
@@ -125,7 +125,7 @@ pub(super) fn run(
     }
     let scope = Scope {
         branch: original,
-        reorder_start: None,
+        reparent: None,
         descendants_only: false,
         landed: landed
             .contains(original)

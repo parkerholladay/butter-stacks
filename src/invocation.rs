@@ -47,6 +47,7 @@ impl Invocation {
                                     | "-ucm"
                             )
                             | (Some("track"), "--parent")
+                            | (Some("move"), "-s" | "--source")
                             | (
                                 Some("up" | "top" | "bottom" | "restack" | "sync"),
                                 "--stack"

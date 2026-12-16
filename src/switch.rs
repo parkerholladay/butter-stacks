@@ -6,8 +6,6 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::{CliResult, Diagnostic, Invocation, failure, git, list, nav, stack, terminal, warning};
 
-const PROMPT: &str = "Choose a branch";
-
 enum Selection<'a> {
     Named(&'a str),
     Picker { is_stack: bool },
@@ -101,7 +99,34 @@ fn choose_branch<'a>(
             .inspect("bs ls"));
     }
 
-    let graph = list::layout_graph(&state.trunk, rows, inventory, Some(current));
+    pick(
+        &state.trunk,
+        rows,
+        inventory,
+        current,
+        Picker::Switch,
+        invocation,
+    )
+}
+
+pub(super) enum Picker {
+    Switch,
+    Move,
+}
+
+pub(super) fn pick<'a>(
+    trunk: &'a str,
+    rows: Vec<&'a stack::Edge>,
+    inventory: &stack::Inventory,
+    current: &str,
+    picker: Picker,
+    invocation: &Invocation,
+) -> CliResult<&'a str> {
+    let (action, prompt) = match picker {
+        Picker::Move => ("Move", "Choose a branch as destination"),
+        Picker::Switch => ("Switch", "Choose a branch"),
+    };
+    let graph = list::layout_graph(trunk, rows, inventory, Some(current));
     let color = terminal::prompt_color(invocation.stderr());
     let is_filtered = Cell::new(false);
     let choices: Vec<_> = graph
@@ -118,8 +143,8 @@ fn choose_branch<'a>(
         .iter()
         .position(|choice| choice.row.branch == current)
         .unwrap_or(choices.len() - 1);
-    let page_size = get_page_size(&choices);
-    let selected = inquire::Select::new(PROMPT, choices)
+    let page_size = get_page_size(&choices, prompt);
+    let selected = inquire::Select::new(prompt, choices)
         .with_render_config(picker_config(color))
         .with_page_size(page_size)
         .with_starting_cursor(cursor)
@@ -135,29 +160,29 @@ fn choose_branch<'a>(
                 // Inquire replaces the menu with "? Choose a branch " and a newline.
                 if terminal::supports_ansi(std::io::stderr())
                     && terminal::stderr_size().is_some_and(|(width, height)| {
-                        height >= 4 && usize::from(width) > PROMPT.len() + 3
+                        height >= 4 && usize::from(width) > prompt.len() + 3
                     })
                 {
                     eprint!("\x1b[1A\r\x1b[2K");
                 }
-                Diagnostic::switch_cancelled()
+                Diagnostic::cancelled(action)
             }
             inquire::InquireError::OperationInterrupted => {
                 eprintln!();
-                Diagnostic::switch_cancelled()
+                Diagnostic::cancelled(action)
             }
             error => failure("could not select a branch").detail(error),
         })?;
     Ok(selected.row.branch)
 }
 
-fn get_page_size(choices: &[Choice<'_, '_>]) -> usize {
+fn get_page_size(choices: &[Choice<'_, '_>], prompt: &str) -> usize {
     let Some((width, height)) = terminal::stderr_size().filter(|&(w, h)| w > 0 && h > 0) else {
         return 10;
     };
     let width = usize::from(width);
     // Allow for "? … " plus cursor, bracketed help and Inquire's final newline.
-    let prompt_rows = (PROMPT.width() + 4).div_ceil(width);
+    let prompt_rows = (prompt.width() + 4).div_ceil(width);
     let help_rows = inquire::Select::<&str>::DEFAULT_HELP_MESSAGE
         .map_or(0, |help| (help.width() + 2).div_ceil(width));
     let mut available = usize::from(height).saturating_sub(prompt_rows + help_rows + 1);

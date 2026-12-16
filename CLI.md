@@ -39,6 +39,7 @@ From `web`, these commands have different scopes:
 | `bs submit` | `api`, `web` |
 | `bs submit --stack` | `api`, `web`, `ui` |
 | `bs modify` | Commit on `web`, then replay `ui` |
+| `bs move main` | Move `web` onto `main`, then replay `ui` onto `web` |
 | `bs reorder` | Edit `api` and `web`; replay the stack including `mobile` and `ui` |
 | `bs restack` | `api`, `web`, `ui` |
 | `bs sync` | Updates `main` and its remote-tracking ref, checks for landings and restacks the whole `api` stack (including `mobile`) if behind |
@@ -125,7 +126,7 @@ bs submit --help
 no longer disambiguate a branch: `bs create help --no-interactive` now shows
 help too. Use `bs create --no-interactive -- help` to create it unattended.
 Use `bs create -- help`, `bs init -- help`, `bs track -- help`,
-`bs untrack -- help` or `bs switch -- help` to pass a single
+`bs untrack -- help`, `bs switch -- help` or `bs move -- help` to pass a single
 literal branch name. These forms still validate the name. With more arguments,
 `bs track help --parent main` already treats `help` as a branch. Values such as
 `-m help`, `--parent help`, and `bs up --stack help` also stay literal.
@@ -435,6 +436,41 @@ edits. Commit or stash them and preview `bs restack --dry-run` before
 running `bs restack`: it also includes the path to the current branch.
 For a rebase conflict, use `bs continue` or `bs abort` as described below.
 
+### `move`
+
+`bs move [<destination>] [-s|--source <branch>] [--dry-run]`
+
+Change the source's parent and replay just the source and its descendants,
+parent first. Each branch keeps its own work, not the old parent's commits.
+Choosing the same parent restacks against its latest local tip. Nothing is
+fetched or published. Start on a local branch; with an explicit source you
+can start on trunk or an untracked branch.
+
+| Argument or option | Purpose | Default |
+| --- | --- | --- |
+| `<destination>` | Local name of trunk or a tracked branch outside the source subtree, not a revision | Pick interactively (Esc cancels); required without prompts |
+| `-s`, `--source <branch>` | Choose the tracked branch to move; cannot be trunk | Current branch |
+| `--dry-run` | Preview parent changes, replay ranges, cutoff updates and final checkout without saving; Git may still encounter conflicts | Save the new parent and replay locally |
+| `--` | Treat the following destination as a literal name, as in `bs move -- help` | Off |
+| `-h`, `--help` | Show usage instead of moving a branch | Off |
+
+```sh
+# From web, leave api and mobile alone.
+bs move main --dry-run
+bs move main
+# From another branch, move web and ui back under api.
+bs move --source web api
+```
+
+Success returns to your starting branch. If replay stops, resolve and stage,
+then run `bs continue`, or use `bs abort` to return with the new parent and
+completed replays intact. Retry with the same explicit source and destination.
+
+If the source and destination diverged after sharing commits in the source's
+replay range, `bs move` stops before saving the new parent. Otherwise, after
+a conflict and `bs abort`, a retry couldn't tell which shared commits to
+replay. Reconcile the shared history first.
+
 ### `reorder`
 
 `bs reorder [--dry-run]`
@@ -475,7 +511,7 @@ pushing. Run from a fork to include all its arms.
 | `--dry-run` | Show replay order, commit ranges, target parents and cutoff updates without changing the checkout or tracking | Apply the restack |
 | `-h`, `--help` | Show usage instead of rebasing | Off |
 
-Before `reorder`, `restack` or `sync`, finish any Git operation and commit or stash
+Before `move`, `reorder`, `restack` or `sync`, finish any Git operation and commit or stash
 tracked changes. Move aside files that would be overwritten. Ranges to be
 replayed must be linear. A preview shows the effective `cutoff..tip` for
 each replay. It can't predict new commit IDs or guarantee that checkouts
@@ -491,7 +527,7 @@ bs restack --stack api
 
 `bs continue`
 
-Resume a rebase paused by `modify`, `reorder`, `restack` or `sync`. Resolve conflicts and stage
+Resume a rebase paused by `modify`, `move`, `reorder`, `restack` or `sync`. Resolve conflicts and stage
 the resolutions first. Repeat for any further conflicts as `bs continue`
 works through the remaining layers.
 
@@ -512,7 +548,7 @@ bs continue
 
 Cancel **only the current rebase** and return to the starting branch.
 Completed layers stay restacked. This does not undo the commit made by
-`modify`, links saved by `reorder`, trunk updates or tracking changes made by `sync`. Save unrelated
+`modify`, links saved by `move` or `reorder`, trunk updates or tracking changes made by `sync`. Save unrelated
 edits before aborting.
 
 | Option | Purpose | Default |
@@ -641,6 +677,8 @@ Install a loader for command, option, and branch suggestions. Put `bs` on
 your `PATH`, run the installer once, and start a new shell.
 For `switch`, completion suggests trunk and live tracked branches, but
 no branch names after `--stack` or a destination.
+For `move`, completion suggests tracked sources and excludes the source
+and its descendants from destination choices.
 For `untrack`, completion suggests live tracked leaves available here,
 not branch names after `--missing`.
 
