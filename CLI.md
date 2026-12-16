@@ -11,6 +11,7 @@ repository; `bs` removes them afterward and warns if cleanup fails.
 - [Global options](#global-options)
 - [Help and version](#help-and-version)
 - [Upgrade](#upgrade)
+- [Uninstall](#uninstall)
 - [Set up and build a stack](#set-up-and-build-a-stack)
 - [Inspect and navigate](#inspect-and-navigate)
 - [Restack and recover](#restack-and-recover)
@@ -158,6 +159,43 @@ In-place updates require a matching `.bs-install` receipt from the
 `SHA256SUMS` and checks the new binary's version before replacement.
 For Cargo, Homebrew or manual installs, use your original installation
 method. You can still run `bs upgrade --check`.
+
+## Uninstall
+
+`bs uninstall [--yes]`
+
+Remove the running `bs` executable and its matching `.bs-install` receipt.
+No Git checkout or network access is needed. If `bs` can't verify the
+installation, it refuses to make changes. For Cargo, Homebrew or manual
+installs, use your original installation method instead.
+
+| Option | Purpose | Default |
+| --- | --- | --- |
+| `--yes` | Confirm removal without prompting. Required with `--no-interactive` or when stdin or stderr isn't a terminal. | Ask for confirmation (default: No) |
+| `-h`, `--help` | Show usage without uninstalling | Off |
+
+Run `bs uninstall` to review the plan. Press Enter to cancel or type `y`
+or `yes` to proceed. For unattended removal, run `bs uninstall --yes`.
+The plan appears on stderr even with `--yes` or `--quiet`.
+
+Before removing the executable, `bs` cleans up these user settings:
+
+- Exact loader lines installed by [`bs completion`](#shell-completion) for
+  Bash, Zsh, Fish and PowerShell. Other copies can share these loaders.
+  Run `bs completion <shell>` with a remaining copy to restore completion.
+- Only literal entries for the **full executable path** that also appear in
+  the current `PATH`, in supported shell startup lines or the Windows user
+  `Path`. The installer adds a **directory**, so that entry stays. Review
+  it manually if you no longer need it. System `PATH` is never changed.
+
+Directories, other installations and Git data stay intact. If `bs` can't
+safely edit a profile or tell whether a line stands alone, it leaves the
+affected settings untouched. Follow the manual cleanup guidance on stderr.
+
+By default, `bs` reports completed steps on stdout as it goes. With `--quiet`,
+it reports them only on failure, on stderr. If removal stops partway through,
+check stderr for remaining paths and recovery steps. On Windows, you may
+need to delete a locked file after `bs` exits.
 
 ## Set up and build a stack
 

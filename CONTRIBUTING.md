@@ -26,7 +26,7 @@ export PATH="$PWD/target/debug:$PATH"
 source <(bs completion bash --print)
 ```
 
-### Installer, upgrade and release tests
+### Installer, upgrade, uninstall and release tests
 
 From the repo root with Python 3.11+ and the pinned Rust toolchain, run:
 
@@ -34,6 +34,7 @@ From the repo root with Python 3.11+ and the pinned Rust toolchain, run:
 python3 -B -m unittest discover -s tests -p test_installer.py -v
 cargo build --locked --offline
 python3 -B -m unittest discover -s tests -p test_upgrade.py -v
+python3 -B -m unittest discover -s tests -p test_uninstall.py -v
 python3 -B -m unittest discover -s tests -p test_release_publisher.py -v
 ```
 
@@ -41,6 +42,7 @@ On Windows, use `python` instead of `python3`. The installer tests run
 `powershell.exe` (Windows PowerShell 5.1) on Windows and `sh` on Linux and
 macOS. They serve releases on loopback and install into temporary homes.
 Upgrade tests run a temporary copy of the debug build with a simulated `curl`.
+Uninstall tests use disposable installations and isolated shell settings.
 Set `ARCHIVE` to test a native release archive instead of the installer fixture
 or debug build. Publisher tests simulate GitHub without publishing.
 
@@ -68,8 +70,8 @@ sh install.sh --version 1.2.3 --install-dir "$HOME/tools" --non-interactive
 .\install.ps1 -Version 1.2.3 -InstallDir "$HOME\tools" -NonInteractive
 ```
 
-Keep `.bs-install` beside `bs` for [`bs upgrade`](CLI.md#upgrade) or to
-update by rerunning the installer. Replacing an
+Keep `.bs-install` beside `bs` for [`bs upgrade`](CLI.md#upgrade),
+[`bs uninstall`](CLI.md#uninstall) or updates via the installer. Replacing an
 unmanaged or modified binary requires confirmation, as does updating `PATH`.
 Unattended installs won't do either. Choose a different directory to avoid
 conflicts and add it to `PATH` yourself.

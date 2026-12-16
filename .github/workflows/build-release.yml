@@ -11,6 +11,7 @@ on:
       - tests/test_installer.py
       - tests/test_release_publisher.py
       - tests/test_upgrade.py
+      - tests/test_uninstall.py
       - tests/fixtures/upgrade_curl.rs
       - src/**
       - Cargo.toml
@@ -133,6 +134,9 @@ jobs:
 
       - name: Test native upgrade with packaged archive
         run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B -m unittest discover -s tests -p test_upgrade.py -v
+
+      - name: Test native uninstall with packaged archive
+        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B -m unittest discover -s tests -p test_uninstall.py -v
 
       - name: Test release publisher
         if: runner.os == 'Linux'

@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) const COMMANDS: [&str; 21] = [
+pub(super) const COMMANDS: [&str; 22] = [
     "init",
     "create",
     "track",
@@ -20,6 +20,7 @@ pub(super) const COMMANDS: [&str; 21] = [
     "abort",
     "submit",
     "upgrade",
+    "uninstall",
     "completion",
     "help",
 ];
@@ -48,6 +49,24 @@ fn upgrade_help_distinguishes_checking_from_an_explicit_downgrade() {
         "bs upgrade --version v1.2.3",
     ] {
         assert!(page.contains(text), "{page}");
+    }
+}
+
+#[test]
+fn uninstall_help_explains_consent_and_cleanup_scope() {
+    let f = Fixture::new();
+
+    let page = get_help(&f, &["-q", "uninstall", "--help", "--no-interactive"]);
+
+    for text in [
+        "bs uninstall [--yes]",
+        ".bs-install",
+        "default: No",
+        "completion",
+        "PATH",
+        "bs uninstall --yes",
+    ] {
+        assert!(page.contains(text), "{text}: {page}");
     }
 }
 
@@ -148,6 +167,7 @@ fn distinguishes_the_quick_reference_from_the_full_index() {
         "--dry-run",
         "--print",
         "--check",
+        "--yes",
     ] {
         assert!(!quick.contains(option) && full.contains(option), "{option}");
     }

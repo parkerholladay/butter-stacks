@@ -37,6 +37,7 @@ dependencies = [
  "flate2",
  "inquire",
  "rustix",
+ "serde_core",
  "serde_json",
  "sha2",
  "supports-hyperlinks",

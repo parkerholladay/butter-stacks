@@ -165,11 +165,18 @@ fn completes_modify_only_with_compatible_remaining_options() {
 }
 
 #[test]
-fn completes_upgrade_offline_without_suggesting_versions_or_used_options() {
+fn completes_maintenance_commands_offline_without_versions_or_used_options() {
     let mut f = Fixture::new();
     f.record_curl_calls();
 
     for (words, expected) in [
+        (&["uni"][..], "uninstall\n"),
+        (&["help", "uni"], "uninstall\n"),
+        (&["-q", "uninstall", "--no-interactive", "--y"], "--yes\n"),
+        (&["uninstall", "--yes", "--y"], ""),
+        (&["uninstall", "--yes", "--q"], "--quiet\n"),
+        (&["uninstall", "--yes", "--yes", "--q"], ""),
+        (&["uninstall", "extra", "--y"], ""),
         (&["upg"][..], "upgrade\n"),
         (&["help", "upg"], "upgrade\n"),
         (&["upgrade", "--c"], "--check\n"),
