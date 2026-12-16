@@ -37,7 +37,7 @@ pub(super) fn parse_args<'a>(command: &str, args: &'a [String]) -> CliResult<Opt
     if args.len() == 2 && args[0] == "--stack" {
         if command == "down" {
             return Err(warning(
-                "`--stack` is supported only by `up`, `top`, `bottom`, `restack`, and `sync`",
+                "`--stack <root-branch>` is supported only by `up`, `top`, `bottom`, `restack`, and `sync`",
             ));
         }
         let root = args[1].as_str();
@@ -59,11 +59,7 @@ pub(super) fn parse_args<'a>(command: &str, args: &'a [String]) -> CliResult<Opt
         .append(usage(command)))
 }
 
-pub(super) fn navigate(
-    command: &str,
-    selected_root: Option<&str>,
-    invocation: &crate::Invocation,
-) -> CliResult<()> {
+pub(super) fn read_metadata() -> CliResult<(PathBuf, Vec<u8>, StackState)> {
     let inside = git::run_git_output(&["rev-parse", "--is-inside-work-tree"])?;
     if !inside.status.success() || inside.stdout != b"true\n" {
         return Err(warning("not inside a Git working tree"));
@@ -79,8 +75,10 @@ pub(super) fn navigate(
         }
     })?;
     let state = crate::stack::parse_state(&bytes)?;
-    crate::stack::validate_state(&state)?;
+    Ok((path, bytes, state))
+}
 
+pub(super) fn read_current_branch() -> CliResult<String> {
     let head = git::run_git_output(&["symbolic-ref", "--quiet", "--no-recurse", "HEAD"])?;
     if !head.status.success() {
         if head.status.code() == Some(1) {
@@ -104,6 +102,17 @@ pub(super) fn navigate(
                 .text("; switch to a direct tracked branch"),
         );
     }
+    Ok(current)
+}
+
+pub(super) fn navigate(
+    command: &str,
+    selected_root: Option<&str>,
+    invocation: &crate::Invocation,
+) -> CliResult<()> {
+    let (path, bytes, state) = read_metadata()?;
+    crate::stack::validate_state(&state)?;
+    let current = read_current_branch()?;
     if selected_root.is_some() && current != state.trunk {
         return Err(warning(
             "--stack may only be used from the configured trunk",
@@ -120,7 +129,8 @@ pub(super) fn navigate(
             }
             Target::Branch(reference) => {
                 if has_prompted {
-                    revalidate_selection(&path, &bytes, &current, &state)?;
+                    revalidate_selection(&path, &bytes, &current)?;
+                    crate::stack::validate_state(&state)?;
                 }
                 return switch_to_branch(reference, invocation);
             }
@@ -204,7 +214,7 @@ fn choose_branch<'a>(
     Ok(choices[selected.index])
 }
 
-fn escape_ref_name(reference: &str) -> String {
+pub(super) fn escape_ref_name(reference: &str) -> String {
     let name = reference.strip_prefix("refs/heads/").unwrap_or(reference);
     escape_display_name(name)
 }
@@ -223,23 +233,21 @@ fn escape_display_name(name: &str) -> String {
         .collect()
 }
 
-fn revalidate_selection(
+pub(super) fn revalidate_selection(
     path: &Path,
     original_bytes: &[u8],
     original_current: &str,
-    original_state: &StackState,
 ) -> CliResult<()> {
     let bytes = fs::read(path)
         .map_err(|error| format!("tracked stacks metadata changed or unreadable: {error}"))?;
     if bytes != original_bytes {
-        return Err("tracked stacks metadata changed while choosing a stack".into());
+        return Err("tracked stacks metadata changed during selection".into());
     }
-    crate::stack::validate_state(original_state)?;
     let head = git::run_git_output(&["symbolic-ref", "--quiet", "--no-recurse", "HEAD"])?;
     if !head.status.success()
         || strip_line_ending(std::str::from_utf8(&head.stdout).unwrap_or("")) != original_current
     {
-        return Err("current branch changed while choosing a stack".into());
+        return Err("current branch changed during selection".into());
     }
     if is_symbolic_branch(original_current)? {
         return Err("current branch is no longer a direct branch".into());
@@ -371,7 +379,7 @@ pub(super) fn switch_to_branch(reference: &str, invocation: &crate::Invocation) 
         ));
         return Ok(());
     }
-    let diagnostic = escape_bytes(&output.stderr);
+    let diagnostic = format_switch_diagnostic(&output.stderr);
     let mut message = format!(": {diagnostic}");
     let switch_failure = |message| Diagnostic::failed_command("Git switch").text(message);
     let current_ref = git::run_git_output(&["symbolic-ref", "--quiet", "--no-recurse", "HEAD"])
@@ -653,28 +661,56 @@ pub(super) fn bash_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
-fn escape_bytes(bytes: &[u8]) -> String {
-    let mut escaped = String::new();
-    for byte in bytes {
-        if (0x20..=0x7e).contains(byte) && *byte != b'\\' {
-            escaped.push(*byte as char);
-        } else if *byte == b'\\' {
-            escaped.push_str("\\\\");
-        } else {
-            escaped.push_str(&format!("\\x{byte:02x}"));
+fn format_switch_diagnostic(stderr: &[u8]) -> String {
+    let mut diagnostic = String::new();
+    let mut bytes = stderr.iter().copied().peekable();
+    while let Some(byte) = bytes.next() {
+        match byte {
+            b'\r' if bytes.peek() == Some(&b'\n') => continue,
+            b'\t' | b'\n' => diagnostic.push(byte as char),
+            _ => push_escaped_byte(&mut diagnostic, byte),
         }
     }
+    diagnostic.truncate(diagnostic.trim_end_matches('\n').len());
+    diagnostic
+}
+
+fn escape_bytes(bytes: &[u8]) -> String {
+    let mut escaped = String::new();
+    for &byte in bytes {
+        push_escaped_byte(&mut escaped, byte);
+    }
     escaped
+}
+
+fn push_escaped_byte(escaped: &mut String, byte: u8) {
+    match byte {
+        b'\\' => escaped.push_str("\\\\"),
+        0x20..=0x7e => escaped.push(byte as char),
+        _ => escaped.push_str(&format!("\\x{byte:02x}")),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        Direction, Target, escape_ref_name, has_exact_branch_ref, resolve_target,
-        validate_admin_backlink,
+        Direction, Target, escape_ref_name, format_switch_diagnostic, has_exact_branch_ref,
+        resolve_target, validate_admin_backlink,
     };
     use crate::stack::{Edge, StackState};
     use std::{fs, path::PathBuf, time::SystemTime};
+
+    #[test]
+    fn nav_checkout_preserves_layout_and_escapes_other_bytes() {
+        let stderr = b"error:\r\n\tfile\\name\n\nadvice\r\x1b\xff\r\n\n";
+
+        let diagnostic = format_switch_diagnostic(stderr);
+
+        assert_eq!(
+            diagnostic,
+            "error:\n\tfile\\\\name\n\nadvice\\x0d\\x1b\\xff"
+        );
+    }
 
     #[test]
     fn nav_checkout_resolves_relative_backlink_from_admin() {

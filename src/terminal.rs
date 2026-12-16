@@ -21,9 +21,8 @@ impl Color {
     }
 }
 
-fn supports_color(stream: impl IsTerminal) -> bool {
+pub(crate) fn supports_ansi(stream: impl IsTerminal) -> bool {
     let is_color_terminal = stream.is_terminal()
-        && !std::env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty())
         && std::env::var("TERM").is_ok_and(|term| !term.is_empty() && term != "dumb");
 
     #[cfg(windows)]
@@ -35,6 +34,28 @@ fn supports_color(stream: impl IsTerminal) -> bool {
     {
         is_color_terminal
     }
+}
+
+fn supports_color(stream: impl IsTerminal) -> bool {
+    supports_ansi(stream) && std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty())
+}
+
+pub(crate) fn stderr_size() -> Option<(u16, u16)> {
+    #[cfg(unix)]
+    {
+        let size = rustix::termios::tcgetwinsize(std::io::stderr()).ok()?;
+        Some((size.ws_col, size.ws_row))
+    }
+    #[cfg(windows)]
+    {
+        crossterm::terminal::size().ok()
+    }
+    #[cfg(not(any(unix, windows)))]
+    None
+}
+
+pub(crate) fn prompt_color(color: Color) -> Color {
+    Color(color.0 && std::env::var_os("NO_COLOR").is_none())
 }
 
 impl crate::Invocation {

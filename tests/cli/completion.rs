@@ -239,7 +239,7 @@ fn completes_help_once_and_distinguishes_literal_branch_positions() {
                 "{topics}"
             );
         }
-        let expected = if prefix == "help" { 24 } else { 22 };
+        let expected = if prefix == "help" { 25 } else { 23 };
         assert_eq!(topics.lines().count(), expected);
     }
     assert_eq!(candidates(&["help"]), "help\n");
@@ -464,6 +464,12 @@ fn loads_powershell_profile_and_completes_literal_live_refs() {
         Tab 'bs sync --dry-run --stack b'
         Tab 'bs untrack b'
         Tab 'bs untrack --missing b'
+        Tab 'bs sw'
+        Tab 'bs switch --s'
+        Tab 'bs switch b'
+        Tab 'bs switch -- t'
+        Tab 'bs switch --stack b'
+        Tab 'bs switch trunk b'
         Tab 'bs init literal/'
         Tab 'bs track ''literal/O''''Brien$name'' --parent t'
         git branch -m feature/auth feature/login
@@ -478,7 +484,7 @@ fn loads_powershell_profile_and_completes_literal_live_refs() {
     );
     assert_eq!(
         String::from_utf8(output.stdout).unwrap(),
-        "[--quiet]\n[--no-color]\n[track]\n[submit]\n[--help]\n[--long]\n[]\n[feature/auth]\n[]\n[--dry-run,-q,--quiet,--no-interactive,--no-color,base]\n[--dry-run]\n[--dry-run]\n[base]\n[base]\n[]\n['literal/O''Brien$name']\n[trunk]\n[feature/login]\n"
+        "[--quiet]\n[--no-color]\n[track]\n[submit]\n[--help]\n[--long]\n[]\n[feature/auth]\n[]\n[--dry-run,-q,--quiet,--no-interactive,--no-color,base]\n[--dry-run]\n[--dry-run]\n[base]\n[base]\n[]\n[switch]\n[--stack]\n[base]\n[trunk]\n[]\n[]\n['literal/O''Brien$name']\n[trunk]\n[feature/login]\n"
     );
 }
 
@@ -610,6 +616,12 @@ fn loads_fish_completions_and_tracks_live_refs() {
         complete -C 'bs sync --dry-run --stack b'
         complete -C 'bs untrack b'
         complete -C 'bs untrack --missing b'
+        complete -C 'bs sw'
+        complete -C 'bs switch --s'
+        complete -C 'bs switch b'
+        complete -C 'bs switch -- t'
+        complete -C 'bs switch --stack b'
+        complete -C 'bs switch trunk b'
         git branch -m feature/auth feature/login
         complete -C 'bs init feature/'
     ",
@@ -617,7 +629,7 @@ fn loads_fish_completions_and_tracks_live_refs() {
 
     assert_eq!(
         replies,
-        "--quiet\n--no-color\ntrack\nsubmit\n--help\n--long\nfeature/auth\nliteral/$name\n--dry-run\nbase\n--dry-run\n--dry-run\nbase\nbase\nfeature/login\n"
+        "--quiet\n--no-color\ntrack\nsubmit\n--help\n--long\nfeature/auth\nliteral/$name\n--dry-run\nbase\n--dry-run\n--dry-run\nbase\nbase\nswitch\n--stack\nbase\ntrunk\nfeature/login\n"
     );
 }
 
@@ -628,6 +640,7 @@ fn loads_zsh_completions_and_tracks_live_refs() {
     fs::write(fixture.home.join(".zshrc"), r#"
         lines=('bs --q' 'bs -q ls --no-c' 'bs tr' 'bs help su' 'bs down --h' 'bs ls --l' 'bs init missing' 'bs track feature/' 'bs track b' 'bs init literal/'
                'bs track --refresh --d' 'bs track --refresh --dry-run b' 'bs create api --d' 'bs restack --stack base --d' 'bs --quiet sync --dry-run --stack b'
+               'bs sw' 'bs switch --s' 'bs switch b' 'bs switch -- t' 'bs switch --stack b' 'bs switch trunk b'
                'bs untrack b' 'bs untrack --missing b' 'bs init feature/')
         zle-line-init() {
             if (( ! $#lines )); then
@@ -663,8 +676,45 @@ fn loads_zsh_completions_and_tracks_live_refs() {
     );
     assert_eq!(
         fs::read_to_string(fixture.home.join("replies")).unwrap(),
-        "bs --quiet\nbs -q ls --no-color\nbs track\nbs help submit\nbs down --help\nbs ls --long\nbs init missing\nbs track feature/auth\nbs track b\nbs init literal/\\$name\nbs track --refresh --dry-run\nbs track --refresh --dry-run base\nbs create api --dry-run\nbs restack --stack base --dry-run\nbs --quiet sync --dry-run --stack base\nbs untrack base\nbs untrack --missing b\nbs init feature/login\n"
+        "bs --quiet\nbs -q ls --no-color\nbs track\nbs help submit\nbs down --help\nbs ls --long\nbs init missing\nbs track feature/auth\nbs track b\nbs init literal/\\$name\nbs track --refresh --dry-run\nbs track --refresh --dry-run base\nbs create api --dry-run\nbs restack --stack base --dry-run\nbs --quiet sync --dry-run --stack base\nbs switch\nbs switch --stack\nbs switch base\nbs switch -- trunk\nbs switch --stack b\nbs switch trunk b\nbs untrack base\nbs untrack --missing b\nbs init feature/login\n"
     );
+}
+
+#[test]
+fn completes_switch_only_for_live_tracked_branches_and_trunk() {
+    use super::repair::{add_layer, git, setup};
+    let f = setup();
+    let repo = f.root.join("repo");
+    add_layer(&f, "parent", "trunk");
+    for name in ["child", "gone", "help"] {
+        add_layer(&f, name, "parent");
+    }
+    git(&f, &["branch", "-D", "gone"]);
+    git(&f, &["switch", "-c", "other"]);
+    let before = get_navigation_snapshot(&f, &repo);
+
+    let replies = run_completion(
+        &f,
+        &repo,
+        "
+        tab sw
+        tab switch --s
+        tab switch --no-interactive c
+        tab switch he
+        tab switch -- ''
+        tab switch -- help ''
+        tab switch --stack ''
+        tab switch parent ''
+        tab switch --stack --quiet --s
+        tab switch --dry-run ''
+        ",
+    );
+
+    assert_eq!(
+        replies,
+        "[switch]\n[--stack]\n[child]\n[help]\n[child help parent trunk]\n[]\n[-q --quiet --no-interactive --no-color]\n[-q --quiet --no-interactive --no-color]\n[]\n[]\n"
+    );
+    assert_eq!(get_navigation_snapshot(&f, &repo), before);
 }
 
 #[test]
