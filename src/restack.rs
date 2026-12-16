@@ -15,6 +15,7 @@ use crate::{
 mod checkout;
 mod history;
 mod modify;
+pub(crate) mod reorder;
 mod scope;
 mod sync;
 use history::History;
@@ -89,6 +90,7 @@ pub(super) fn start_with_options(
     }
     let scope = Scope {
         branch: &original,
+        reorder_start: None,
         descendants_only: false,
         landed: None,
         roots: (original == state.trunk)
@@ -156,6 +158,33 @@ struct ReplayPlan {
 }
 
 impl ReplayPlan {
+    fn validate_ranges(
+        &self,
+        chain: &[&Edge],
+        inspection: &stack::Inspection,
+        action: &str,
+    ) -> Result<()> {
+        for edge in chain {
+            let parent = &inspection.tips[&edge.parent].oid;
+            let child = &inspection.tips[&edge.child].oid;
+            let base = &self.rewrites[&edge.child];
+            if parent == base || child == base {
+                continue;
+            }
+            for common in git::run_git(&["merge-base", "--all", parent, child])?.lines() {
+                if common != base && !git::is_ancestor(common, base)? {
+                    return Err(warning(format!(
+                        "cutoff for {} includes shared parent work in the replay range",
+                        short(&edge.child)
+                    ))
+                    .inspect("bs ls --long")
+                    .text(format!(" and reconcile shared history before {action}")));
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn preview(
         &self,
         edges: &[&Edge],
@@ -197,15 +226,7 @@ impl ReplayPlan {
             let parent = &inspection.tips[&edge.parent].oid;
             if let Some(base) = self.rewrites.get(edge.child.as_str()) {
                 let parent_moves = self.rewrites.contains_key(edge.parent.as_str());
-                checkout::protect_destination(
-                    Some(view),
-                    History::Local,
-                    tip,
-                    parent_moves.then_some((base, tip)),
-                )?;
-                if !parent_moves {
-                    checkout::protect_destination(Some(view), history, parent, Some((base, tip)))?;
-                }
+                checkout::check_replay(view, history, tip, parent, base, parent_moves)?;
                 println!(
                     "{} {child} {base}..{tip} onto {}",
                     color.bold("Would replay"),
@@ -335,9 +356,9 @@ fn replay(
             }
         }
     }
-    restore(scope.branch, scope.descendants_only, invocation)?;
+    restore(scope.branch, expected.is_some(), invocation)?;
     if let Some(expected) = &expected {
-        modify::verify_selected(expected, &state, scope.branch)?;
+        scope.verify_selected(expected, &state)?;
     }
     Ok(())
 }
@@ -369,7 +390,7 @@ fn replay_one(
         return Ok(());
     }
     let mut transition = None;
-    if !is_inherited(History::Local, edge, &parent, &tip)? {
+    if scope.reorder_start.is_some() || !is_inherited(History::Local, edge, &parent, &tip)? {
         if current()? != edge.child {
             checkout::protect_files(&tip, None)?;
             nav::switch_for_update(&edge.child, scope.branch, invocation)?;
@@ -410,7 +431,7 @@ fn replay_one(
                     .command("bs restack"));
             }
             let marker = if let Some(expected) = &expected {
-                modify::verify_selected(expected, state, scope.branch).map_err(recovery)?;
+                scope.verify_selected(expected, state).map_err(recovery)?;
                 scope.marker(state, expected, index)
             } else {
                 scope.marker(state, &stack::inspect_state(state)?, index)
@@ -587,6 +608,16 @@ pub(super) fn resume(command: &str, invocation: &mut crate::Invocation) -> Resul
     let edge = *edges.get(index).ok_or_else(invalid)?;
     let child = &edge.child;
     let branch = scope.branch;
+    let verify = scope.descendants_only || scope.reorder_start.is_some();
+    if let Some(start) = scope.reorder_start {
+        if edges.first().is_none_or(|root| root.parent != state.trunk)
+            || !edges.iter().any(|edge| edge.child == start)
+            || !edges.iter().any(|edge| edge.child == branch)
+        {
+            return Err(invalid());
+        }
+        scope.verify_selected(&inspection, &state)?;
+    }
     let tip = &inspection.tips[child].oid;
     let parent = &inspection.tips[&edge.parent].oid;
     if saved != scope.marker(&state, &inspection, index)
@@ -623,13 +654,18 @@ pub(super) fn resume(command: &str, invocation: &mut crate::Invocation) -> Resul
                 .rerun(&state, &edges[index..])
                 .render(invocation.stdout())
         );
-        return restore(branch, scope.descendants_only, invocation);
+        return restore(scope.reorder_start.unwrap_or(branch), verify, invocation);
     }
-    plan_replay(&state, &edges[index..], &inspection, History::Local, None)?;
+    if scope.reorder_start.is_some() {
+        // The marker pins the original ranges. A newly assigned parent is not
+        // evidence that the child inherited any part of its work.
+        validate_boundaries(&edges[index..], &inspection)?;
+    } else {
+        plan_replay(&state, &edges[index..], &inspection, History::Local, None)?;
+    }
     checkout::protect_files(parent, Some((&edge.cutoff, tip)))?;
     let stopped_at = fs::read(dir.join("stopped-sha")).ok();
-    let transition = scope
-        .descendants_only
+    let transition = verify
         .then(|| git::RefTransition::start(child, tip))
         .transpose()?;
     let output = git::git_command(None, &["rebase", "--continue"])
@@ -640,8 +676,10 @@ pub(super) fn resume(command: &str, invocation: &mut crate::Invocation) -> Resul
         let next = fs::read(dir.join("stopped-sha")).ok();
         let is_matching = next.is_some() && matches_rebase(&dir, edge, tip, parent);
         if is_matching && next != stopped_at {
-            if scope.descendants_only {
-                modify::verify_selected(&inspection, &state, branch).map_err(recovery)?;
+            if verify {
+                scope
+                    .verify_selected(&inspection, &state)
+                    .map_err(recovery)?;
             }
             checkout::record_pause(&dir)?;
         }
@@ -669,7 +707,7 @@ pub(super) fn resume(command: &str, invocation: &mut crate::Invocation) -> Resul
         &edges,
         index + 1,
         &scope,
-        scope.descendants_only.then_some(inspection),
+        verify.then_some(inspection),
         invocation,
     )
 }

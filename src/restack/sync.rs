@@ -85,6 +85,7 @@ pub(super) fn run(
     }
     let scope = Scope {
         branch: original,
+        reorder_start: None,
         descendants_only: false,
         landed: landed
             .contains(original)

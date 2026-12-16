@@ -209,7 +209,7 @@ pub(super) fn print_candidates(words: &[String]) {
         if !invocation.quiet {
             options.extend(["-q", "--quiet"]);
         }
-        if !invocation.no_interactive {
+        if !invocation.no_interactive && previous.first().is_none_or(|name| name != "reorder") {
             options.push("--no-interactive");
         }
         if !invocation.no_color {
@@ -290,6 +290,8 @@ fn options_for_command(previous: &[String]) -> Option<Vec<&'static str>> {
         }
         "ls" if args.is_empty() => vec!["-l", "--long"],
         "ls" if crate::list::parse_args(args).is_ok() => vec![],
+        "reorder" if args.is_empty() => vec!["--dry-run"],
+        "reorder" if args == ["--dry-run"] => vec![],
         "continue" | "abort" | "down" if args.is_empty() => vec![],
         "switch" if args.is_empty() => vec!["--stack", "--"],
         "switch" if args.len() == 1 && (args[0] == "--stack" || !args[0].starts_with('-')) => {

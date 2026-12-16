@@ -355,17 +355,23 @@ pub(super) fn switch_to_branch(reference: &str, invocation: &crate::Invocation) 
     switch_with_confirmation(reference, invocation, || Ok(()))
 }
 
-pub(super) fn switch_with_confirmation(
-    reference: &str,
-    invocation: &crate::Invocation,
-    confirm: impl FnOnce() -> CliResult<()>,
-) -> CliResult<()> {
+pub(super) fn check_switch_name(reference: &str) -> CliResult<()> {
     let name = reference.strip_prefix("refs/heads/").unwrap_or(reference);
     if matches!(name, "-" | "@") {
         return Err(warning(format!(
             "cannot switch to branch `{name}` because Git treats it as shorthand"
         )));
     }
+    Ok(())
+}
+
+pub(super) fn switch_with_confirmation(
+    reference: &str,
+    invocation: &crate::Invocation,
+    confirm: impl FnOnce() -> CliResult<()>,
+) -> CliResult<()> {
+    check_switch_name(reference)?;
+    let name = reference.strip_prefix("refs/heads/").unwrap_or(reference);
     if is_symbolic_branch(reference)? {
         return Err(warning(format!(
             "destination branch `{reference}` is a symbolic ref"

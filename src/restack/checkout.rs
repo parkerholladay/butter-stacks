@@ -128,6 +128,26 @@ pub(super) fn protect_files(tree: &str, replay: Option<(&str, &str)>) -> Result<
     protect_destination(None, History::Local, tree, replay)
 }
 
+pub(super) fn check_replay(
+    view: &CheckoutPreview,
+    history: History<'_>,
+    tip: &str,
+    parent: &str,
+    base: &str,
+    parent_moves: bool,
+) -> Result<()> {
+    protect_destination(
+        Some(view),
+        History::Local,
+        tip,
+        parent_moves.then_some((base, tip)),
+    )?;
+    if !parent_moves {
+        protect_destination(Some(view), history, parent, Some((base, tip)))?;
+    }
+    Ok(())
+}
+
 pub(super) fn protect_destination(
     preview: Option<&CheckoutPreview>,
     history: History<'_>,

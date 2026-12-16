@@ -39,6 +39,7 @@ From `web`, these commands have different scopes:
 | `bs submit` | `api`, `web` |
 | `bs submit --stack` | `api`, `web`, `ui` |
 | `bs modify` | Commit on `web`, then replay `ui` |
+| `bs reorder` | Edit `api` and `web`; replay the stack including `mobile` and `ui` |
 | `bs restack` | `api`, `web`, `ui` |
 | `bs sync` | Updates `main` and checks the whole `api` stack, including `mobile`, for landings |
 
@@ -434,6 +435,32 @@ edits. Commit or stash them and preview `bs restack --dry-run` before
 running `bs restack`: it also includes the path to the current branch.
 For a rebase conflict, use `bs continue` or `bs abort` as described below.
 
+### `reorder`
+
+`bs reorder [--dry-run]`
+
+Start on a tracked branch above trunk with a clean checkout. Git's editor
+opens a temporary file listing the path to trunk, **tip first**. Move whole
+lines, keeping every branch exactly once. Trunk is a comment, not a layer.
+Clear the list or leave it unchanged to cancel. `--no-interactive` is not
+supported because even previews need the editor.
+
+| Option | Purpose | Default |
+| --- | --- | --- |
+| `--dry-run` | Preview parent changes, replay ranges, cutoff updates and final checkout without saving; conflicts and new commit IDs are unknown | Save the order and restack locally |
+| `-h`, `--help` | Show usage without opening the editor | Off |
+
+For example, from `web`, put `api` above `web` in the file. Butter Stacks
+saves `main → web → api` and each branch's original replay boundary together
+before rebasing. Side branches keep their parents: `ui` stays on `web`,
+`mobile` stays on `api`. Only this stack is replayed. Success, including
+after `bs continue`, leaves you on `api`.
+
+`bs abort` returns to `web` but keeps the new order and completed replays.
+To finish this example later, run `git switch web` then `bs restack`.
+Starting at the new root covers both arms even if another worktree has
+`main` checked out.
+
 ### `restack`
 
 `bs restack [--stack <root-branch>] [--dry-run]`
@@ -448,7 +475,7 @@ pushing. Run from a fork to include all its arms.
 | `--dry-run` | Show replay order, commit ranges, target parents and cutoff updates without changing the checkout or tracking | Apply the restack |
 | `-h`, `--help` | Show usage instead of rebasing | Off |
 
-Before `restack` or `sync`, finish any Git operation and commit or stash
+Before `reorder`, `restack` or `sync`, finish any Git operation and commit or stash
 tracked changes. Move aside files that would be overwritten. Ranges to be
 replayed must be linear. A preview shows the effective `cutoff..tip` for
 each replay. It can't predict new commit IDs or guarantee that checkouts
@@ -464,7 +491,7 @@ bs restack --stack api
 
 `bs continue`
 
-Resume a rebase paused by `modify`, `restack` or `sync`. Resolve conflicts and stage
+Resume a rebase paused by `modify`, `reorder`, `restack` or `sync`. Resolve conflicts and stage
 the resolutions first. Repeat for any further conflicts as `bs continue`
 works through the remaining layers.
 
@@ -485,7 +512,7 @@ bs continue
 
 Cancel **only the current rebase** and return to the starting branch.
 Completed layers stay restacked. This does not undo the commit made by
-`modify`, trunk updates or tracking changes made by `sync`. Save unrelated
+`modify`, links saved by `reorder`, trunk updates or tracking changes made by `sync`. Save unrelated
 edits before aborting.
 
 | Option | Purpose | Default |

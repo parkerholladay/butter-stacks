@@ -97,8 +97,7 @@ fn plan_untrack(
     Ok(vec![branch.to_owned()])
 }
 
-fn check_operations(common: &Path) -> Result<()> {
-    crate::create::ensure_no_operation_files()?;
+pub(super) fn worktree_dirs(common: &Path) -> Result<Vec<std::path::PathBuf>> {
     let mut dirs = vec![common.to_owned()];
     match fs::read_dir(common.join("worktrees")) {
         Ok(entries) => {
@@ -109,7 +108,12 @@ fn check_operations(common: &Path) -> Result<()> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(format!("cannot inspect worktrees: {e}").into()),
     }
-    for dir in dirs {
+    Ok(dirs)
+}
+
+fn check_operations(common: &Path) -> Result<()> {
+    crate::create::ensure_no_operation_files()?;
+    for dir in worktree_dirs(common)? {
         crate::create::ensure_no_other_operation(&dir)?;
         if dir
             .join("rebase-merge")

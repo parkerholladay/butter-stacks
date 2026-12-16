@@ -21,6 +21,9 @@ mod global_options;
 mod help;
 #[path = "cli/modify.rs"]
 mod modify;
+#[cfg(unix)]
+#[path = "cli/reorder.rs"]
+mod reorder;
 #[path = "cli/repair.rs"]
 mod repair;
 #[path = "cli/restack.rs"]

@@ -2,6 +2,7 @@ use super::{Edge, StackState, nav, short, stack::Inspection};
 
 pub(super) struct Scope<'a> {
     pub branch: &'a str,
+    pub reorder_start: Option<&'a str>,
     pub landed: Option<&'a str>,
     pub descendants_only: bool,
     // Sync can leave multiple roots.
@@ -12,6 +13,7 @@ impl<'a> Scope<'a> {
     pub fn descendants(branch: &'a str) -> Self {
         Self {
             branch,
+            reorder_start: None,
             landed: None,
             roots: Vec::new(),
             descendants_only: true,
@@ -43,13 +45,11 @@ impl<'a> Scope<'a> {
                 .text(" (also checks and may restack ancestors).");
         }
         let advice = crate::Diagnostic::advice("After handling any active rebase, retry ");
-        if self.roots.is_empty() {
+        if self.roots.is_empty() || self.reorder_start.is_some() {
+            let branch = self.roots.first().map_or(self.branch, String::as_str);
             return advice
                 .text("this scope: ")
-                .command(format!(
-                    "git switch {}",
-                    nav::bash_quote(short(self.branch))
-                ))
+                .command(format!("git switch {}", nav::bash_quote(short(branch))))
                 .text(" then ")
                 .command("bs restack")
                 .text(".");
@@ -80,7 +80,9 @@ impl<'a> Scope<'a> {
             "{}\n{}\n{index}\n{}\n",
             self.branch,
             self.landed.unwrap_or_default(),
-            if self.descendants_only {
+            if let Some(start) = self.reorder_start {
+                format!("reorder\t{start}\t{}", self.roots[0])
+            } else if self.descendants_only {
                 "descendants".into()
             } else {
                 self.roots.join("\t")
@@ -119,6 +121,19 @@ impl<'a> Scope<'a> {
                 .is_empty()
                 .then(|| (Self::descendants(branch), index));
         }
+        let (reorder_start, selection) = if let Some(rest) = selection.strip_prefix("reorder\t") {
+            let (start, root) = rest.split_once('\t')?;
+            if !landed.is_empty()
+                || !start.starts_with("refs/heads/")
+                || root.contains('\t')
+                || root.is_empty()
+            {
+                return None;
+            }
+            (Some(start), root)
+        } else {
+            (None, selection)
+        };
         let roots: Vec<_> = selection
             .split_terminator('\t')
             .map(str::to_owned)
@@ -129,6 +144,7 @@ impl<'a> Scope<'a> {
         Some((
             Self {
                 branch,
+                reorder_start,
                 descendants_only: false,
                 landed: (!landed.is_empty()).then_some(landed),
                 roots,
