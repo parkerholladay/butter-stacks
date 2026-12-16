@@ -85,6 +85,7 @@ pub(super) fn run(
     }
     let scope = Scope {
         branch: original,
+        descendants_only: false,
         landed: landed
             .contains(original)
             .then(|| inspection.tips[original].oid.as_str()),
@@ -92,7 +93,7 @@ pub(super) fn run(
     };
     stack::validate_graph(&updated)?;
     let remaining = scope.edges(&updated);
-    let plan = plan_replay(&updated, &remaining, &inspection, history)?;
+    let plan = plan_replay(&updated, &remaining, &inspection, history, None)?;
     if dry_run {
         for edge in chain.iter().filter(|e| landed.contains(e.child.as_str())) {
             println!(
@@ -146,7 +147,7 @@ pub(super) fn run(
             short(&edge.child)
         ));
     }
-    replay(updated.clone(), &remaining, 0, &scope, invocation)
+    replay(updated.clone(), &remaining, 0, &scope, None, invocation)
 }
 
 fn validate_saved_ranges(
@@ -225,7 +226,7 @@ fn fast_forward(
     if merge.is_ok() && invocation.quiet {
         invocation.completed(&progress);
     }
-    match (merge, restore(original, invocation)) {
+    match (merge, restore(original, false, invocation)) {
         (Ok(_), restored) => restored.inspect(|_| invocation.status(progress)),
         (Err(error), Ok(())) => Err(error),
         (Err(error), Err(issue)) => Err(error

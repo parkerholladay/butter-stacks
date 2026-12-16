@@ -34,6 +34,18 @@ impl Invocation {
                     expects_value = matches!(
                         (local.first().map(String::as_str), arg.as_str()),
                         (Some("create"), "-m" | "-am" | "-um")
+                            | (
+                                Some("modify"),
+                                "--message"
+                                    | "-m"
+                                    | "-am"
+                                    | "-um"
+                                    | "-cm"
+                                    | "-cam"
+                                    | "-acm"
+                                    | "-cum"
+                                    | "-ucm"
+                            )
                             | (Some("track"), "--parent")
                             | (
                                 Some("up" | "top" | "bottom" | "restack" | "sync"),

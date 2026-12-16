@@ -131,6 +131,40 @@ fn completes_create_short_cluster_only_after_the_message() {
 }
 
 #[test]
+fn completes_modify_only_with_compatible_remaining_options() {
+    let f = Fixture::new();
+
+    let replies = run_completion(
+        &f,
+        &f.root,
+        "
+        tab mo
+        tab help mo
+        tab modify ''
+        tab modify -cam --q
+        tab modify --message ''
+        tab modify -ucm help ''
+        tab modify --message 'Add UI' --dry-run --all ''
+        tab modify -an ''
+        tab modify --edit --c
+        tab modify -c --e
+        tab modify -c --no-e
+        tab modify --commit -c ''
+        tab modify -au ''
+        tab modify -c --m
+        ",
+    );
+
+    let globals = "-q --quiet --no-interactive --no-color";
+    assert_eq!(
+        replies,
+        format!(
+            "[modify]\n[modify]\n[-c --commit -a --all -u --update -m --message -n --no-edit --edit --dry-run help --help -h {globals}]\n[]\n[]\n[--dry-run {globals}]\n[-c --commit {globals}]\n[--dry-run {globals}]\n[]\n[]\n[]\n[]\n[]\n[--message]\n"
+        )
+    );
+}
+
+#[test]
 fn completes_commands_and_flags_without_a_repository() {
     let fixture = Fixture::new();
 
@@ -239,7 +273,7 @@ fn completes_help_once_and_distinguishes_literal_branch_positions() {
                 "{topics}"
             );
         }
-        let expected = if prefix == "help" { 25 } else { 23 };
+        let expected = super::help::COMMANDS.len() + if prefix == "help" { 8 } else { 6 };
         assert_eq!(topics.lines().count(), expected);
     }
     assert_eq!(candidates(&["help"]), "help\n");
@@ -454,6 +488,9 @@ fn loads_powershell_profile_and_completes_literal_live_refs() {
         Tab 'bs help su'
         Tab 'bs down --h'
         Tab 'bs ls --l'
+        Tab 'bs modify -cam --d'
+        Tab 'bs modify -cam fix --d'
+        Tab 'bs modify --edit --c'
         Tab 'bs init pro'
         Set-Location repo
         Tab 'bs --no-interactive track feature/'
@@ -484,7 +521,7 @@ fn loads_powershell_profile_and_completes_literal_live_refs() {
     );
     assert_eq!(
         String::from_utf8(output.stdout).unwrap(),
-        "[--quiet]\n[--no-color]\n[track]\n[submit]\n[--help]\n[--long]\n[]\n[feature/auth]\n[]\n[--dry-run,-q,--quiet,--no-interactive,--no-color,base]\n[--dry-run]\n[--dry-run]\n[base]\n[base]\n[]\n[switch]\n[--stack]\n[base]\n[trunk]\n[]\n[]\n['literal/O''Brien$name']\n[trunk]\n[feature/login]\n"
+        "[--quiet]\n[--no-color]\n[track]\n[submit]\n[--help]\n[--long]\n[]\n[--dry-run]\n[]\n[]\n[feature/auth]\n[]\n[--dry-run,-q,--quiet,--no-interactive,--no-color,base]\n[--dry-run]\n[--dry-run]\n[base]\n[base]\n[]\n[switch]\n[--stack]\n[base]\n[trunk]\n[]\n[]\n['literal/O''Brien$name']\n[trunk]\n[feature/login]\n"
     );
 }
 
@@ -605,6 +642,9 @@ fn loads_fish_completions_and_tracks_live_refs() {
         complete -C 'bs help su'
         complete -C 'bs down --h'
         complete -C 'bs ls --l'
+        complete -C 'bs modify -cam --d'
+        complete -C 'bs modify -cam fix --d'
+        complete -C 'bs modify --edit --c'
         complete -C 'bs init missing'
         cd repo
         complete -C 'bs --no-interactive track feature/'
@@ -629,7 +669,7 @@ fn loads_fish_completions_and_tracks_live_refs() {
 
     assert_eq!(
         replies,
-        "--quiet\n--no-color\ntrack\nsubmit\n--help\n--long\nfeature/auth\nliteral/$name\n--dry-run\nbase\n--dry-run\n--dry-run\nbase\nbase\nswitch\n--stack\nbase\ntrunk\nfeature/login\n"
+        "--quiet\n--no-color\ntrack\nsubmit\n--help\n--long\n--dry-run\nfeature/auth\nliteral/$name\n--dry-run\nbase\n--dry-run\n--dry-run\nbase\nbase\nswitch\n--stack\nbase\ntrunk\nfeature/login\n"
     );
 }
 
@@ -639,6 +679,7 @@ fn loads_zsh_completions_and_tracks_live_refs() {
     let fixture = Fixture::new();
     fs::write(fixture.home.join(".zshrc"), r#"
         lines=('bs --q' 'bs -q ls --no-c' 'bs tr' 'bs help su' 'bs down --h' 'bs ls --l' 'bs init missing' 'bs track feature/' 'bs track b' 'bs init literal/'
+               'bs modify -cam --d' 'bs modify -cam fix --d' 'bs modify --edit --c'
                'bs track --refresh --d' 'bs track --refresh --dry-run b' 'bs create api --d' 'bs restack --stack base --d' 'bs --quiet sync --dry-run --stack b'
                'bs sw' 'bs switch --s' 'bs switch b' 'bs switch -- t' 'bs switch --stack b' 'bs switch trunk b'
                'bs untrack b' 'bs untrack --missing b' 'bs init feature/')
@@ -676,7 +717,7 @@ fn loads_zsh_completions_and_tracks_live_refs() {
     );
     assert_eq!(
         fs::read_to_string(fixture.home.join("replies")).unwrap(),
-        "bs --quiet\nbs -q ls --no-color\nbs track\nbs help submit\nbs down --help\nbs ls --long\nbs init missing\nbs track feature/auth\nbs track b\nbs init literal/\\$name\nbs track --refresh --dry-run\nbs track --refresh --dry-run base\nbs create api --dry-run\nbs restack --stack base --dry-run\nbs --quiet sync --dry-run --stack base\nbs switch\nbs switch --stack\nbs switch base\nbs switch -- trunk\nbs switch --stack b\nbs switch trunk b\nbs untrack base\nbs untrack --missing b\nbs init feature/login\n"
+        "bs --quiet\nbs -q ls --no-color\nbs track\nbs help submit\nbs down --help\nbs ls --long\nbs init missing\nbs track feature/auth\nbs track b\nbs init literal/\\$name\nbs modify -cam --d\nbs modify -cam fix --dry-run\nbs modify --edit --c\nbs track --refresh --dry-run\nbs track --refresh --dry-run base\nbs create api --dry-run\nbs restack --stack base --dry-run\nbs --quiet sync --dry-run --stack base\nbs switch\nbs switch --stack\nbs switch base\nbs switch -- trunk\nbs switch --stack b\nbs switch trunk b\nbs untrack base\nbs untrack --missing b\nbs init feature/login\n"
     );
 }
 

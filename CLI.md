@@ -38,6 +38,7 @@ From `web`, these commands have different scopes:
 | --- | --- |
 | `bs submit` | `api`, `web` |
 | `bs submit --stack` | `api`, `web`, `ui` |
+| `bs modify` | Commit on `web`, then replay `ui` |
 | `bs restack` | `api`, `web`, `ui` |
 | `bs sync` | Updates `main` and checks the whole `api` stack, including `mobile`, for landings |
 
@@ -62,8 +63,8 @@ Command options such as `--dry-run` still go **after** the command.
 
 Quiet mode still shows prompts, warnings, recovery steps, help, version,
 listings, completion scripts and all previews. On failure, check stderr for
-the error and confirmed progress. `bs create -q` uses `git commit --quiet`;
-hooks still run. These flags don't control arbitrary external programs'
+the error and confirmed progress. Both `bs create -q` and `bs modify -q`
+use `git commit --quiet`; hooks still run. These flags don't control arbitrary external programs'
 prompts, colors or output.
 
 `bs` checks stdout and stderr separately. Redirected output stays plain.
@@ -78,8 +79,9 @@ branch. Missing branches and an unknown PR head are marked in yellow.
 
 For unattended use, initialize explicitly, give `track` a `--parent` for
 new tracking, and use `bs switch <branch>` to navigate directly.
-Without a staging flag, unattended
-`create` keeps the index as is. Supply `-m` to commit, but not for previews.
+Without a staging flag, unattended `create` and `modify` keep the index
+as is. Supply `-m` to commit or `-n` to reuse the message when amending.
+Previews need neither.
 
 ```sh
 bs --no-interactive init main
@@ -389,6 +391,49 @@ can suggest a `cd` command instead of switching here.
 
 ## Restack and recover
 
+### `modify`
+
+```text
+bs modify [-c|--commit] [-a|--all | -u|--update] [-m|--message <message> | -n|--no-edit | --edit] [--dry-run]
+```
+
+Amend the last commit on the current tracked branch, replay only its
+descendants, then return to the starting branch. You can amend just the
+message. If this layer has no commit of its own, use `--commit` to make
+the first one. You can't modify trunk.
+
+| Option | Purpose | Default |
+| --- | --- | --- |
+| `-c`, `--commit` | Append a new commit; requires a staged change after staging selection | Amend the last commit |
+| `-a`, `--all` | Stage all changes, including new non-ignored files | No automatic staging |
+| `-u`, `--update` | Stage tracked changes, including deletions | No automatic staging |
+| `-m`, `--message <message>` | Set the commit message instead of opening the editor | Git editor interactively; required otherwise unless amending with `-n` |
+| `-n`, `--no-edit` | Keep the existing message when amending | Off |
+| `--edit` | Open the Git editor when amending | On interactively unless `-m` or `-n` is given |
+| `--dry-run` | Preview staging, commit and descendant replay without changing files, index, branches or tracking | Apply the changes |
+| `-h`, `--help` | Show usage instead of modifying the branch | Off |
+
+Choose at most one staging flag. Without one, choose in a terminal if
+there are unstaged changes; otherwise keep the current index. Choose at
+most one message option. In non-interactive mode use `-m` or, for an amend,
+`-n`. Combine short options with `m` last and the message in a separate
+argument. A preview needs no message and skips the editor and hooks.
+It can't predict rebase conflicts.
+
+```sh
+# On web, preview and amend with staged fixes, keeping the message:
+bs modify -n --dry-run
+bs modify -n
+# Or stage all changes and make a new commit:
+bs modify -cam "Add validation"
+```
+
+If tracked edits remain after committing, `bs` keeps your commit. On a
+branch with descendants it stops before replay rather than stashing your
+edits. Commit or stash them and preview `bs restack --dry-run` before
+running `bs restack`: it also includes the path to the current branch.
+For a rebase conflict, use `bs continue` or `bs abort` as described below.
+
 ### `restack`
 
 `bs restack [--stack <root-branch>] [--dry-run]`
@@ -419,7 +464,7 @@ bs restack --stack api
 
 `bs continue`
 
-Resume a rebase paused by `restack` or `sync`. Resolve conflicts and stage
+Resume a rebase paused by `modify`, `restack` or `sync`. Resolve conflicts and stage
 the resolutions first. Repeat for any further conflicts as `bs continue`
 works through the remaining layers.
 
@@ -439,8 +484,9 @@ bs continue
 `bs abort`
 
 Cancel **only the current rebase** and return to the starting branch.
-Completed layers stay restacked. This does not undo trunk updates or
-tracking changes made by `sync`. Save unrelated edits before aborting.
+Completed layers stay restacked. This does not undo the commit made by
+`modify`, trunk updates or tracking changes made by `sync`. Save unrelated
+edits before aborting.
 
 | Option | Purpose | Default |
 | --- | --- | --- |
