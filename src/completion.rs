@@ -291,6 +291,10 @@ fn options_for_command(previous: &[String]) -> Option<Vec<&'static str>> {
         "ls" if args.is_empty() => vec!["-l", "--long"],
         "ls" if crate::list::parse_args(args).is_ok() => vec![],
         "continue" | "abort" | "down" if args.is_empty() => vec![],
+        "switch" if args.is_empty() => vec!["--stack", "--"],
+        "switch" if args.len() == 1 && (args[0] == "--stack" || !args[0].starts_with('-')) => {
+            vec![]
+        }
         "init" if args.is_empty() => vec!["--"],
         "init" if args.len() == 1 && !args[0].starts_with('-') => vec![],
         "restack" | "sync" => match crate::restack::parse_args(command, args).ok()? {
@@ -361,6 +365,19 @@ fn options_for_command(previous: &[String]) -> Option<Vec<&'static str>> {
 
 fn branches(previous: &[String]) -> CliResult<Vec<String>> {
     match previous {
+        [command, args @ ..] if command == "switch" && (args.is_empty() || args == ["--"]) => {
+            let Some(state) = read_state()? else {
+                return Ok(vec![]);
+            };
+            let inventory = stack::inventory(&state)?;
+            let mut names: Vec<_> = inventory
+                .tips
+                .keys()
+                .filter_map(|reference| reference.strip_prefix("refs/heads/").map(str::to_owned))
+                .collect();
+            names.sort_unstable();
+            Ok(names)
+        }
         [command, args @ ..] if command == "untrack" => {
             if !(args.is_empty()
                 || args == ["--"]

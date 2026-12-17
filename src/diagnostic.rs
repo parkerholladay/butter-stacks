@@ -6,6 +6,7 @@ pub(crate) type CliResult<T> = Result<T, Diagnostic>;
 
 #[derive(Clone, Copy, Debug)]
 enum Style {
+    PromptCancellation,
     Warning,
     Failure,
     Suggestion,
@@ -19,7 +20,7 @@ impl Style {
             return text;
         }
         match self {
-            Self::Warning => color.yellow(&text),
+            Self::Warning | Self::PromptCancellation => color.yellow(&text),
             Self::Failure => color.paint("31", &text),
             Self::Suggestion => color.paint("36", &text),
             Self::Reference => color.bold(&text),
@@ -43,6 +44,10 @@ pub(crate) fn failure(reason: impl Into<String>) -> Diagnostic {
 }
 
 impl Diagnostic {
+    pub fn switch_cancelled() -> Self {
+        Self::new(Style::PromptCancellation, "✖ Switch cancelled")
+    }
+
     pub fn advice(text: impl Into<String>) -> Self {
         warning("").text(text)
     }
@@ -154,6 +159,9 @@ impl Diagnostic {
     }
 
     pub fn report(self, color: Color) -> String {
+        if matches!(self.severity, Style::PromptCancellation) {
+            return self.render(crate::terminal::prompt_color(color));
+        }
         let prefix = self.severity.render(color, "bs:".into());
         format!("{prefix} {}", self.render(color))
     }

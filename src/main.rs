@@ -36,6 +36,7 @@ fn dispatch(args: &[String], invocation: &mut Invocation) -> CliResult<()> {
             Ok(())
         }
         [command, rest @ ..] if command == "completion" => completion::run(rest, invocation),
+        [command, rest @ ..] if command == "switch" => switch::run(rest, invocation),
         [command, rest @ ..] if matches!(command.as_str(), "restack" | "sync") => {
             let (root, dry_run) = restack::parse_args(command, rest)?;
             git::require_supported_version()?;
@@ -100,6 +101,7 @@ mod restack;
 mod stack;
 mod store;
 mod submit;
+mod switch;
 mod terminal;
 mod track;
 mod untrack;

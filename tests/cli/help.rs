@@ -1,11 +1,12 @@
 use super::*;
 
-pub(super) const COMMANDS: [&str; 16] = [
+pub(super) const COMMANDS: [&str; 17] = [
     "init",
     "create",
     "track",
     "untrack",
     "ls",
+    "switch",
     "up",
     "down",
     "top",
@@ -78,6 +79,7 @@ fn distinguishes_the_quick_reference_from_the_full_index() {
         "bs track [<branch>]",
         "--parent <parent>",
         "ls",
+        "bs switch [<branch>]",
         "up",
         "down",
         "restack",
@@ -122,6 +124,24 @@ fn distinguishes_the_quick_reference_from_the_full_index() {
         assert!(full.contains(flag), "{flag}");
     }
     assert!(!full.contains("__complete"));
+}
+
+#[test]
+fn explains_switch_picker_filter_and_literal_destination() {
+    let f = Fixture::new();
+
+    let page = get_help(&f, &["help", "switch"]);
+
+    for text in [
+        "bs switch --stack",
+        "ancestors",
+        "descendants",
+        "trunk",
+        "bs switch -- help",
+    ] {
+        assert!(page.contains(text), "{page}");
+    }
+    assert!(!page.contains("--stack <"));
 }
 
 #[test]

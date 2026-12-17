@@ -15,6 +15,7 @@ Start a stack
 
 Explore
   bs ls                        See tracked stacks
+  bs switch [<branch>]         Pick a tracked branch or trunk by menu or name
   bs up / bs down              Switch to a child or parent
   bs top / bs bottom           Jump to a tip or the first branch above trunk
 
@@ -125,6 +126,19 @@ Listing never changes tracking. Restore missing branches from verified Git
 history or, if no live descendants remain, preview cleanup with
 bs untrack --missing --dry-run.",
                 examples: "bs ls\n  bs ls -l",
+            },
+            Command {
+                name: "switch",
+                arguments: &["[<branch>]", "--stack", "-- <branch>"],
+                purpose: "Switch to a tracked branch or trunk.",
+                details: "Type to search all local tracked branches and trunk, or use the arrow
+keys. You can start on an untracked branch, but not with detached HEAD.
+Without a prompt, give the exact local branch name. Use -- before help.
+
+  --stack  Limit the menu to the current branch, its ancestors and
+           descendants. From trunk, show all stacks. Requires a tracked
+           branch or trunk. Do not combine with a branch name.",
+                examples: "bs switch\n  bs switch --stack\n  bs switch web\n  bs switch -- help",
             },
             Command {
                 name: "up",
@@ -283,7 +297,8 @@ even an empty NO_COLOR disables prompt colors.
   -V, --version  Show the installed version
 
 Put help, -h or --help before or after a command for details and examples.
-Use -- before a literal branch named help with init, create, track or untrack.",
+Use -- before a literal branch named help with init, create, track, untrack
+or switch.",
     );
     index
 }

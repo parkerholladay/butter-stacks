@@ -1,4 +1,4 @@
-use std::{fs, io};
+use std::{collections::HashMap, fs, io};
 
 use crate::{CliResult, Diagnostic, failure, git, stack, warning};
 
@@ -88,95 +88,48 @@ pub(super) fn list_stacks(style: ListStyle, invocation: &crate::Invocation) -> C
         return Err(failure("could not resolve current local branch").stderr(&attached.stderr));
     };
 
-    let mut visible = std::collections::BTreeSet::new();
-    for edge in state.leaf_first() {
-        if inventory.tips.contains_key(&edge.child) || visible.contains(&edge.child) {
-            visible.insert(&edge.child);
-            visible.insert(&edge.parent);
-        }
-    }
-    // Reverse a right-first walk so each parent joins its children below them.
-    let mut pending = Vec::new();
-    if !visible.is_empty() {
-        pending.push((&state.trunk, None));
-    }
-    let mut rows = Vec::new();
-    let mut width = 1;
-    while let Some((branch, cutoff)) = pending.pop() {
-        let mut children = state.children(branch);
-        children.retain(|edge| visible.contains(&edge.child));
-        rows.push((branch, cutoff, children.len()));
-        pending.extend(
-            children
-                .into_iter()
-                .map(|edge| (&edge.child, Some(&edge.cutoff))),
-        );
-        width = width.max(pending.len());
-    }
+    let rows = layout_graph(
+        &state.trunk,
+        state.leaf_first(),
+        &inventory,
+        current_ref.as_deref(),
+    );
     let mut stale_paths = Vec::new();
     let mut lines = Vec::new();
-    let mut prefix = Vec::new();
-    for (branch, cutoff, children) in rows.into_iter().rev() {
-        let lane = prefix.len() - children;
-        prefix.truncate(lane);
-        let is_missing = !inventory.tips.contains_key(branch);
-        let lane_index = cutoff.filter(|_| !is_missing).map(|_| lane);
-        let color = lane_index.map_or(Segment::Plain, Segment::Lane);
-        let label = if is_missing {
-            Segment::Missing
-        } else if current_ref.as_ref() == Some(branch) {
-            Segment::Current(lane_index)
-        } else {
-            color
-        };
-        let mut row = prefix.clone();
-        let marker = if is_missing {
-            "×"
-        } else {
-            get_marker(current_ref.as_deref(), branch)
-        };
-        row.push((label, marker.to_owned()));
-        for offset in 1..children {
-            row.push((
-                Segment::Lane(lane + offset),
-                if offset + 1 == children {
-                    "─┘"
-                } else {
-                    "─┴"
-                }
-                .to_owned(),
-            ));
+    let color = invocation.stdout();
+    for row in rows {
+        let branch = row.branch;
+        if row.cutoff.is_none() && row.children == 0 {
+            continue;
         }
-        let padding = " ".repeat((width - lane - children.max(1)) * 2);
-        row.push((Segment::Plain, format!(" {padding}")));
-        row.push((
-            label,
-            if is_missing {
-                "(missing)"
-            } else {
-                get_short_branch_name(branch)
-            }
-            .to_owned(),
-        ));
-        lines.push(row);
-        let Some(cutoff) = cutoff else { continue };
-        if children == 0 {
+        let name = if row.is_missing() {
+            "(missing)"
+        } else {
+            get_short_branch_name(branch)
+        };
+        lines.push(row.render(color, name, false));
+        let Some(cutoff) = row.cutoff else { continue };
+        if row.children == 0 {
             stale_paths.push(Vec::new());
         }
         if stale.contains(branch) {
             stale_paths
                 .last_mut()
                 .expect("a leaf starts each path")
-                .push(branch.clone());
-        } else if style == ListStyle::Long && !is_missing && !inventory.blockers.contains(branch) {
+                .push(branch.to_owned());
+        } else if style == ListStyle::Long
+            && !row.is_missing()
+            && !inventory.blockers.iter().any(|blocked| blocked == branch)
+        {
             for (oid, subject) in get_branch_commits(cutoff, branch)? {
-                let mut detail = prefix.clone();
-                detail.push((color, format!("│ {}", " ".repeat((width - lane - 1) * 2))));
-                detail.push((Segment::Plain, format_commit_detail(&oid, &subject)));
+                let lane = row.prefix.len();
+                let padding = " ".repeat((row.width - lane - 1) * 2);
+                let mut detail = row.render_prefix(color);
+                detail.push_str(&Segment::Lane(lane).render(color, &format!("│ {padding}")));
+                detail.push_str(&format_commit_detail(&oid, &subject));
                 lines.push(detail);
             }
         }
-        prefix.push((color, "│ ".to_owned()));
     }
     let mut warnings = Vec::new();
     let inspection = if inventory.missing.is_empty() {
@@ -218,17 +171,118 @@ pub(super) fn list_stacks(style: ListStyle, invocation: &crate::Invocation) -> C
         }
     }
 
-    let color = invocation.stdout();
     for line in lines {
-        for (segment, text) in line {
-            print!("{}", segment.render(color, &text));
-        }
-        println!();
+        println!("{line}");
     }
     if let Some(warning) = warnings.into_iter().reduce(|a, b| a.text("\n").append(b)) {
         return Err(warning);
     }
     Ok(())
+}
+
+pub(super) struct GraphRow<'a> {
+    pub branch: &'a str,
+    cutoff: Option<&'a str>,
+    prefix: Vec<Segment>,
+    children: usize,
+    width: usize,
+    label: Segment,
+}
+
+pub(super) fn layout_graph<'a>(
+    trunk: &'a str,
+    mut edges: Vec<&'a stack::Edge>,
+    inventory: &stack::Inventory,
+    current: Option<&str>,
+) -> Vec<GraphRow<'a>> {
+    // Leaf-first order lets us retain missing parents only where live paths join them.
+    let mut children = HashMap::new();
+    edges.retain(|edge| {
+        if inventory.tips.contains_key(&edge.child) || children.contains_key(edge.child.as_str()) {
+            *children.entry(edge.parent.as_str()).or_insert(0) += 1;
+            true
+        } else {
+            false
+        }
+    });
+    let mut prefix = Vec::new();
+    let mut rows = Vec::new();
+    let mut width = 1;
+    for (branch, cutoff) in edges
+        .into_iter()
+        .map(|edge| (edge.child.as_str(), Some(edge.cutoff.as_str())))
+        .chain([(trunk, None)])
+    {
+        let children = children.get(branch).copied().unwrap_or(0);
+        let lane = prefix.len() - children;
+        prefix.truncate(lane);
+        let is_missing = !inventory.tips.contains_key(branch);
+        let lane_index = cutoff.filter(|_| !is_missing).map(|_| lane);
+        let segment = lane_index.map_or(Segment::Plain, Segment::Lane);
+        let label = if is_missing {
+            Segment::Missing
+        } else if current == Some(branch) {
+            Segment::Current(lane_index)
+        } else {
+            segment
+        };
+        rows.push(GraphRow {
+            branch,
+            cutoff,
+            prefix: prefix.clone(),
+            children,
+            width,
+            label,
+        });
+        prefix.push(segment);
+        width = width.max(prefix.len());
+    }
+    for row in &mut rows {
+        row.width = width;
+    }
+    rows
+}
+
+impl GraphRow<'_> {
+    pub fn is_missing(&self) -> bool {
+        matches!(self.label, Segment::Missing)
+    }
+
+    fn render_prefix(&self, color: crate::terminal::Color) -> String {
+        self.prefix
+            .iter()
+            .map(|segment| segment.render(color, "│ "))
+            .collect()
+    }
+
+    pub fn render(&self, color: crate::terminal::Color, name: &str, is_flat: bool) -> String {
+        let marker = match self.label {
+            Segment::Missing => "×",
+            Segment::Current(_) => "◉",
+            _ => "◯",
+        };
+        let mut line = if is_flat {
+            String::new()
+        } else {
+            self.render_prefix(color)
+        };
+        line.push_str(&self.label.render(color, marker));
+        if !is_flat {
+            let lane = self.prefix.len();
+            for offset in 1..self.children {
+                let join = if offset + 1 == self.children {
+                    "─┘"
+                } else {
+                    "─┴"
+                };
+                line.push_str(&Segment::Lane(lane + offset).render(color, join));
+            }
+            line.push_str(&" ".repeat((self.width - lane - self.children.max(1)) * 2));
+        }
+        line.push(' ');
+        line.push_str(&self.label.render(color, name));
+        line
+    }
 }
 
 fn format_diagnostic(diagnostic: Diagnostic) -> Diagnostic {
@@ -325,15 +379,7 @@ fn format_commit_detail(oid: &str, subject: &str) -> String {
     }
 }
 
-fn get_marker(current_ref: Option<&str>, branch: &str) -> &'static str {
-    if current_ref == Some(branch) {
-        "◉"
-    } else {
-        "◯"
-    }
-}
-
-fn get_short_branch_name(reference: &str) -> &str {
+pub(super) fn get_short_branch_name(reference: &str) -> &str {
     reference.strip_prefix("refs/heads/").unwrap_or(reference)
 }
 

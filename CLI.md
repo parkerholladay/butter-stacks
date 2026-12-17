@@ -77,8 +77,8 @@ Bold text distinguishes command references, preview actions and the current
 branch. Missing branches and an unknown PR head are marked in yellow.
 
 For unattended use, initialize explicitly, give `track` a `--parent` for
-new tracking, and choose a stack with `--stack` at a trunk fork. Inside a
-stack, use `git switch` to pick an arm. Without a staging flag, unattended
+new tracking, and use `bs switch <branch>` to navigate directly.
+Without a staging flag, unattended
 `create` keeps the index as is. Supply `-m` to commit, but not for previews.
 
 ```sh
@@ -121,12 +121,11 @@ bs submit --help
 **A branch named `help`:** `bs create help` opens a help page. Global options
 no longer disambiguate a branch: `bs create help --no-interactive` now shows
 help too. Use `bs create --no-interactive -- help` to create it unattended.
-Use
-`bs create -- help`, `bs init -- help`, `bs track -- help`, or
-`bs untrack -- help` to pass a single
+Use `bs create -- help`, `bs init -- help`, `bs track -- help`,
+`bs untrack -- help` or `bs switch -- help` to pass a single
 literal branch name. These forms still validate the name. With more arguments,
 `bs track help --parent main` already treats `help` as a branch. Values such as
-`-m help`, `--parent help`, and `--stack help` also stay literal.
+`-m help`, `--parent help`, and `bs up --stack help` also stay literal.
 For a preview, put `--dry-run` before `--`, as in `bs create --dry-run -- help`.
 
 ## Set up and build a stack
@@ -291,6 +290,32 @@ tracking automatically.
 bs ls -l
 ```
 
+### `switch`
+
+`bs switch [<branch>]`, `bs switch --stack` or `bs switch -- <branch>`
+
+Jump to a tracked local branch or trunk. The picker shows the compact
+`bs ls` graph, up to ten choices at a time. Type to search branch names
+in a flat list, or clear the search to restore the graph. Use the arrow
+keys to move `❯`, then press Enter to switch or Esc to cancel. `◉` marks
+the current branch. The menu starts on the current branch,
+or on trunk if you start on an untracked branch. Choosing the current
+branch leaves you there. Detached HEAD is not supported.
+
+| Argument or option | Purpose | Default |
+| --- | --- | --- |
+| `<branch>` | Switch directly by exact local name; required without a prompt | Pick from trunk and all tracked branches that exist locally |
+| `-- <branch>` | Pass a literal name, including `help` | Off |
+| `--stack` | Limit the menu to the current tracked branch, its ancestors and all its descendants. From trunk, show all stacks. Not available from an untracked branch or with a branch name | Off |
+| `-h`, `--help` | Show usage instead of switching | Off |
+
+```sh
+bs switch
+bs switch --stack
+bs --no-interactive switch web
+bs switch -- help
+```
+
 ### `up`
 
 `bs up [--stack <root-branch>]`
@@ -357,8 +382,9 @@ bs bottom
 ```
 
 Navigation never guesses between choices without a terminal or with
-`--no-interactive`. From trunk, pass `--stack`; inside a stack, use
-`git switch web` to pick an arm. If another worktree holds the destination, `bs`
+`--no-interactive`. From trunk, `up`, `top` and `bottom` accept
+`--stack <root-branch>`. Use `bs switch web` to pick an arm directly.
+If another worktree holds the destination, `bs`
 can suggest a `cd` command instead of switching here.
 
 ## Restack and recover
@@ -538,6 +564,8 @@ remote changes, resolve the problem, and rerun the same command.
 
 Install a loader for command, option, and branch suggestions. Put `bs` on
 your `PATH`, run the installer once, and start a new shell.
+For `switch`, completion suggests trunk and live tracked branches, but
+no branch names after `--stack` or a destination.
 For `untrack`, completion suggests live tracked leaves available here,
 not branch names after `--missing`.
 

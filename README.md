@@ -44,6 +44,10 @@ bs create login
 
 ## Navigating a stack
 
+Run `bs switch` to search all tracked branches and trunk, or jump directly
+with `bs switch web`. Use `bs switch --stack` to narrow the menu to the
+current branch, its ancestors and its descendants.
+
 | Command     | Destination              |
 | ----------- | ------------------------ |
 | `bs up`     | Child branch             |
@@ -52,8 +56,9 @@ bs create login
 | `bs bottom` | First branch above trunk |
 
 At a fork, `bs up` and `bs top` ask which child to follow in interactive mode.
-`bs top` resolves all choices before switching once. From trunk,
-`--stack <root-branch>` selects a stack, not an arm. If the destination is
+`bs top` resolves all choices before switching once. From trunk, `bs up`,
+`bs top` and `bs bottom` accept `--stack <root-branch>` to select a stack,
+not an arm. If the destination is
 checked out elsewhere, `bs` can suggest a `cd` command.
 
 ## Restacking

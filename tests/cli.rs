@@ -26,6 +26,8 @@ mod restack;
 #[cfg(unix)]
 #[path = "cli/submit.rs"]
 mod submit;
+#[path = "cli/switch.rs"]
+mod switch;
 #[path = "cli/sync.rs"]
 mod sync;
 #[path = "cli/untrack.rs"]
@@ -3220,6 +3222,19 @@ fn nav_checkout_carries_compatible_edits_and_preserves_file_conflicts() {
                 .any(|window| window == b"available")
         );
         let snapshot = get_navigation_snapshot(&fixture, &checkout);
+        let switch = fixture.run_butter(&checkout, &["switch", "topic"]);
+
+        assert!(!switch.status.success());
+        let diagnostic = String::from_utf8_lossy(&switch.stderr);
+        assert!(
+            diagnostic
+                .contains("checkout:\n\tshared.txt\nPlease commit your changes or stash them")
+                && diagnostic
+                    .contains("\nAborting\nHEAD is currently attached to `refs/heads/trunk`"),
+            "{diagnostic}"
+        );
+        assert_eq!(get_navigation_snapshot(&fixture, &checkout), snapshot);
+
         let explicitly_refused = fixture.run_butter(&checkout, &["up", "--stack", "topic"]);
 
         assert!(!explicitly_refused.status.success());
