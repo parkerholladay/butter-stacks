@@ -36,6 +36,7 @@ fn preview(f: &Fixture, args: &[&str], should_succeed: bool) -> String {
         (
             rows(f),
             git(f, &["show-ref", "--head"]),
+            git(f, &["branch", "--show-current"]),
             git(f, &["count-objects", "-v"]),
             fs::read(f.root.join("repo/.git/index")).unwrap(),
             fs::read(f.root.join("repo/.git/FETCH_HEAD")).ok(),
@@ -692,14 +693,22 @@ PATH=${PATH#*:} exec git "$@""#,
         ),
         (
             "gh",
-            r#"test "$1 $2 $3 $4 $5 $7 $8 $9 ${10} ${11} ${12} ${13}" = 'pr list --repo github.com/org/project --head --base trunk --state merged --limit 2 --json' || exit 1
-test "${14}" = 'state,isCrossRepository,headRefName,baseRefName,headRefOid,mergeCommit' || exit 1
-test "${15}" = '--jq' && test -n "${16}" || exit 1
-case $6 in
-a) cat ../answer ;;
-b|mobile) exit 0 ;;
-*) exit 1 ;;
-esac"#,
+            r#"test "$1 $2 $3 $4 $5" = 'pr list --repo github.com/org/project --head' || exit 1
+head=$6
+shift 6
+base=any
+if [ "$1" = --base ]; then
+    test "$2" = trunk || exit 1
+    base=$2
+    shift 2
+fi
+echo "$head $base" >> ../queries
+test "$1 $2 $3 $4 $5" = '--state merged --limit 2 --json' || exit 1
+test "$6" = 'state,isCrossRepository,headRefName,baseRefName,headRefOid,mergeCommit' || exit 1
+test "$7" = '--jq' && test -n "$8" || exit 1
+if [ -f "../fail-$base" ]; then exit 1; fi
+if [ "$base" = trunk ] && [ -f ../direct ]; then cat ../direct; exit; fi
+awk -F '\t' -v head="$head" -v base="$base" '$3 == head && (base == "any" || $4 == base)' ../answer"#,
         ),
     ] {
         let path = bin.join(name);
@@ -709,6 +718,103 @@ esac"#,
     f.path =
         std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&f.path))).unwrap();
     f
+}
+
+#[cfg(unix)]
+fn squash_layer(f: &Fixture, head: &str, base: &str) -> String {
+    if head != "a" {
+        remote(f, &["merge", "--squash", &format!("origin/{head}")]);
+        remote(f, &["commit", "-m", &format!("squash {head}")]);
+    }
+    let tip = oid(f, head);
+    let merge = remote(f, &["rev-parse", "trunk"]);
+    format!("MERGED\tfalse\t{head}\t{base}\t{tip}\t{merge}\n")
+}
+
+#[cfg(unix)]
+#[test]
+fn skips_all_squashed_layers_even_after_overlapping_trunk_edits() {
+    let f = squash();
+    let tips = || ["a", "b", "c"].map(|name| oid(&f, name));
+    let before = tips();
+    let answers =
+        [("a", "trunk"), ("b", "a"), ("c", "b")].map(|(head, base)| squash_layer(&f, head, base));
+    fs::write(f.root.join("answer"), answers.concat()).unwrap();
+    fs::write(f.root.join("upstream/b"), "later edit").unwrap();
+    remote(&f, &["commit", "-am", "follow-up"]);
+
+    let plan = preview(&f, &["sync", "--dry-run"], true);
+
+    assert!(!plan.contains("Would replay"), "{plan}");
+    assert_eq!(plan.matches("Would untrack landed").count(), 3);
+    assert_eq!(
+        fs::read_to_string(f.root.join("queries")).unwrap(),
+        "a trunk\nb trunk\nb any\nc trunk\nc any\n"
+    );
+    bs(&f, &["sync"]);
+    assert_eq!(tips(), before);
+    assert_eq!(oid(&f, "trunk"), remote(&f, &["rev-parse", "trunk"]));
+    for head in ["a", "b", "c"] {
+        assert!(!rows(&f).contains(&format!("refs/heads/{head}\t")));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn recognizes_a_historical_base_after_an_earlier_sync_reparented_the_root() {
+    let f = squash();
+    let other = oid(&f, "other");
+    let before = rows(&f);
+    let untouched = before
+        .lines()
+        .find(|s| s.starts_with("refs/heads/other\t"))
+        .unwrap();
+    fs::write(f.root.join("answer"), squash_layer(&f, "a", "trunk")).unwrap();
+    bs(&f, &["sync"]);
+    assert_survivors(&f);
+    let b = oid(&f, "b");
+    fs::write(f.root.join("answer"), squash_layer(&f, "b", "a")).unwrap();
+    git(&f, &["fetch", "origin", "trunk:trunk"]);
+
+    let plan = preview(&f, &["sync", "--dry-run"], true);
+
+    assert!(plan.contains("Would untrack landed b"), "{plan}");
+    assert!(plan.contains("Would replay c") && !plan.contains("Would replay b"));
+    bs(&f, &["sync"]);
+    assert_eq!(oid(&f, "b"), b);
+    assert_eq!(oid(&f, "c^"), oid(&f, "trunk"));
+    assert_eq!(git(&f, &["log", "--format=%s", "trunk..c"]), "c");
+    assert_eq!(oid(&f, "other"), other);
+    assert!(rows(&f).contains(untouched));
+    assert!(!rows(&f).contains("refs/heads/b\t"));
+}
+
+#[cfg(unix)]
+#[test]
+fn keeps_an_empty_sibling_of_squashed_layers_tracked_on_trunk() {
+    let f = squash();
+    git(&f, &["switch", "a"]);
+    bs(&f, &["create", "empty", "--no-interactive"]);
+    let answers =
+        [("a", "trunk"), ("b", "a"), ("c", "b")].map(|(head, base)| squash_layer(&f, head, base));
+    fs::write(f.root.join("answer"), answers.concat()).unwrap();
+
+    let plan = preview(&f, &["sync", "--dry-run"], true);
+
+    assert!(
+        plan.contains("Would reparent empty from a to trunk"),
+        "{plan}"
+    );
+    assert_eq!(plan.matches("Would untrack landed").count(), 3);
+    for head in ["a", "b", "c"] {
+        assert!(!plan.contains(&format!("Would replay {head}")));
+    }
+    bs(&f, &["sync"]);
+    assert_eq!(oid(&f, "empty"), oid(&f, "trunk"));
+    assert!(rows(&f).contains(&format!(
+        "refs/heads/empty\trefs/heads/trunk\t{}",
+        oid(&f, "trunk")
+    )));
 }
 
 #[cfg(unix)]
@@ -1036,6 +1142,7 @@ fn rejects_failed_ambiguous_or_mismatched_squash_evidence() {
     assert!(preview(&f, &["sync", "--dry-run"], false).contains("gh"));
     assert!(reject(&f, &["sync"]).contains("gh"));
     assert_eq!(oid(&f, "trunk"), merge);
+    fs::write(f.root.join("answer"), "").unwrap();
     for answer in [
         valid.replace("MERGED", "CLOSED"),
         valid.replace("false", "true"),
@@ -1044,12 +1151,39 @@ fn rejects_failed_ambiguous_or_mismatched_squash_evidence() {
         valid.replace(&merge, &oid(&f, "c")),
         valid.repeat(2),
     ] {
-        fs::write(f.root.join("answer"), answer).unwrap();
+        fs::write(f.root.join("direct"), answer).unwrap();
         assert!(reject(&f, &["sync"]).contains("a"));
         assert_eq!(rows(&f), before);
     }
+    assert_eq!(
+        fs::read_to_string(f.root.join("queries")).unwrap(),
+        "a trunk\n".repeat(8)
+    );
+    fs::remove_file(f.root.join("direct")).unwrap();
+    fs::write(f.root.join("fail-any"), "").unwrap();
+    assert!(preview(&f, &["sync", "--dry-run"], false).contains("gh"));
+    fs::remove_file(f.root.join("fail-any")).unwrap();
+    let historical = valid.replace("trunk", "previous");
+    for answer in [
+        historical.replace("false", "true"),
+        historical.replace("previous", ""),
+        historical.replace("previous", "bad..name"),
+        historical.replace(&head, &oid(&f, "a^")),
+        historical.replace(&merge, &oid(&f, "c")),
+        historical.repeat(2),
+    ] {
+        fs::write(f.root.join("answer"), answer).unwrap();
+        assert!(preview(&f, &["sync", "--dry-run"], false).contains("cannot verify"));
+        assert!(reject(&f, &["sync"]).contains("cannot verify"));
+        assert_eq!(rows(&f), before);
+    }
     fs::write(f.root.join("answer"), "").unwrap();
+    fs::write(f.root.join("queries"), "").unwrap();
     let plan = preview(&f, &["sync", "--dry-run"], true);
+    assert_eq!(
+        fs::read_to_string(f.root.join("queries")).unwrap(),
+        "a trunk\na any\n"
+    );
     assert!(plan.contains("Would replay a") && !plan.contains("Would untrack"));
     assert_eq!(rows(&f), before);
     bs(&f, &["sync"]);

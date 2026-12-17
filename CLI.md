@@ -653,7 +653,13 @@ trunk. Other stacks are left alone.
 
 Git history identifies tips already in trunk. On GitHub.com, verifying a
 merged PR may also require an authenticated GitHub CLI (`gh`), for example
-after a squash merge. `bs sync` stops tracking confirmed landed layers
+after a squash merge. `bs sync` first looks for a merged PR targeting
+trunk. If none exists, it checks the same head branch across all bases,
+including former stack parents. A single same-repository PR must match the
+local tip exactly, and its merge commit must be in fetched trunk history.
+Ambiguous or unverifiable results stop the sync.
+
+`bs sync` stops tracking confirmed landed layers
 **without deleting their branches**, attaches the first survivors to trunk,
 and restacks their descendants with them. It does not push.
 

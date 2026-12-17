@@ -429,6 +429,23 @@ impl Upstream {
     }
 }
 
+fn list_merged_prs(repo: &str, head: &str, base: Option<&str>) -> Result<Vec<u8>> {
+    let mut command = Command::new("gh");
+    command.args(["pr", "list", "--repo", repo, "--head", head]);
+    if let Some(base) = base {
+        command.args(["--base", base]);
+    }
+    let output = command.args([
+        "--state", "merged", "--limit", "2", "--json", "state,isCrossRepository,headRefName,baseRefName,headRefOid,mergeCommit",
+        "--jq", r#".[] | [.state, (.isCrossRepository | tostring), .headRefName, .baseRefName, .headRefOid, .mergeCommit.oid] | join("\t")"#,
+    ]).env("GH_PROMPT_DISABLED", "1").output()
+        .map_err(|e| warning(format!("install and authenticate gh to verify {head}")).detail(e))?;
+    if !output.status.success() {
+        return Err(failure(format!("gh could not verify {head}")).github_access(&output.stderr));
+    }
+    Ok(output.stdout)
+}
+
 fn verify_pr(
     repo: &str,
     head: &str,
@@ -437,32 +454,33 @@ fn verify_pr(
     trunk: &str,
     history: History<'_>,
 ) -> Result<bool> {
-    let output = Command::new("gh").args([
-        "pr", "list", "--repo", repo, "--head", head, "--base", base, "--state", "merged",
-        "--limit", "2", "--json", "state,isCrossRepository,headRefName,baseRefName,headRefOid,mergeCommit",
-        "--jq", r#".[] | [.state, (.isCrossRepository | tostring), .headRefName, .baseRefName, .headRefOid, .mergeCommit.oid] | join("\t")"#,
-    ]).env("GH_PROMPT_DISABLED", "1").output()
-        .map_err(|e| warning(format!("install and authenticate gh to verify {head}")).detail(e))?;
-    if !output.status.success() {
-        return Err(failure(format!("gh could not verify {head}")).github_access(&output.stderr));
+    let mut rows = list_merged_prs(repo, head, Some(base))?;
+    let is_direct = !rows.is_empty();
+    if !is_direct {
+        // A previous sync may already have replaced the PR's original parent with trunk.
+        rows = list_merged_prs(repo, head, None)?;
     }
-    if output.stdout.is_empty() {
+    if rows.is_empty() {
         return Ok(false);
     }
-    let invalid = failure(format!(
-        "cannot verify a unique merged PR for {head} into {base}"
-    ))
-    .text("; check local work, PR head and fetched trunk");
-    let text = String::from_utf8(output.stdout).map_err(|_| invalid.clone())?;
-    let fields: Vec<_> = text.trim_end_matches(['\r', '\n']).split('\t').collect();
+    let invalid = failure(format!("cannot verify a unique merged PR for {head}"))
+        .text("; check local work, PR head and fetched trunk");
+    let text = std::str::from_utf8(&rows).map_err(|_| invalid.clone())?;
+    let mut lines = text.lines();
+    let fields: Vec<_> = lines.next().unwrap_or_default().split('\t').collect();
     let ["MERGED", "false", branch, target, oid, merge] = fields.as_slice() else {
         return Err(invalid);
     };
-    if *branch != head
-        || *target != base
+    if lines.next().is_some()
+        || *branch != head
+        || (is_direct && *target != base)
         || *oid != tip
         || merge.len() != trunk.len()
         || !merge.bytes().all(|b| b.is_ascii_hexdigit())
+        || (!is_direct
+            && !git::run_git_output(&["check-ref-format", &format!("refs/heads/{target}")])?
+                .status
+                .success())
         || !history.has_commit(merge)?
         || !history.is_ancestor(merge, trunk)?
     {
