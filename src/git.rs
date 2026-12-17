@@ -15,6 +15,55 @@ pub(super) struct BranchTip {
     pub(super) oid: String,
 }
 
+pub(super) struct RefTransition<'a> {
+    branch: &'a str,
+    old: &'a str,
+    entries: u64,
+}
+
+impl<'a> RefTransition<'a> {
+    pub(super) fn start(branch: &'a str, old: &'a str) -> CliResult<Self> {
+        Ok(Self {
+            branch,
+            old,
+            entries: count_reflog_entries(branch)?,
+        })
+    }
+
+    pub(super) fn verify(self, new: &str) -> CliResult<()> {
+        // Identical amends may add no entry. Repeated hook reversals can have
+        // identical recent OIDs and timestamps, but still add two entries.
+        let after = count_reflog_entries(self.branch)?;
+        if after == self.entries && (after == 0 || new == self.old) {
+            return Ok(());
+        }
+        if after == self.entries + 1 {
+            let recent = run_git(&[
+                "rev-list",
+                "--walk-reflogs",
+                "--max-count=2",
+                self.branch,
+                "--",
+            ])?;
+            let mut tips = recent.lines();
+            if tips.next() == Some(new) && (self.entries == 0 || tips.next() == Some(self.old)) {
+                return Ok(());
+            }
+        }
+        Err(
+            failure(format!("unexpected branch movement on {}", self.branch))
+                .text(format!("; original tip {}, current tip {new}", self.old)),
+        )
+    }
+}
+
+fn count_reflog_entries(branch: &str) -> CliResult<u64> {
+    run_git(&["rev-list", "--walk-reflogs", "--count", branch, "--"])?
+        .trim()
+        .parse()
+        .map_err(|_| failure("cannot verify branch reflog"))
+}
+
 const INHERITED_SELECTORS: [&str; 16] = [
     "GIT_DIR",
     "GIT_WORK_TREE",

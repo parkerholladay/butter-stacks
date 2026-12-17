@@ -76,6 +76,10 @@ main ── api ── web ── ui
            └── mobile
 ```
 
+With a fix staged on `web`, `bs modify -n` amends its last commit, keeps
+the message, replays only `ui` and returns to `web`. Use `bs modify -c`
+to add a commit instead.
+
 From `web`, `bs restack` visits `api`, `web`, then `ui`, leaving `mobile` alone.
 Run it from `api` to include both arms.
 

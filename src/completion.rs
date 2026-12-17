@@ -337,6 +337,27 @@ fn options_for_command(previous: &[String]) -> Option<Vec<&'static str>> {
             }
             flags
         }
+        "modify" => {
+            let parsed = crate::modify_args::parse_args(args).ok()?;
+            let mut flags = vec![];
+            let has_edit_mode = parsed.edit || parsed.no_edit;
+            if !parsed.commit && !has_edit_mode {
+                flags.extend(["-c", "--commit"]);
+            }
+            if !parsed.stage_all && !parsed.stage_update {
+                flags.extend(["-a", "--all", "-u", "--update"]);
+            }
+            if parsed.message.is_none() && !has_edit_mode {
+                flags.extend(["-m", "--message"]);
+                if !parsed.commit {
+                    flags.extend(["-n", "--no-edit", "--edit"]);
+                }
+            }
+            if !parsed.dry_run {
+                flags.push("--dry-run");
+            }
+            flags
+        }
         "create" => {
             let parsed = create::parse_args(args).ok()?;
             let mut flags = vec![];

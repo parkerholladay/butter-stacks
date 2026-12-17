@@ -14,9 +14,11 @@ use crate::{
 
 mod checkout;
 mod history;
+mod modify;
 mod scope;
 mod sync;
 use history::History;
+pub(crate) use modify::plan_modify;
 use scope::Scope;
 
 fn short(reference: &str) -> &str {
@@ -87,6 +89,7 @@ pub(super) fn start_with_options(
     }
     let scope = Scope {
         branch: &original,
+        descendants_only: false,
         landed: None,
         roots: (original == state.trunk)
             .then(|| root.child.clone())
@@ -94,7 +97,7 @@ pub(super) fn start_with_options(
             .collect(),
     };
     let edges = scope.edges(&state);
-    let plan = plan_replay(&state, &edges, &inspection, History::Local)?;
+    let plan = plan_replay(&state, &edges, &inspection, History::Local, None)?;
     if let Some(view) = view {
         return plan.preview(
             &edges,
@@ -105,7 +108,7 @@ pub(super) fn start_with_options(
         );
     }
     let mut prepared = state.clone();
-    for edge in plan.inherited {
+    for edge in &plan.inherited {
         let parent = &inspection.tips[&edge.parent].oid;
         save_boundary(
             &mut prepared,
@@ -124,6 +127,7 @@ pub(super) fn start_with_options(
         &scope.edges(&prepared),
         0,
         &scope,
+        None,
         invocation,
     )
 }
@@ -146,12 +150,12 @@ fn validate_boundaries(chain: &[&Edge], inspection: &stack::Inspection) -> Resul
     Ok(())
 }
 
-struct ReplayPlan<'a> {
-    inherited: Vec<&'a Edge>,
-    rewrites: BTreeMap<&'a str, &'a str>,
+struct ReplayPlan {
+    inherited: Vec<Edge>,
+    rewrites: BTreeMap<String, String>,
 }
 
-impl ReplayPlan<'_> {
+impl ReplayPlan {
     fn preview(
         &self,
         edges: &[&Edge],
@@ -164,6 +168,11 @@ impl ReplayPlan<'_> {
             "{}: checkout and conflict outcomes are not guaranteed.",
             color.bold("Dry run")
         );
+        self.preview_boundaries(inspection, color);
+        self.preview_replays(edges, inspection, history, view, color)
+    }
+
+    fn preview_boundaries(&self, inspection: &stack::Inspection, color: crate::terminal::Color) {
         for edge in &self.inherited {
             println!(
                 "{} inherited boundary for {} at {}",
@@ -172,6 +181,16 @@ impl ReplayPlan<'_> {
                 inspection.tips[&edge.parent].oid
             );
         }
+    }
+
+    fn preview_replays(
+        &self,
+        edges: &[&Edge],
+        inspection: &stack::Inspection,
+        history: History<'_>,
+        view: &crate::create::CheckoutPreview,
+        color: crate::terminal::Color,
+    ) -> Result<()> {
         for edge in edges {
             let child = short(&edge.child);
             let tip = &inspection.tips[&edge.child].oid;
@@ -205,12 +224,13 @@ impl ReplayPlan<'_> {
     }
 }
 
-fn plan_replay<'a>(
+fn plan_replay(
     state: &StackState,
-    chain: &[&'a Edge],
-    inspection: &'a stack::Inspection,
+    chain: &[&Edge],
+    inspection: &stack::Inspection,
     history: History<'_>,
-) -> Result<ReplayPlan<'a>> {
+    modifying: Option<&str>,
+) -> Result<ReplayPlan> {
     validate_boundaries(chain, inspection)?;
     let mut rewrites = BTreeMap::new();
     let mut inherited = Vec::new();
@@ -220,13 +240,13 @@ fn plan_replay<'a>(
         let parent = &inspection.tips[&edge.parent].oid;
         let has_inherited = parent != &edge.cutoff && is_inherited(history, edge, parent, tip)?;
         let base = if has_inherited { parent } else { &edge.cutoff };
-        let parent_moves = rewrites.contains_key(edge.parent.as_str());
+        let moves = modifying == Some(&edge.child) || rewrites.contains_key(edge.parent.as_str());
         // Once the parent moves, its old tip may no longer prove where this child's work starts.
-        if parent_moves && has_inherited {
-            inherited.push(*edge);
+        if moves && has_inherited {
+            inherited.push((*edge).clone());
         }
-        if parent_moves || parent != base {
-            rewrites.insert(edge.child.as_str(), base.as_str());
+        if moves || parent != base {
+            rewrites.insert(edge.child.clone(), base.clone());
         }
         let range = format!("{base}..{tip}");
         if !run_git(&["rev-list", "--merges", "-1", &range, "--"])?.is_empty() {
@@ -275,6 +295,7 @@ fn replay(
     edges: &[&Edge],
     start: usize,
     scope: &Scope<'_>,
+    mut expected: Option<stack::Inspection>,
     invocation: &mut crate::Invocation,
 ) -> Result<()> {
     // A stopped rebase already lists finished layers, including the one just continued.
@@ -284,13 +305,22 @@ fn replay(
         0
     };
     for (index, edge) in edges.iter().enumerate().skip(start) {
-        replay_one(&mut state, edge, scope, index, invocation, checkpoint).map_err(|error| {
+        replay_one(
+            &mut state,
+            edge,
+            scope,
+            index,
+            invocation,
+            checkpoint,
+            expected.as_mut(),
+        )
+        .map_err(|error| {
             error
                 .text("\n")
                 .append(scope.rerun(&state, &edges[index..]))
         })?;
     }
-    if scope.roots.is_empty() {
+    if scope.roots.is_empty() && !scope.descendants_only {
         for edge in &state.edges {
             if edges.iter().any(|e| e.child == edge.parent)
                 && !edges.iter().any(|e| e.child == edge.child)
@@ -305,7 +335,11 @@ fn replay(
             }
         }
     }
-    restore(scope.branch, invocation)
+    restore(scope.branch, scope.descendants_only, invocation)?;
+    if let Some(expected) = &expected {
+        modify::verify_selected(expected, &state, scope.branch)?;
+    }
+    Ok(())
 }
 
 fn replay_one(
@@ -315,14 +349,26 @@ fn replay_one(
     index: usize,
     invocation: &mut crate::Invocation,
     checkpoint: usize,
+    expected: Option<&mut stack::Inspection>,
 ) -> Result<()> {
-    let parent = git::resolve_reference(&edge.parent)?.oid;
-    let tip = git::resolve_reference(&edge.child)?.oid;
+    let (parent, tip) = if let Some(expected) = &expected {
+        modify::verify_edge(expected, edge)?;
+        (
+            expected.tips[&edge.parent].oid.clone(),
+            expected.tips[&edge.child].oid.clone(),
+        )
+    } else {
+        (
+            git::resolve_reference(&edge.parent)?.oid,
+            git::resolve_reference(&edge.child)?.oid,
+        )
+    };
     let child = short(&edge.child);
     if parent == edge.cutoff {
         invocation.status(format_args!("{child} is up to date"));
         return Ok(());
     }
+    let mut transition = None;
     if !is_inherited(History::Local, edge, &parent, &tip)? {
         if current()? != edge.child {
             checkout::protect_files(&tip, None)?;
@@ -330,10 +376,18 @@ fn replay_one(
         }
         checkout::require_clean()?;
         checkout::protect_files(&parent, Some((&edge.cutoff, &tip)))?;
-        if current()? != edge.child || git::resolve_reference(&edge.child)?.oid != tip {
+        if let Some(expected) = &expected {
+            modify::verify_edge(expected, edge)?;
+        }
+        if current()? != edge.child
+            || (expected.is_none() && git::resolve_reference(&edge.child)?.oid != tip)
+        {
             return Err(recovery(failure(format!(
                 "checkout changed before replaying {child}"
             ))));
+        }
+        if expected.is_some() {
+            transition = Some(git::RefTransition::start(&edge.child, &tip)?);
         }
         if let Err(error) = run_git(&[
             "-c",
@@ -355,9 +409,14 @@ fn replay_one(
                     .text(" before rerunning ")
                     .command("bs restack"));
             }
+            let marker = if let Some(expected) = &expected {
+                modify::verify_selected(expected, state, scope.branch).map_err(recovery)?;
+                scope.marker(state, expected, index)
+            } else {
+                scope.marker(state, &stack::inspect_state(state)?, index)
+            };
             checkout::record_pause(&dir)?;
-            let inspection = stack::inspect_state(state)?;
-            fs::write(dir.join("butter"), scope.marker(state, &inspection, index))
+            fs::write(dir.join("butter"), marker)
                 .map_err(|e| recovery(failure("could not mark stopped rebase").detail(e)))?;
             invocation.discard_since(checkpoint);
             let is_verified = invocation.stderr().0
@@ -371,7 +430,11 @@ fn replay_one(
             ));
         }
     }
-    finish(state, edge, &parent, invocation)
+    let updated = finish(state, edge, &parent, transition, invocation)?;
+    if let Some(expected) = expected {
+        expected.tips.get_mut(&edge.child).unwrap().oid = updated;
+    }
+    Ok(())
 }
 
 fn recovery(reason: Diagnostic) -> Diagnostic {
@@ -387,11 +450,38 @@ fn recovery(reason: Diagnostic) -> Diagnostic {
         .text(".")
 }
 
-fn restore(original: &str, invocation: &mut crate::Invocation) -> Result<()> {
+fn restore(
+    original: &str,
+    verify_checkout: bool,
+    invocation: &mut crate::Invocation,
+) -> Result<()> {
     if current()? != original {
         checkout::require_clean()?;
         checkout::protect_files(&git::resolve_reference(original)?.oid, None)?;
-        nav::switch_to_branch(original, invocation)?;
+        nav::switch_with_confirmation(original, invocation, || {
+            if !verify_checkout {
+                return Ok(());
+            }
+            let problem = || {
+                failure(format!(
+                    "could not restore checkout of {}",
+                    nav::escape_ref_name(original)
+                ))
+            };
+            let actual = nav::read_current_branch()
+                .map_err(|error| problem().text(": ").append(error).inspect("git status"))?;
+            if actual != original {
+                return Err(problem()
+                    .text(format!(
+                        "; HEAD is attached to {}",
+                        nav::escape_ref_name(&actual)
+                    ))
+                    .inspect("git status")
+                    .text(" and check checkout hooks before running ")
+                    .command(format!("git switch {}", nav::bash_quote(short(original)))));
+            }
+            Ok(())
+        })?;
     }
     invocation.clear_switch();
     Ok(())
@@ -426,7 +516,15 @@ fn has_verified_conflict(marker: &[u8], oid_len: usize) -> bool {
         head.status.success()
             && head.stderr.is_empty()
             && head.stdout.strip_suffix(b"\n") == Some(oid)
-    }) && git::run_git_output(&["ls-files", "--unmerged", "-z", "--", ":/"]).is_ok_and(|index| {
+    }) && git::run_git_output(&[
+        "--no-literal-pathspecs",
+        "ls-files",
+        "--unmerged",
+        "-z",
+        "--",
+        ":/",
+    ])
+    .is_ok_and(|index| {
         index.status.success()
             && index.stderr.is_empty()
             && index.stdout.ends_with(b"\0")
@@ -483,7 +581,7 @@ pub(super) fn resume(command: &str, invocation: &mut crate::Invocation) -> Resul
         }
     })?;
     let state = load()?;
-    let inspection = stack::inspect_state(&state)?;
+    let mut inspection = stack::inspect_state(&state)?;
     let (scope, index) = Scope::parse(&saved).ok_or_else(invalid)?;
     let edges = scope.edges(&state);
     let edge = *edges.get(index).ok_or_else(invalid)?;
@@ -501,6 +599,7 @@ pub(super) fn resume(command: &str, invocation: &mut crate::Invocation) -> Resul
                     || nav::is_symbolic_branch(branch)?
                     || git::resolve_reference(branch)?.oid != oid
             }
+            None if scope.descendants_only => !state.edges.iter().any(|e| e.child == branch),
             None => branch != state.trunk && !edges.iter().any(|e| e.child == branch),
         }
         || git::run_git_output(&["symbolic-ref", "-q", "HEAD"])?
@@ -524,11 +623,15 @@ pub(super) fn resume(command: &str, invocation: &mut crate::Invocation) -> Resul
                 .rerun(&state, &edges[index..])
                 .render(invocation.stdout())
         );
-        return restore(branch, invocation);
+        return restore(branch, scope.descendants_only, invocation);
     }
-    plan_replay(&state, &edges[index..], &inspection, History::Local)?;
+    plan_replay(&state, &edges[index..], &inspection, History::Local, None)?;
     checkout::protect_files(parent, Some((&edge.cutoff, tip)))?;
     let stopped_at = fs::read(dir.join("stopped-sha")).ok();
+    let transition = scope
+        .descendants_only
+        .then(|| git::RefTransition::start(child, tip))
+        .transpose()?;
     let output = git::git_command(None, &["rebase", "--continue"])
         .env("GIT_EDITOR", "true")
         .output()
@@ -537,6 +640,9 @@ pub(super) fn resume(command: &str, invocation: &mut crate::Invocation) -> Resul
         let next = fs::read(dir.join("stopped-sha")).ok();
         let is_matching = next.is_some() && matches_rebase(&dir, edge, tip, parent);
         if is_matching && next != stopped_at {
+            if scope.descendants_only {
+                modify::verify_selected(&inspection, &state, branch).map_err(recovery)?;
+            }
             checkout::record_pause(&dir)?;
         }
         let is_verified = is_matching
@@ -551,28 +657,51 @@ pub(super) fn resume(command: &str, invocation: &mut crate::Invocation) -> Resul
         ));
     }
     let mut updated = state.clone();
-    finish(&mut updated, edge, parent, invocation).map_err(|error| {
-        error
-            .text("\n")
-            .append(scope.rerun(&state, &edges[index..]))
-    })?;
-    replay(updated, &edges, index + 1, &scope, invocation)
+    let updated_tip =
+        finish(&mut updated, edge, parent, transition, invocation).map_err(|error| {
+            error
+                .text("\n")
+                .append(scope.rerun(&state, &edges[index..]))
+        })?;
+    inspection.tips.get_mut(child).unwrap().oid = updated_tip;
+    replay(
+        updated,
+        &edges,
+        index + 1,
+        &scope,
+        scope.descendants_only.then_some(inspection),
+        invocation,
+    )
 }
 
 fn finish(
     state: &mut StackState,
     edge: &Edge,
     parent: &str,
+    transition: Option<git::RefTransition<'_>>,
     invocation: &mut crate::Invocation,
-) -> Result<()> {
+) -> Result<String> {
     let tip = git::resolve_reference(&edge.child)?.oid;
+    if let Some(transition) = transition {
+        transition.verify(&tip).map_err(|error| {
+            error
+                .text(format!(
+                    "; could not confirm replay of {}, boundary not saved",
+                    short(&edge.child)
+                ))
+                .inspect("git status")
+                .text(" and ")
+                .command("git reflog")
+                .text(" before retrying")
+        })?;
+    }
     save_boundary(state, edge, parent, &tip, invocation.stderr())?;
     invocation.completed(format_args!(
         "restacked {} onto {}",
         short(&edge.child),
         short(&edge.parent)
     ));
-    Ok(())
+    Ok(tip)
 }
 
 fn save_boundary(

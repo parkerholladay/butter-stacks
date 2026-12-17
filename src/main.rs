@@ -55,6 +55,11 @@ fn dispatch(args: &[String], invocation: &mut Invocation) -> CliResult<()> {
             _ => Err(Diagnostic::usage(format!("bs {command}"))),
         },
         [command, rest @ ..] if command == "submit" => submit::run(rest, invocation),
+        [command, rest @ ..] if command == "modify" => {
+            let options = modify_args::parse_args(rest)?;
+            git::require_supported_version()?;
+            modify::run(options, invocation)
+        }
         [command, rest @ ..] if command == "create" => {
             let options = create::prepare(rest)?;
             git::require_supported_version()?;
@@ -96,6 +101,8 @@ mod help;
 mod init;
 mod invocation;
 mod list;
+mod modify;
+mod modify_args;
 mod nav;
 mod restack;
 mod stack;

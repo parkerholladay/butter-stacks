@@ -138,7 +138,15 @@ pub(super) fn protect_destination(
     // resets can overwrite either kind, even on the way to the final tree.
     let files = checkout_paths(
         preview,
-        &["ls-files", "--others", "--full-name", "-z", "--", ":/"],
+        &[
+            "--no-literal-pathspecs",
+            "ls-files",
+            "--others",
+            "--full-name",
+            "-z",
+            "--",
+            ":/",
+        ],
     )?;
     if files.is_empty() {
         return Ok(());
@@ -189,7 +197,15 @@ pub(super) fn protect_destination(
             let head = paths(&["ls-tree", "--full-tree", "-r", "--name-only", "-z", "HEAD"])?;
             let index = checkout_paths(
                 preview,
-                &["ls-files", "--cached", "--full-name", "-z", "--", ":/"],
+                &[
+                    "--no-literal-pathspecs",
+                    "ls-files",
+                    "--cached",
+                    "--full-name",
+                    "-z",
+                    "--",
+                    ":/",
+                ],
             )?;
             // A move can carry a path introduced by either side, a previous
             // move or a staged resolution. Don't project chains of renames.

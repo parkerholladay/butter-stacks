@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) const COMMANDS: [&str; 17] = [
+pub(super) const COMMANDS: [&str; 18] = [
     "init",
     "create",
     "track",
@@ -11,6 +11,7 @@ pub(super) const COMMANDS: [&str; 17] = [
     "down",
     "top",
     "bottom",
+    "modify",
     "restack",
     "sync",
     "continue",
@@ -39,6 +40,30 @@ fn create_help_explains_short_cluster_messages() {
     assert!(help.contains("-am \"Add API\""));
     assert!(help.contains("-um"));
     assert!(help.contains("separate argument"));
+}
+
+#[test]
+fn modify_help_explains_commit_and_replay_choices() {
+    let f = Fixture::new();
+
+    let page = get_help(&f, &["help", "modify"]);
+
+    for text in [
+        "Amend",
+        "descendants",
+        "--commit",
+        "--message",
+        "--no-edit",
+        "--edit",
+        "--all",
+        "--update",
+        "-cam",
+        "non-interactive",
+        "bs continue",
+        "bs abort",
+    ] {
+        assert!(page.contains(text), "{text}: {page}");
+    }
 }
 
 #[test]
@@ -82,6 +107,7 @@ fn distinguishes_the_quick_reference_from_the_full_index() {
         "bs switch [<branch>]",
         "up",
         "down",
+        "bs modify",
         "restack",
         "sync",
         "submit",
@@ -154,7 +180,7 @@ fn lists_preview_only_on_supported_command_forms() {
         let page = get_help(&f, &["help", command]);
         let supports_preview = matches!(
             command,
-            "create" | "track" | "untrack" | "restack" | "sync" | "submit"
+            "create" | "track" | "untrack" | "modify" | "restack" | "sync" | "submit"
         );
         for usage in page.lines().take_while(|line| !line.is_empty()) {
             let usage = usage.trim().trim_start_matches("Usage: ");

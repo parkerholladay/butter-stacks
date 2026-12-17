@@ -19,6 +19,8 @@ mod forks;
 mod global_options;
 #[path = "cli/help.rs"]
 mod help;
+#[path = "cli/modify.rs"]
+mod modify;
 #[path = "cli/repair.rs"]
 mod repair;
 #[path = "cli/restack.rs"]

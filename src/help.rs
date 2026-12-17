@@ -20,6 +20,7 @@ Explore
   bs top / bs bottom           Jump to a tip or the first branch above trunk
 
 Update and publish
+  bs modify                    Amend this branch and restack its descendants
   bs restack                   Rebase branches onto their parents
   bs sync                      Update trunk and reconcile landed changes
   bs submit                    Publish GitHub PRs through the current branch
@@ -177,6 +178,34 @@ fork in a terminal or name it with --stack (trunk only).",
         "Update and recover",
         &[
             Command {
+                name: "modify",
+                arguments: &[
+                    "[-c|--commit] [-a|--all | -u|--update] [-m|--message <message> | -n|--no-edit | --edit] [--dry-run]",
+                ],
+                purpose: "Amend the current tracked branch and restack only its descendants.",
+                details: "Amend the last commit, even for a message-only change. On a branch
+with no commits of its own, use --commit. Trunk cannot be modified.
+
+  -c, --commit       Make a new commit instead. Requires staged changes.
+  -a, --all          Stage all changes, including new non-ignored files.
+  -u, --update       Stage tracked changes only, including deletions.
+  -m, --message <message>  Supply the commit message.
+  -n, --no-edit      Keep the existing message when amending.
+  --edit             Open the Git editor when amending (interactive default).
+  --dry-run          Preview staging, commit and replay without writing.
+                     No message, editor or hooks needed.
+
+In a terminal, choose staging if needed and use the Git editor by default.
+In non-interactive mode, staging defaults to the current index. Supply -m
+or, for an amend, -n. Combine short flags with m last and a separate message.
+
+If tracked edits remain, the commit stays but descendant replay stops.
+Commit or stash the edits before running bs restack (which includes ancestors).
+For rebase conflicts, resolve and stage, then use bs continue, or use
+bs abort to cancel only the current rebase.",
+                examples: "bs modify --dry-run\n  bs modify -n\n  bs modify -cam \"Add validation\"",
+            },
+            Command {
                 name: "restack",
                 arguments: &["[--stack <root-branch>] [--dry-run]"],
                 purpose: "Rebase branches onto their saved parents.",
@@ -206,7 +235,7 @@ branches. From trunk only, --stack is required to select a stack root.
             Command {
                 name: "continue",
                 arguments: &[],
-                purpose: "Resume a stopped restack or sync.",
+                purpose: "Resume a rebase stopped during modify, restack or sync.",
                 details: "Resolve conflicts and stage the resolutions with git add first.",
                 examples: "git add api.rs\n  bs continue",
             },
@@ -214,7 +243,7 @@ branches. From trunk only, --stack is required to select a stack root.
                 name: "abort",
                 arguments: &[],
                 purpose: "Cancel only the current restack rebase.",
-                details: "Earlier completed steps of restack or sync are not rolled back.",
+                details: "The modify commit and earlier completed replay steps are not rolled back.",
                 examples: "bs abort",
             },
         ],

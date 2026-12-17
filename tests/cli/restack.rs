@@ -447,7 +447,7 @@ fn color_treats_unavailable_index_evidence_as_uncertain_on_the_initial_stop() {
     commit(&f, "shared", "upstream");
     git(&f, &["switch", "topic"]);
     f.wrap_git(
-        r#"if [ "$1 $2" = "ls-files --unmerged" ]; then
+        r#"if [ "$1 $2" = "ls-files --unmerged" ] || [ "$1 $2 ${3-}" = "--no-literal-pathspecs ls-files --unmerged" ]; then
     echo 'verification unavailable' >&2
     exit 1
 fi"#,
@@ -482,8 +482,8 @@ fn color_verifies_successive_conflicts_outside_the_current_directory() {
     commit_bytes("different");
     git(&f, &["switch", "topic"]);
     f.wrap_git(
-        r#"case "$1 $2" in
-    'rev-parse --verify'|'ls-files --unmerged') echo "$*" >> "$HOME/calls";;
+        r#"case "$1 $2 ${3-}" in
+    'rev-parse --verify '*|'ls-files --unmerged '*|'--no-literal-pathspecs ls-files --unmerged') echo "$*" >> "$HOME/calls";;
 esac"#,
     );
     let run = |args: &[&str]| {

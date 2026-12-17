@@ -3,12 +3,25 @@ use super::{Edge, StackState, nav, short, stack::Inspection};
 pub(super) struct Scope<'a> {
     pub branch: &'a str,
     pub landed: Option<&'a str>,
-    // Empty for a branch-relative restack. Sync can leave multiple roots.
+    pub descendants_only: bool,
+    // Sync can leave multiple roots.
     pub roots: Vec<String>,
 }
 
 impl<'a> Scope<'a> {
+    pub fn descendants(branch: &'a str) -> Self {
+        Self {
+            branch,
+            landed: None,
+            roots: Vec::new(),
+            descendants_only: true,
+        }
+    }
+
     pub fn edges<'s>(&self, state: &'s StackState) -> Vec<&'s Edge> {
+        if self.descendants_only {
+            return state.subtree(self.branch).into_iter().skip(1).collect();
+        }
         if self.roots.is_empty() {
             return state.relative(self.branch);
         }
@@ -19,6 +32,16 @@ impl<'a> Scope<'a> {
     }
 
     pub fn rerun(&self, state: &StackState, remaining: &[&Edge]) -> crate::Diagnostic {
+        if self.descendants_only {
+            return crate::Diagnostic::advice("After handling any active rebase, run ")
+                .command(format!(
+                    "git switch {}",
+                    nav::bash_quote(short(self.branch))
+                ))
+                .text(" then ")
+                .command("bs restack")
+                .text(" (also checks and may restack ancestors).");
+        }
         let advice = crate::Diagnostic::advice("After handling any active rebase, retry ");
         if self.roots.is_empty() {
             return advice
@@ -57,16 +80,29 @@ impl<'a> Scope<'a> {
             "{}\n{}\n{index}\n{}\n",
             self.branch,
             self.landed.unwrap_or_default(),
-            self.roots.join("\t")
+            if self.descendants_only {
+                "descendants".into()
+            } else {
+                self.roots.join("\t")
+            }
         );
-        for edge in self.edges(state) {
+        let snapshot = if self.descendants_only {
+            state.subtree(self.branch)
+        } else {
+            self.edges(state)
+        };
+        for edge in snapshot {
             saved.push_str(&format!(
                 "{}\t{}\t{}\t{}\t{}\n",
                 edge.child,
                 edge.parent,
                 edge.cutoff,
                 inspection.tips[&edge.child].oid,
-                inspection.tips[&edge.parent].oid
+                if self.descendants_only && edge.child == self.branch {
+                    ""
+                } else {
+                    &inspection.tips[&edge.parent].oid
+                }
             ));
         }
         saved
@@ -77,18 +113,119 @@ impl<'a> Scope<'a> {
         let branch = lines.next()?;
         let landed = lines.next()?;
         let index = lines.next()?.parse().ok()?;
-        let roots = lines
-            .next()?
+        let selection = lines.next()?;
+        if selection == "descendants" {
+            return landed
+                .is_empty()
+                .then(|| (Self::descendants(branch), index));
+        }
+        let roots: Vec<_> = selection
             .split_terminator('\t')
             .map(str::to_owned)
             .collect();
+        if roots.iter().any(|root| !root.starts_with("refs/heads/")) {
+            return None;
+        }
         Some((
             Self {
                 branch,
+                descendants_only: false,
                 landed: (!landed.is_empty()).then_some(landed),
                 roots,
             },
             index,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stack() -> StackState {
+        let edges = [
+            ("api", "main"),
+            ("mobile", "api"),
+            ("ui", "web"),
+            ("web", "api"),
+            ("widget", "ui"),
+            ("www", "web"),
+        ]
+        .map(|(child, parent)| Edge {
+            child: format!("refs/heads/{child}"),
+            parent: format!("refs/heads/{parent}"),
+            cutoff: "old".into(),
+        });
+        StackState {
+            trunk: "refs/heads/main".into(),
+            edges: edges.into(),
+        }
+    }
+
+    #[test]
+    fn modify_resume_only_visits_descendants_in_parent_first_order() {
+        let state = stack();
+        let (scope, index) = Scope::parse("refs/heads/web\n\n1\ndescendants\n").unwrap();
+
+        let children: Vec<_> = scope
+            .edges(&state)
+            .iter()
+            .map(|e| short(&e.child))
+            .collect();
+
+        assert_eq!(children, ["ui", "widget", "www"]);
+        assert_eq!(children[index], "widget");
+    }
+
+    #[test]
+    fn modify_scope_rejects_landed_or_mixed_markers() {
+        assert!(Scope::parse("refs/heads/web\nabc\n0\ndescendants\n").is_none());
+        assert!(Scope::parse("refs/heads/web\n\n0\ndescendants\trefs/heads/api\n").is_none());
+    }
+
+    #[test]
+    fn modify_marker_checks_the_modified_branch_but_not_its_sibling() {
+        let state = stack();
+        let mut inspection = Inspection {
+            tips: state
+                .edges
+                .iter()
+                .flat_map(|edge| [&edge.child, &edge.parent])
+                .map(|name| {
+                    (
+                        name.clone(),
+                        crate::git::BranchTip {
+                            reference: name.clone(),
+                            oid: "original".into(),
+                        },
+                    )
+                })
+                .collect(),
+            stale: Default::default(),
+        };
+        let saved = Scope::descendants("refs/heads/web").marker(&state, &inspection, 1);
+
+        let (scope, index) = Scope::parse(&saved).unwrap();
+        inspection.tips.get_mut("refs/heads/mobile").unwrap().oid = "moved".into();
+        let sibling_moved = scope.marker(&state, &inspection, index);
+        inspection.tips.get_mut("refs/heads/web").unwrap().oid = "moved".into();
+        let branch_moved = scope.marker(&state, &inspection, index);
+
+        assert_eq!(saved, sibling_moved);
+        assert_ne!(saved, branch_moved);
+    }
+
+    #[test]
+    fn existing_relative_marker_keeps_ancestry() {
+        let state = stack();
+        let (scope, _) = Scope::parse("refs/heads/web\n\n0\n\n").unwrap();
+
+        let children: Vec<_> = scope
+            .edges(&state)
+            .iter()
+            .map(|e| short(&e.child))
+            .collect();
+
+        assert_eq!(children, ["api", "web", "ui", "widget", "www"]);
     }
 }

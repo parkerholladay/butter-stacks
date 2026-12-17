@@ -15,6 +15,14 @@ use crate::{
 };
 
 const METADATA_LOCK: &str = "butter-stacks.lock";
+const UNMERGED_INDEX: &[&str] = &[
+    "--no-literal-pathspecs",
+    "ls-files",
+    "--unmerged",
+    "-z",
+    "--",
+    ":/",
+];
 const MESSAGE_REQUIRED: &str = "staged changes require -m <message> in non-interactive mode";
 
 #[derive(Default)]
@@ -156,28 +164,12 @@ pub(super) fn create(options: Options, invocation: &mut crate::Invocation) -> Cl
         None
     };
     let message = options.message.as_deref();
-    let stage_selection = if options.stage_all {
-        Some(StageSelection::All)
-    } else if options.stage_update {
-        Some(StageSelection::Update)
-    } else if interactive && has_worktree_changes(preview.as_ref())? {
-        let choices = vec![
-            "Keep current staging",
-            "Stage tracked changes",
-            "Stage all changes",
-        ];
-        match invocation
-            .select("Choose changes to commit", choices)
-            .prompt()
-        {
-            Ok("Stage tracked changes") => Some(StageSelection::Update),
-            Ok("Stage all changes") => Some(StageSelection::All),
-            Ok(_) => None,
-            Err(error) => return Err(error.into()),
-        }
-    } else {
-        None
-    };
+    let stage_selection = select_staging(
+        options.stage_all,
+        options.stage_update,
+        preview.as_ref(),
+        invocation,
+    )?;
 
     state.edges.push(context.proposed_edge());
     state
@@ -211,9 +203,39 @@ pub(super) fn create(options: Options, invocation: &mut crate::Invocation) -> Cl
 }
 
 #[derive(Clone, Copy)]
-enum StageSelection {
+pub(super) enum StageSelection {
     All,
     Update,
+}
+
+pub(super) fn select_staging(
+    all: bool,
+    update: bool,
+    preview: Option<&CheckoutPreview>,
+    invocation: &crate::Invocation,
+) -> CliResult<Option<StageSelection>> {
+    if all {
+        return Ok(Some(StageSelection::All));
+    }
+    if update {
+        return Ok(Some(StageSelection::Update));
+    }
+    if !invocation.is_interactive() || !has_worktree_changes(preview)? {
+        return Ok(None);
+    }
+    let choices = vec![
+        "Keep current staging",
+        "Stage tracked changes",
+        "Stage all changes",
+    ];
+    let choice = invocation
+        .select("Choose changes to commit", choices)
+        .prompt()?;
+    Ok(match choice {
+        "Stage tracked changes" => Some(StageSelection::Update),
+        "Stage all changes" => Some(StageSelection::All),
+        _ => None,
+    })
 }
 
 impl StageSelection {
@@ -352,7 +374,7 @@ fn validate_parent(state: &StackState, parent: &str) -> CliResult<()> {
 fn ensure_no_operation() -> CliResult<()> {
     let git_dir = git_path(&["rev-parse", "--path-format=absolute", "--git-dir"])?;
     ensure_no_operation_at(&git_dir)?;
-    let unmerged = crate::git::run_git_output(&["ls-files", "--unmerged"])?;
+    let unmerged = crate::git::run_git_output(UNMERGED_INDEX)?;
     if !unmerged.status.success() {
         return Err("could not inspect Git index".into());
     }
@@ -574,7 +596,18 @@ fn staged_diff<'a>(base: &'a str, format: &'static str) -> [&'a str; 9] {
     ]
 }
 
-fn index_has_changes(index: &Path, parent: &str, no_fsmonitor: bool) -> CliResult<bool> {
+pub(super) fn check_live_index() -> CliResult<PathBuf> {
+    let index = snapshot_index()?.path;
+    if index.with_extension("lock").exists() {
+        return Err(warning("Git index lock exists").inspect("git status"));
+    }
+    if index_has_unmerged(&index)? {
+        return Err(warning("unmerged index entries").inspect("git status"));
+    }
+    Ok(index)
+}
+
+pub(super) fn index_has_changes(index: &Path, parent: &str, no_fsmonitor: bool) -> CliResult<bool> {
     let args = staged_diff(parent, "--quiet");
     let output = run_index_read(index, &args, no_fsmonitor, no_fsmonitor)
         .map_err(|error| format!("could not inspect staged index: {error}"))?;
@@ -586,7 +619,7 @@ fn index_has_changes(index: &Path, parent: &str, no_fsmonitor: bool) -> CliResul
 }
 
 fn index_has_unmerged(index: &Path) -> CliResult<bool> {
-    let output = run_index_read(index, &["ls-files", "--unmerged"], true, true)
+    let output = run_index_read(index, UNMERGED_INDEX, true, true)
         .map_err(|error| format!("could not inspect preview index conflicts: {error}"))?;
     if !output.status.success() {
         return Err(failure("could not inspect preview index conflicts").stderr(&output.stderr));
@@ -653,7 +686,11 @@ fn has_worktree_changes(preview: Option<&CheckoutPreview>) -> Result<bool, Strin
     Ok(false)
 }
 
-fn run_add(selection: StageSelection, parent_ref: &str, parent_oid: &str) -> CliResult<()> {
+pub(super) fn run_add(
+    selection: StageSelection,
+    parent_ref: &str,
+    parent_oid: &str,
+) -> CliResult<()> {
     let root = git_path(&["rev-parse", "--show-toplevel"])?;
     validate_attached_source(parent_ref, parent_oid)?;
     let output = safe_git_command()
@@ -682,7 +719,15 @@ impl CheckoutPreview {
     pub(super) fn current(warnings: crate::terminal::Color) -> CliResult<Self> {
         let (common, _) = crate::stack::get_state_paths()?;
         let head = git(&["rev-parse", "--verify", "HEAD^{commit}"])?;
-        let mut preview = Self::new(&snapshot_index()?, &common, head.trim(), warnings)?;
+        Self::for_tip(&common, head.trim(), warnings)
+    }
+
+    pub(super) fn for_tip(
+        common: &Path,
+        tip: &str,
+        warnings: crate::terminal::Color,
+    ) -> CliResult<Self> {
+        let mut preview = Self::new(&snapshot_index()?, common, tip, warnings)?;
         preview.guard_worktree()?;
         Ok(preview)
     }
@@ -736,7 +781,7 @@ impl CheckoutPreview {
             repo,
             settings: Self::staging_settings()?,
         };
-        if !preview.paths(&["ls-files", "--unmerged", "-z"])?.is_empty() {
+        if !preview.paths(UNMERGED_INDEX)?.is_empty() {
             return Err(warning("cannot preview with unmerged index entries"));
         }
         Ok(preview)
@@ -909,20 +954,7 @@ impl CheckoutPreview {
         if current_ref()? != context.parent_ref {
             return Err("HEAD changed during preview".into());
         }
-        let staged = selection.map(|mode| self.stage_changes(mode)).transpose()?;
-        let changes = self.run(&staged_diff(context.parent_oid, "--name-only"))?;
-        if let Some(staged) = staged {
-            if staged.is_empty() {
-                println!("No staging changes.");
-            } else {
-                println!("{}:", color.bold("Would stage"));
-                for file in staged.lines() {
-                    println!("  {file}");
-                }
-            }
-        } else {
-            println!("{} current staging.", color.bold("Would keep"));
-        }
+        let changes = self.preview_staging(selection, context.parent_oid, color)?;
         if changes.is_empty() {
             println!("No commit; would use the parent tip.");
         } else {
@@ -943,6 +975,33 @@ impl CheckoutPreview {
             context.parent_oid
         );
         Ok(())
+    }
+
+    pub(super) fn preview_staging(
+        &self,
+        selection: Option<StageSelection>,
+        tip: &str,
+        color: crate::terminal::Color,
+    ) -> CliResult<String> {
+        let staged = selection.map(|mode| self.stage_changes(mode)).transpose()?;
+        let changes = self.staged_files(tip)?;
+        if let Some(staged) = staged {
+            if staged.is_empty() {
+                println!("No staging changes.");
+            } else {
+                println!("{}:", color.bold("Would stage"));
+                for file in staged.lines() {
+                    println!("  {file}");
+                }
+            }
+        } else {
+            println!("{} current staging.", color.bold("Would keep"));
+        }
+        Ok(changes)
+    }
+
+    pub(super) fn staged_files(&self, base: &str) -> CliResult<String> {
+        self.run(&staged_diff(base, "--name-only"))
     }
 }
 

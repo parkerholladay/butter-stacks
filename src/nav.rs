@@ -352,6 +352,14 @@ pub(super) fn switch_for_update(
 }
 
 pub(super) fn switch_to_branch(reference: &str, invocation: &crate::Invocation) -> CliResult<()> {
+    switch_with_confirmation(reference, invocation, || Ok(()))
+}
+
+pub(super) fn switch_with_confirmation(
+    reference: &str,
+    invocation: &crate::Invocation,
+    confirm: impl FnOnce() -> CliResult<()>,
+) -> CliResult<()> {
     let name = reference.strip_prefix("refs/heads/").unwrap_or(reference);
     if matches!(name, "-" | "@") {
         return Err(warning(format!(
@@ -373,6 +381,7 @@ pub(super) fn switch_to_branch(reference: &str, invocation: &crate::Invocation) 
         name,
     ])?;
     if output.status.success() {
+        confirm()?;
         invocation.status(format_args!(
             "switched to {}",
             escape_bytes(name.as_bytes())
