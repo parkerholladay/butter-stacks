@@ -56,6 +56,16 @@ fn distinguishes_the_quick_reference_from_the_full_index() {
     assert!(quick.starts_with("Usage: bs "));
     assert!(quick.contains("global options"));
     assert!(full.contains("Global options"));
+    for policy in [
+        "colors and bold text",
+        "PR links",
+        "external programs",
+        "nonempty TERM",
+        "dumb",
+        "empty NO_COLOR disables prompt colors",
+    ] {
+        assert!(full.contains(policy), "{policy}");
+    }
     assert!(full.contains("quick reference"));
     assert!(
         !quick

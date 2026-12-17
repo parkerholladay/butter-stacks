@@ -5,6 +5,8 @@ use std::{
     process::{Command, ExitStatus, Output, Stdio},
 };
 
+use crate::{CliResult, Diagnostic, failure, warning};
+
 type GitResult<T> = Result<T, String>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,15 +34,16 @@ const INHERITED_SELECTORS: [&str; 16] = [
     "GIT_CONFIG_COUNT",
 ];
 
-pub(super) fn run_git(args: &[&str]) -> Result<String, String> {
+pub(super) fn run_git(args: &[&str]) -> CliResult<String> {
     let output = run_git_output(args)?;
     if !output.status.success() {
-        return Err(format!(
-            "Git command failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
+        return Err(failure("Git command failed").stderr(&output.stderr));
     }
-    String::from_utf8(output.stdout).map_err(|error| format!("Git returned invalid text: {error}"))
+    decode_stdout(output.stdout)
+}
+
+pub(super) fn decode_stdout(bytes: Vec<u8>) -> CliResult<String> {
+    String::from_utf8(bytes).map_err(|error| failure(format!("Git returned invalid text: {error}")))
 }
 
 pub(super) fn run_git_output(args: &[&str]) -> Result<GitOutput, String> {
@@ -86,10 +89,11 @@ fn sanitized_command(cwd: Option<&Path>, args: &[&str]) -> Command {
 pub(super) struct PreviewRepo {
     root: PathBuf,
     dir: PathBuf,
+    warnings: crate::terminal::Color,
 }
 
 impl PreviewRepo {
-    pub(super) fn new() -> GitResult<Self> {
+    pub(super) fn new(warnings: crate::terminal::Color) -> CliResult<Self> {
         let root = PathBuf::from(strip_line_ending(&run_git(&[
             "rev-parse",
             "--show-toplevel",
@@ -101,10 +105,13 @@ impl PreviewRepo {
             .canonicalize()
             .map_err(|e| e.to_string())?;
         if parent.starts_with(&root) || parent.starts_with(common) {
-            return Err("set a temporary directory outside the repository for preview".into());
+            return Err(warning(
+                "set a temporary directory outside the repository for preview",
+            ));
         }
         let repo = Self {
             root,
+            warnings,
             dir: create_preview_dir(&parent)?,
         };
         let init = repo
@@ -118,10 +125,7 @@ impl PreviewRepo {
             .output()
             .map_err(|e| e.to_string())?;
         if !init.status.success() {
-            return Err(format!(
-                "cannot initialize preview: {}",
-                String::from_utf8_lossy(&init.stderr).trim()
-            ));
+            return Err(failure("cannot initialize preview").stderr(&init.stderr));
         }
         let objects = common.join("objects");
         let objects = objects.to_str().ok_or("invalid object directory")?;
@@ -153,18 +157,20 @@ impl PreviewRepo {
 
 impl Drop for PreviewRepo {
     fn drop(&mut self) {
-        remove_preview(&self.dir, &mut std::io::stderr());
+        remove_preview(&self.dir, &mut std::io::stderr(), self.warnings);
     }
 }
 
-fn remove_preview(dir: &Path, warnings: &mut impl Write) {
+fn remove_preview(dir: &Path, warnings: &mut impl Write, color: crate::terminal::Color) {
     if let Err(error) = fs::remove_dir_all(dir)
         && error.kind() != std::io::ErrorKind::NotFound
     {
         let _ = writeln!(
             warnings,
-            "bs: warning: cannot remove preview directory {}: {error}",
-            dir.display()
+            "{}",
+            warning("warning: cannot remove preview directory")
+                .text(format!(" {}: {error}", dir.display()))
+                .report(color)
         );
     }
 }
@@ -181,15 +187,24 @@ mod cleanup_tests {
         let reason = fs::remove_dir_all(&file).unwrap_err().to_string();
         let mut warnings = Vec::new();
 
-        remove_preview(&file, &mut warnings);
-        remove_preview(&dir, &mut warnings);
-        remove_preview(&dir, &mut warnings);
+        let mut colored = Vec::new();
+        remove_preview(&file, &mut colored, crate::terminal::Color(true));
+        for path in [&file, &dir, &dir] {
+            remove_preview(path, &mut warnings, crate::terminal::Color(false));
+        }
 
         assert!(!dir.exists());
         let warning = String::from_utf8(warnings).unwrap();
         assert_eq!(warning.lines().count(), 1);
         assert!(warning.contains(&file.display().to_string()));
         assert!(warning.contains(&reason));
+        assert_eq!(
+            String::from_utf8(colored).unwrap(),
+            format!(
+                "\x1b[33mbs:\x1b[0m \x1b[33mwarning: cannot remove preview directory\x1b[0m {}: {reason}\n",
+                file.display()
+            )
+        );
     }
 }
 
@@ -211,30 +226,33 @@ fn create_preview_dir(parent: &Path) -> GitResult<PathBuf> {
     Err("cannot allocate preview directory".into())
 }
 
-pub(super) fn require_supported_version() -> Result<(), String> {
+pub(super) fn require_supported_version() -> CliResult<()> {
     let output = run_git_output(&["--version"]).map_err(|error| {
-        format!(
-            "Git 2.39 or newer is required; {error}. Install Git 2.39+ and ensure it is on PATH"
-        )
+        warning("Git 2.39 or newer is required").text(format!(
+            "; {error}. Install Git 2.39+ and ensure it is on PATH"
+        ))
     })?;
     if !output.status.success() {
-        return Err(format!(
-            "could not determine Git version (exit {}): {}; install Git 2.39+ and ensure it is on PATH",
-            output.status,
+        return Err(failure(format!(
+            "could not determine Git version (exit {})",
+            output.status
+        ))
+        .text(format!(
+            ": {}; install Git 2.39+ and ensure it is on PATH",
             escape_output(&output.stderr)
-        ));
+        )));
     }
     let version = String::from_utf8_lossy(&output.stdout);
     match parse_git_version(&version) {
         Some(_) if supports_git_version(&version) => Ok(()),
-        Some(_) => Err(format!(
-            "Git 2.39 or newer is required (detected {}); upgrade Git or adjust PATH to select Git 2.39+",
+        Some(_) => Err(warning("Git 2.39 or newer is required").text(format!(
+            " (detected {}); upgrade Git or adjust PATH to select Git 2.39+",
             escape_output(output.stdout.trim_ascii())
-        )),
-        None => Err(format!(
-            "could not determine Git version from `{}`; install Git 2.39+ and ensure it is on PATH",
+        ))),
+        None => Err(failure("could not determine Git version").text(format!(
+            " from `{}`; install Git 2.39+ and ensure it is on PATH",
             escape_output(output.stdout.trim_ascii())
-        )),
+        ))),
     }
 }
 
@@ -276,7 +294,7 @@ fn supports_git_version(value: &str) -> bool {
     parse_git_version(value).is_some_and(|version| version >= (2, 39))
 }
 
-pub(super) fn is_ancestor(ancestor_oid: &str, descendant_oid: &str) -> GitResult<bool> {
+pub(super) fn is_ancestor(ancestor_oid: &str, descendant_oid: &str) -> CliResult<bool> {
     let output = run_git_output(&["merge-base", "--is-ancestor", ancestor_oid, descendant_oid])?;
     if output.stderr.is_empty() && output.stdout.is_empty() {
         match output.status.code() {
@@ -285,13 +303,10 @@ pub(super) fn is_ancestor(ancestor_oid: &str, descendant_oid: &str) -> GitResult
             _ => {}
         }
     }
-    Err(format!(
-        "could not check local commit ancestry: {}",
-        String::from_utf8_lossy(&output.stderr).trim()
-    ))
+    Err(failure("could not check local commit ancestry").stderr(&output.stderr))
 }
 
-pub(super) fn has_cutoff_commit(oid: &str) -> GitResult<bool> {
+pub(super) fn has_cutoff_commit(oid: &str) -> CliResult<bool> {
     // Unlike cat-file -t, batch-check reports absence separately from command failure.
     let mut child = git_command(None, &["cat-file", "--batch-check=%(objecttype)"])
         .stdin(Stdio::piped())
@@ -304,39 +319,42 @@ pub(super) fn has_cutoff_commit(oid: &str) -> GitResult<bool> {
         .wait_with_output()
         .map_err(|error| error.to_string())?;
     if sent.is_err() || !output.status.success() || !output.stderr.is_empty() {
-        return Err(format!(
-            "could not inspect cutoff `{oid}`: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
+        return Err(failure(format!("could not inspect cutoff `{oid}`")).stderr(&output.stderr));
     }
     match output.stdout.as_slice() {
         b"commit\n" => Ok(true),
         line if line == format!("{oid} missing\n").as_bytes() => Ok(false),
-        _ => Err(format!("object `{oid}` is not a commit")),
+        _ => Err(format!("object `{oid}` is not a commit").into()),
     }
 }
 
-pub(super) fn resolve_branch(name: &str) -> GitResult<BranchTip> {
+pub(super) fn resolve_branch(name: &str) -> CliResult<BranchTip> {
     resolve_reference(&format!("refs/heads/{name}"))
 }
 
-pub(super) fn resolve_reference(reference: &str) -> GitResult<BranchTip> {
+pub(super) fn resolve_track_input(name: &str) -> CliResult<BranchTip> {
+    let reference = format!("refs/heads/{name}");
+    validate_reference_name(&reference)?;
+    read_tip(&reference, Lookup::ExplicitTrack)
+}
+
+pub(super) fn resolve_reference(reference: &str) -> CliResult<BranchTip> {
     validate_reference_name(reference)?;
-    read_tip(reference)
+    read_tip(reference, Lookup::Normal)
 }
 
 pub(super) fn lookup_local(
     common: &std::path::Path,
     reference: &str,
-) -> GitResult<Option<BranchTip>> {
+) -> CliResult<Option<BranchTip>> {
     validate_reference_name(reference)
         .map_err(|_| "malformed tracked stacks metadata: invalid local branch name".to_owned())?;
     // Git can resolve a filesystem symlink as a direct branch or report it absent.
     let has_loose_ref = match std::fs::symlink_metadata(common.join(reference)) {
         Ok(entry) if entry.is_symlink() => {
-            return Err(format!(
+            return Err(warning(format!(
                 "expected a direct branch, found symbolic link `{reference}`"
-            ));
+            )));
         }
         Ok(entry) => !entry.is_dir(),
         Err(e)
@@ -347,35 +365,53 @@ pub(super) fn lookup_local(
         {
             false
         }
-        Err(e) => return Err(format!("cannot inspect local branch `{reference}`: {e}")),
+        Err(e) => {
+            return Err(failure(format!("cannot inspect local branch `{reference}`")).detail(e));
+        }
     };
     // Quiet verification alone also misses dangling symrefs and broken loose refs.
     if crate::nav::is_symbolic_branch(reference)? {
-        return Err(format!(
+        return Err(warning(format!(
             "expected a direct branch, found symbolic ref `{reference}`"
-        ));
+        )));
     }
     let output = run_git_output(&["show-ref", "--verify", "--quiet", reference])?;
     if !output.stdout.is_empty() || !output.stderr.is_empty() {
-        return Err(format!("could not check local branch `{reference}`"));
+        return Err(format!("could not check local branch `{reference}`").into());
     }
     match output.status.code() {
-        Some(0) => read_tip(reference).map(Some),
+        Some(0) => read_tip(reference, Lookup::Normal).map(Some),
         Some(1) if !has_loose_ref => Ok(None),
-        _ => Err(format!("could not check local branch `{reference}`")),
+        _ => Err(format!("could not check local branch `{reference}`").into()),
     }
 }
 
-fn read_tip(reference: &str) -> GitResult<BranchTip> {
+enum Lookup {
+    Normal,
+    ExplicitTrack,
+}
+
+fn read_tip(reference: &str, lookup: Lookup) -> CliResult<BranchTip> {
     let output = run_git_output(&["show-ref", "--verify", "--hash", reference])?;
     if !output.status.success() {
         if output.status.code() == Some(1) {
-            return Err(format!("local branch `{reference}` does not exist"));
+            return Err(warning(format!(
+                "local branch `{reference}` does not exist"
+            )));
         }
-        return Err(format!(
-            "could not resolve local branch `{reference}`: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
+        // show-ref --hash exits 128 for both absent and broken refs.
+        let is_missing = matches!(lookup, Lookup::ExplicitTrack)
+            && output.status.code() == Some(128)
+            && crate::stack::get_state_paths()
+                .and_then(|(common, _)| lookup_local(&common, reference))
+                .is_ok_and(|tip| tip.is_none());
+        let reason = format!("could not resolve local branch `{reference}`");
+        let diagnostic = if is_missing {
+            warning(reason)
+        } else {
+            failure(reason)
+        };
+        return Err(diagnostic.stderr(&output.stderr));
     }
     let oid = strip_line_ending(
         &String::from_utf8(output.stdout)
@@ -389,27 +425,31 @@ fn read_tip(reference: &str) -> GitResult<BranchTip> {
     })
 }
 
-fn validate_reference_name(reference: &str) -> GitResult<()> {
+pub(super) fn invalid_branch(name: &str) -> Diagnostic {
+    warning(format!("`{name}` is not a valid local branch name"))
+}
+
+fn validate_reference_name(reference: &str) -> CliResult<()> {
     if !reference.starts_with("refs/heads/") || reference.len() == "refs/heads/".len() {
-        return Err(format!("`{reference}` is not a valid local branch name"));
+        return Err(invalid_branch(reference));
     }
     let output = run_git_output(&["check-ref-format", reference])?;
     if !output.status.success() {
         if output.status.code() == Some(1) {
-            return Err(format!("`{reference}` is not a valid local branch name"));
+            return Err(invalid_branch(reference));
         }
-        return Err(format!(
-            "could not validate local branch `{reference}`: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
+        return Err(
+            failure(format!("could not validate local branch `{reference}`"))
+                .stderr(&output.stderr),
+        );
     }
     Ok(())
 }
 
-pub(super) fn ensure_commit(oid: &str) -> GitResult<()> {
+pub(super) fn ensure_commit(oid: &str) -> CliResult<()> {
     let object_type = run_git(&["cat-file", "-t", oid])?;
     if object_type.trim_end_matches(['\r', '\n']) != "commit" {
-        return Err(format!("object `{oid}` is not a commit"));
+        return Err(format!("object `{oid}` is not a commit").into());
     }
     Ok(())
 }

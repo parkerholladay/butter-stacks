@@ -3,8 +3,26 @@ use std::{
     path::PathBuf,
 };
 
+use crate::{CliResult, Diagnostic, failure, warning};
+
 type GitResult<T> = Result<T, String>;
 const STATE_FILE: &str = "butter-stacks";
+
+pub(super) fn untracked_branch() -> Diagnostic {
+    warning("switch to a tracked branch")
+        .text(" or run ")
+        .command("bs track")
+}
+
+pub(super) fn read_error(error: std::io::Error) -> Diagnostic {
+    let message = "cannot read stack metadata";
+    let reason = if error.kind() == std::io::ErrorKind::NotFound {
+        warning(message)
+    } else {
+        failure(message)
+    };
+    reason.detail(error).text("; check ").command("bs init")
+}
 
 #[derive(Clone, Debug)]
 pub(super) struct Edge {
@@ -72,17 +90,17 @@ pub(super) struct Inspection {
 }
 
 impl Inspection {
-    pub(super) fn require_fresh(&self) -> GitResult<()> {
+    pub(super) fn require_fresh(&self) -> CliResult<()> {
         if let Some(child) = self.stale.first() {
-            return Err(format!(
+            return Err(warning(format!(
                 "stale tracked stacks metadata: cutoff for `{child}` is missing or not reachable from its child"
-            ));
+            )));
         }
         Ok(())
     }
 }
 
-pub(super) fn get_state_paths() -> GitResult<(PathBuf, PathBuf)> {
+pub(super) fn get_state_paths() -> CliResult<(PathBuf, PathBuf)> {
     let common_dir =
         crate::git::run_git(&["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
     let common_dir = strip_line_ending(&common_dir);
@@ -138,14 +156,14 @@ fn is_local_ref(reference: &str) -> bool {
     reference.starts_with("refs/heads/") && reference != "refs/heads/"
 }
 
-pub(super) fn validate_state(state: &StackState) -> GitResult<()> {
+pub(super) fn validate_state(state: &StackState) -> CliResult<()> {
     inspect_state(state)?.require_fresh()
 }
 
-pub(super) fn inspect_state(state: &StackState) -> GitResult<Inspection> {
+pub(super) fn inspect_state(state: &StackState) -> CliResult<Inspection> {
     let inventory = inventory(state)?;
     if let Some(branch) = inventory.missing.first() {
-        return Err(format!("missing local branch `{branch}`; inspect `bs ls`"));
+        return Err(warning(format!("missing local branch `{branch}`")).inspect("bs ls"));
     }
     let stale = find_stale(state, &inventory.tips)?;
     Ok(Inspection {
@@ -160,23 +178,21 @@ pub(super) struct Inventory {
     pub(super) blockers: Vec<String>,
 }
 
-pub(super) fn inventory(state: &StackState) -> GitResult<Inventory> {
+pub(super) fn inventory(state: &StackState) -> CliResult<Inventory> {
     validate_graph(state)?;
     let format = crate::git::run_git(&["rev-parse", "--show-object-format=storage"])?;
     let oid_length = match strip_line_ending(&format) {
         "sha1" => 40,
         "sha256" => 64,
-        _ => return Err("unsupported Git object storage format".to_owned()),
+        _ => return Err("unsupported Git object storage format".into()),
     };
     let (common, _) = get_state_paths()?;
     let mut tips = HashMap::new();
     tips.insert(
         state.trunk.clone(),
         crate::git::lookup_local(&common, &state.trunk)?.ok_or_else(|| {
-            format!(
-                "missing local trunk `{}`; restore it from verified history",
-                state.trunk
-            )
+            warning(format!("missing local trunk `{}`", state.trunk))
+                .text("; restore it from verified history")
         })?,
     );
     let mut missing = Vec::new();
@@ -210,7 +226,7 @@ pub(super) fn inventory(state: &StackState) -> GitResult<Inventory> {
 pub(super) fn find_stale(
     state: &StackState,
     tips: &HashMap<String, crate::git::BranchTip>,
-) -> GitResult<BTreeSet<String>> {
+) -> CliResult<BTreeSet<String>> {
     let mut stale = BTreeSet::new();
     for edge in &state.edges {
         let Some(child) = tips.get(&edge.child) else {
@@ -232,18 +248,19 @@ pub(super) fn bullets(branches: &[String]) -> String {
         .collect()
 }
 
+pub(super) fn branch_warning(problem: &str, branches: &[String]) -> Diagnostic {
+    warning(problem).text("\n").text(bullets(branches))
+}
+
 pub(super) fn missing_advice(
     state: &StackState,
     inventory: &Inventory,
     occupied: &[Vec<u8>],
-) -> String {
+) -> Diagnostic {
     let in_use = |branch: &str| occupied.iter().any(|name| name == branch.as_bytes());
-    let mut message = String::new();
+    let mut message = warning("");
     if !inventory.blockers.is_empty() {
-        message.push_str(&format!(
-            "Live descendants block cleanup:\n{}",
-            bullets(&inventory.blockers)
-        ));
+        message = branch_warning("Live descendants block cleanup:", &inventory.blockers);
     }
     if let Some(held) = inventory
         .missing
@@ -252,24 +269,25 @@ pub(super) fn missing_advice(
         .find(|branch| in_use(branch))
     {
         let name = held.strip_prefix("refs/heads/").unwrap();
-        message.push_str(&format!(
+        return message.text(format!(
             "Restore missing branches from verified Git history or resolve the worktree conflict for `{name}` first."
         ));
-        return message;
     }
     if inventory.blockers.is_empty() {
-        return "Preview cleanup: bs untrack --missing --dry-run".into();
+        return message
+            .text("Preview cleanup: ")
+            .suggest("bs untrack --missing --dry-run");
     }
-    message.push_str("Restore missing branches from verified Git history.");
+    message = message.text("Restore missing branches from verified Git history.");
     if let Some(leaf) = inventory
         .blockers
         .iter()
         .find(|branch| state.children(branch).is_empty())
     {
         let name = crate::nav::bash_quote(leaf.strip_prefix("refs/heads/").unwrap());
-        message.push_str(&format!(
-            "\nOr deliberately untrack live leaves first: bs untrack --dry-run -- {name}"
-        ));
+        message = message
+            .text("\nOr deliberately untrack live leaves first: ")
+            .suggest(format!("bs untrack --dry-run -- {name}"));
     }
     message
 }

@@ -5,7 +5,7 @@ use std::{
 };
 
 use super::{History, Result, git};
-use crate::create::CheckoutPreview;
+use crate::{Diagnostic, create::CheckoutPreview, failure, warning};
 
 pub(super) fn require_clean() -> Result<()> {
     check_clean(None)
@@ -25,7 +25,7 @@ pub(super) fn check_clean(preview: Option<&CheckoutPreview>) -> Result<()> {
     )?
     .is_empty()
     {
-        return Err("tracked changes; commit or stash them before restacking".into());
+        return Err(warning("tracked changes").text("; commit or stash them before restacking"));
     }
     Ok(())
 }
@@ -44,10 +44,9 @@ fn checkout_paths(preview: Option<&CheckoutPreview>, args: &[&str]) -> Result<Ve
 fn history_paths(history: History<'_>, args: &[&str]) -> Result<Vec<u8>> {
     let output = history.output(args)?;
     if !output.status.success() {
-        return Err(format!(
-            "cannot inspect checkout: {}",
-            String::from_utf8_lossy(&output.stderr)
-        ));
+        return Err(
+            failure("cannot inspect checkout").detail(String::from_utf8_lossy(&output.stderr))
+        );
     }
     Ok(output.stdout)
 }
@@ -74,14 +73,14 @@ pub(super) fn record_pause(dir: &Path) -> Result<()> {
     let head = git::run_git(&["rev-parse", "--verify", "HEAD"])?;
     fs::write(dir.join("butter-pause"), staged()?)
         .and_then(|()| fs::write(dir.join("butter-head"), head))
-        .map_err(|e| format!("cannot record paused paths: {e}. {}", super::RECOVERY))
+        .map_err(|e| super::recovery(failure("cannot record paused paths").detail(e)))
 }
 
 pub(super) fn protect_abort(dir: &Path) -> Result<()> {
     // Git's actual unmerged paths may differ from the patch after a rename.
     // Auto-staged paths are safe to discard only if their entries haven't changed.
     let saved = fs::read(dir.join("butter-pause"))
-        .map_err(|e| format!("cannot verify paused paths: {e}. {}", super::RECOVERY))?;
+        .map_err(|e| super::recovery(failure("cannot verify paused paths").detail(e)))?;
     let mut fields = filenames(&saved);
     let mut original = BTreeMap::new();
     while let Some(info) = fields.next() {
@@ -106,20 +105,23 @@ pub(super) fn protect_abort(dir: &Path) -> Result<()> {
     }
     for path in changed {
         if !original.get(path).is_some_and(|info| info.ends_with(b" U")) {
-            return Err(format!(
-                "aborting could discard changes to {}; inspect `git status` and save unrelated edits first",
+            return Err(warning(format!(
+                "aborting could discard changes to {}",
                 String::from_utf8_lossy(path)
-            ));
+            ))
+            .inspect("git status")
+            .text(" and save unrelated edits first"));
         }
     }
     Ok(())
 }
 
-fn collision(path: &[u8]) -> String {
-    format!(
-        "local file collision at {}; move local files aside and retry",
+fn collision(path: &[u8]) -> Diagnostic {
+    warning(format!(
+        "local file collision at {}",
         String::from_utf8_lossy(path)
-    )
+    ))
+    .text("; move local files aside and retry")
 }
 
 pub(super) fn protect_files(tree: &str, replay: Option<(&str, &str)>) -> Result<()> {

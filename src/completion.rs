@@ -1,4 +1,4 @@
-use crate::{create, git, help, stack, track};
+use crate::{CliResult, Diagnostic, create, failure, git, help, stack, track, warning};
 use std::{
     env, fs,
     io::{self, Read, Write},
@@ -8,11 +8,15 @@ use std::{
 
 const SHELLS: [&str; 4] = ["bash", "zsh", "fish", "powershell"];
 
-pub(super) fn run(args: &[String], invocation: &crate::Invocation) -> Result<(), String> {
-    const USAGE: &str = "Usage: bs completion <bash|zsh|fish|powershell> [--print]
+pub(super) fn run(args: &[String], invocation: &crate::Invocation) -> CliResult<()> {
+    let usage = || {
+        Diagnostic::usage("bs completion <bash|zsh|fish|powershell> [--print]").text(
+            "
 Install completion in .bashrc, .zshrc, fish/completions/bs.fish,
 or $PROFILE.CurrentUserAllHosts (PowerShell 7.3+).
-Use --print to output the script without changing any files.";
+Use --print to output the script without changing any files.",
+        )
+    };
     match args {
         [shell] if SHELLS.contains(&shell.as_str()) => install(shell, invocation)?,
         [shell, flag] if flag == "--print" => {
@@ -21,11 +25,11 @@ Use --print to output the script without changing any files.";
                 "zsh" => include_str!("completion.zsh"),
                 "fish" => include_str!("completion.fish"),
                 "powershell" => include_str!("completion.ps1"),
-                _ => return Err(USAGE.to_owned()),
+                _ => return Err(usage()),
             };
             print!("{script}");
         }
-        _ => return Err(USAGE.to_owned()),
+        _ => return Err(usage()),
     }
     Ok(())
 }
@@ -36,9 +40,10 @@ fn get_directory(variable: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-fn discover_powershell_profile() -> Result<PathBuf, String> {
-    const ERROR: &str =
-        "could not discover $PROFILE.CurrentUserAllHosts; ensure PowerShell 7.3+ (pwsh) is on PATH";
+fn discover_powershell_profile() -> CliResult<PathBuf> {
+    const ERROR: &str = "could not discover $PROFILE.CurrentUserAllHosts";
+    const ADVICE: &str = "; ensure PowerShell 7.3+ (pwsh) is on PATH";
+    let discovery_failure = || failure(ERROR).text(ADVICE);
     let output = Command::new("pwsh")
         .args([
             "-NoLogo",
@@ -48,21 +53,28 @@ fn discover_powershell_profile() -> Result<PathBuf, String> {
             "if ($PSVersionTable.PSVersion -lt '7.3.0') { exit 1 }; [Console]::Write($PROFILE.CurrentUserAllHosts)",
         ])
         .output()
-        .map_err(|error| format!("{ERROR}: {error}"))?;
-    let path = String::from_utf8(output.stdout).map_err(|_| ERROR)?;
+        .map_err(|error| {
+            if error.kind() == io::ErrorKind::NotFound {
+                warning(ERROR).text(ADVICE)
+            } else {
+                discovery_failure()
+            }
+            .detail(error)
+        })?;
+    let path = String::from_utf8(output.stdout).map_err(|_| discovery_failure())?;
     if !output.status.success()
         || path.contains(['\r', '\n', '\0'])
         || !Path::new(&path).is_absolute()
         || Path::new(&path).file_name().is_none()
     {
-        return Err(ERROR.to_owned());
+        return Err(discovery_failure());
     }
     Ok(path.into())
 }
 
-fn install(shell: &str, invocation: &crate::Invocation) -> Result<(), String> {
+fn install(shell: &str, invocation: &crate::Invocation) -> CliResult<()> {
     let home = || get_directory("HOME");
-    let missing = "set HOME to your home directory before installing shell completion";
+    let missing = warning("set HOME to your home directory before installing shell completion");
     let (name, rc, loader) = match shell {
         "bash" => (
             "Bash",
@@ -99,12 +111,14 @@ fn install(shell: &str, invocation: &crate::Invocation) -> Result<(), String> {
     } else {
         Ok(())
     };
-    let (target, added) = result.and_then(|()| append_loader(&rc, loader, shell == "powershell")).map_err(|error| {
-        format!(
-            "could not install completion in {}: {error}. Add `{loader}` to your {name} configuration manually.",
-            rc.display()
-        )
-    })?;
+    let (target, added) = result
+        .and_then(|()| append_loader(&rc, loader, shell == "powershell"))
+        .map_err(|error| {
+            failure(format!("could not install completion in {}", rc.display()))
+                .text(format!(": {error}. Add "))
+                .command(loader)
+                .text(format!(" to your {name} configuration manually."))
+        })?;
     let status = if added {
         "installed"
     } else {
@@ -185,7 +199,8 @@ pub(super) fn print_candidates(words: &[String]) {
     let Some((prefix, previous)) = words.split_last() else {
         return;
     };
-    let Ok((invocation, previous)) = crate::Invocation::parse(previous.to_vec()) else {
+    let mut invocation = crate::Invocation::default();
+    let Ok(previous) = invocation.parse(previous.to_vec()) else {
         return;
     };
     let mut options = Vec::new();
@@ -344,7 +359,7 @@ fn options_for_command(previous: &[String]) -> Option<Vec<&'static str>> {
     Some(flags)
 }
 
-fn branches(previous: &[String]) -> Result<Vec<String>, String> {
+fn branches(previous: &[String]) -> CliResult<Vec<String>> {
     match previous {
         [command, args @ ..] if command == "untrack" => {
             if !(args.is_empty()
@@ -435,7 +450,7 @@ fn branches(previous: &[String]) -> Result<Vec<String>, String> {
     }
 }
 
-fn local_names() -> Result<Vec<String>, String> {
+fn local_names() -> CliResult<Vec<String>> {
     Ok(
         git::run_git(&["for-each-ref", "--format=%(refname:strip=2)", "refs/heads"])?
             .lines()
@@ -444,7 +459,7 @@ fn local_names() -> Result<Vec<String>, String> {
     )
 }
 
-fn read_state() -> Result<Option<stack::StackState>, String> {
+fn read_state() -> CliResult<Option<stack::StackState>> {
     let (_, path) = stack::get_state_paths()?;
     match fs::read(path) {
         Ok(bytes) => {
@@ -453,6 +468,6 @@ fn read_state() -> Result<Option<stack::StackState>, String> {
             Ok(Some(state))
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error.to_string()),
+        Err(error) => Err(error.to_string().into()),
     }
 }

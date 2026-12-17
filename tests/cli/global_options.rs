@@ -164,6 +164,297 @@ fn quiet_commit_preserves_hook_output_and_message() {
 mod tty {
     use super::*;
 
+    #[test]
+    fn color_separates_untracked_branch_problems_from_explanations() {
+        let f = repair::setup();
+        repair::git(&f, &["switch", "-c", "other"]);
+
+        for (args, problem, advice) in [
+            (
+                &["create", "c", "--dry-run", "--no-interactive"][..],
+                "current branch is not tracked",
+                "create from the trunk or a tracked branch",
+            ),
+            (
+                &["down"],
+                "current branch `refs/heads/other` is not tracked",
+                "switch to a tracked branch",
+            ),
+        ] {
+            let error = f.terminal_error(args);
+
+            assert_eq!(
+                error,
+                format!("{}; {advice}\n", expected_problem(33, problem))
+            );
+            assert_eq!(strip_color(&error), repair::reject(&f, args));
+        }
+    }
+
+    #[test]
+    fn color_distinguishes_proposed_and_stored_tracking_cycles() {
+        let f = repair::setup();
+        repair::bs(&f, &["create", "a"]);
+        repair::bs(&f, &["create", "b"]);
+        let path = f.root.join("repo/.git/butter-stacks");
+        let original = fs::read_to_string(&path).unwrap();
+        let args = ["track", "a", "--parent", "b", "--dry-run"];
+
+        let proposed = f.terminal_error(&args);
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        fs::write(
+            &path,
+            original.replace(
+                "refs/heads/a\trefs/heads/trunk",
+                "refs/heads/a\trefs/heads/b",
+            ),
+        )
+        .unwrap();
+        let stored = f.terminal_error(&args);
+
+        let problem = "malformed tracked stacks metadata: cycle in graph";
+        assert_eq!(proposed, format!("{}\n", expected_problem(33, problem)));
+        assert_eq!(stored, format!("{}\n", expected_problem(31, problem)));
+    }
+
+    #[test]
+    fn color_confirms_only_missing_explicit_track_inputs_and_preserves_git_details() {
+        let f = repair::setup();
+        repair::git(&f, &["branch", "topic"]);
+        fs::write(f.root.join("repo/.git/refs/heads/broken"), "not an oid\n").unwrap();
+
+        for (name, color) in [("missing", 33), ("broken", 31)] {
+            for args in [
+                ["track", name, "--parent", "trunk", "--dry-run"],
+                ["track", "topic", "--parent", name, "--dry-run"],
+            ] {
+                let (error, plain) = f.assert_color_parity(Terminal::Stderr, &args, false);
+
+                let (reason, detail) = plain
+                    .strip_prefix("bs: ")
+                    .unwrap()
+                    .split_once(": ")
+                    .unwrap();
+                assert!(reason.contains(name) && !detail.is_empty());
+                assert_eq!(
+                    error,
+                    format!("{}: {detail}", expected_problem(color, reason))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn color_does_not_probe_successful_or_implicit_track_inputs_or_completion() {
+        let mut f = repair::setup();
+        repair::git(&f, &["switch", "-c", "topic"]);
+        f.wrap_git("echo \"$*\" >> ../calls");
+        let calls = f.root.join("calls");
+        let capture = |args: &[&str], success| {
+            fs::write(&calls, "").unwrap();
+            f.terminal(Terminal::Stderr, args, success);
+            fs::read_to_string(&calls).unwrap()
+        };
+
+        let success = capture(&["track", "topic", "--parent", "trunk", "--dry-run"], true);
+        let completion = capture(
+            &[
+                "__complete",
+                "track",
+                "topic",
+                "--parent",
+                "missing",
+                "--parent",
+                "",
+            ],
+            true,
+        );
+        let missing = capture(&["track", "missing"], false);
+        repair::git(&f, &["symbolic-ref", "HEAD", "refs/heads/missing"]);
+        let implicit = capture(&["track"], false);
+
+        // The proposed graph's inventory already checks the new tip once.
+        assert_eq!(
+            success
+                .matches("show-ref --verify --quiet refs/heads/topic\n")
+                .count(),
+            1,
+            "{success}"
+        );
+        let failed = "show-ref --verify --hash refs/heads/missing\n";
+        assert!(completion.ends_with(failed), "{completion}");
+        assert!(implicit.ends_with(failed), "{implicit}");
+        assert!(
+            missing.contains("show-ref --verify --quiet refs/heads/missing"),
+            "{missing}"
+        );
+    }
+
+    #[test]
+    fn colors_only_the_receiving_terminal_and_honors_parsed_global_options() {
+        let f = setup();
+        let failure = |args: &[&str], term, env| run(&f, args, "", term, env, false);
+        let colored = format!("{}\n", expected_problem(33, "duplicate --quiet"));
+        let plain = "bs: duplicate --quiet\n";
+
+        for args in [
+            &["-q", "-q", "create", "-m", "--no-color"][..],
+            &["track", "-q", "-q", "--parent", "--no-color"],
+            &["sync", "-q", "-q", "--stack", "--no-color"],
+            &["-q", "-q", "--", "--no-color"],
+        ] {
+            assert_eq!(failure(args, "xterm", Some("")), colored);
+        }
+        for args in [
+            &["--no-color", "ls", "-q", "-q"][..],
+            &["-q", "-q", "ls", "--no-color", "--no-interactive"],
+        ] {
+            assert_eq!(failure(args, "xterm", None), plain);
+        }
+        for (term, env) in [("", None), ("dumb", None), ("xterm", Some("1"))] {
+            assert_eq!(failure(&["-q", "-q"], term, env), plain);
+        }
+        assert_eq!(
+            failure(&["--no-color", "--no-color"], "xterm", None),
+            "bs: duplicate --no-color\n"
+        );
+        let unset = f
+            .terminal_command(Some(Terminal::Stderr))
+            .args(["-q", "-q"])
+            .output()
+            .unwrap();
+        assert_eq!(unset.status.code(), Some(1));
+        assert_eq!(unset.stderr, plain.as_bytes());
+    }
+
+    #[test]
+    fn color_keeps_help_version_scripts_and_candidates_plain() {
+        let f = setup();
+        for args in [
+            &["help"][..],
+            &["help", "--all"],
+            &["help", "ls"],
+            &["--version"],
+            &["__complete", "ls", "--"],
+            &["completion", "bash", "--print"],
+            &["completion", "zsh", "--print"],
+            &["completion", "fish", "--print"],
+            &["completion", "powershell", "--print"],
+        ] {
+            let text = run(&f, args, "", "xterm", None, true);
+
+            assert!(!text.is_empty() && !text.contains('\x1b'), "{args:?}");
+            assert_eq!(
+                text.as_bytes(),
+                f.run_butter(&f.root.join("repo"), args).stdout
+            );
+        }
+    }
+
+    #[test]
+    fn color_distinguishes_usage_suggestions_and_unreadable_metadata() {
+        let f = setup();
+        for (args, reason, guidance) in [
+            (
+                &["ls", "--bad", "-q", "--no-interactive"][..],
+                "invalid ls arguments",
+                "; run `\x1b[36mbs ls --help\x1b[0m` for usage",
+            ),
+            (
+                &["continue", "extra"],
+                "Usage:",
+                " \x1b[1mbs continue\x1b[0m",
+            ),
+            (
+                &["help", "`bs abort`"],
+                "unknown command ``bs abort``",
+                "; run `\x1b[36mbs help --all\x1b[0m` for commands",
+            ),
+        ] {
+            let problem = expected_problem(33, reason);
+            assert_eq!(f.terminal_error(args), format!("{problem}{guidance}\n"));
+        }
+        assert_eq!(
+            f.terminal_error(&["--no-color", "ls", "--bad"]),
+            "bs: invalid ls arguments; run `bs ls --help` for usage\n"
+        );
+        let prefix = |code| format!("{}: ", expected_problem(code, "cannot read stack metadata"));
+        assert!(f.terminal_error(&["untrack"]).starts_with(&prefix(33)));
+        fs::create_dir(f.root.join("repo/.git/butter-stacks")).unwrap();
+        let (fault, _) = f.assert_color_parity(Terminal::Stderr, &["untrack"], false);
+        assert!(fault.starts_with(&prefix(31)));
+        assert!(fault.ends_with("; check `\x1b[36mbs init\x1b[0m`\n"));
+    }
+
+    #[test]
+    fn color_separates_graph_and_warning_streams_and_leaves_details_plain() {
+        let f = repair::setup();
+        repair::add_layer(&f, "api", "trunk");
+        repair::add_layer(&f, "web", "api");
+        repair::git(
+            &f,
+            &["commit", "--allow-empty", "-m", "`bs abort` and git status"],
+        );
+        let repo = f.root.join("repo");
+        repair::git(&f, &["branch", "-D", "api"]);
+        let args = ["ls", "--long", "--quiet"];
+        let plain = f.run_butter(&repo, &args);
+
+        let graph = f.terminal_output(Terminal::Stdout(120), &args);
+        let warning = f.terminal_output(Terminal::Stderr, &args);
+
+        for out in [&plain, &graph, &warning] {
+            assert_eq!(out.status.code(), Some(1));
+        }
+        assert_eq!(graph.stderr, plain.stderr);
+        assert_eq!(warning.stdout, plain.stdout);
+        let graph = String::from_utf8(graph.stdout).unwrap();
+        let warning = String::from_utf8(warning.stderr).unwrap();
+        assert_eq!(strip_color(&graph).as_bytes(), plain.stdout);
+        assert_eq!(strip_color(&warning).as_bytes(), plain.stderr);
+        assert!(graph.contains("\x1b[1;36m◉\x1b[0m \x1b[1;36mweb\x1b[0m\n"));
+        assert!(graph.contains("\x1b[33m×\x1b[0m \x1b[33m(missing)\x1b[0m\n"));
+        assert!(warning.contains("\x1b[33mMissing local branches:\x1b[0m\n  - api\n\x1b[33mLive descendants block cleanup:\x1b[0m\n  - web\n"));
+        assert!(warning.ends_with("\x1b[36mbs untrack --dry-run -- 'web'\x1b[0m\n"));
+        repair::git(&f, &["branch", "api", "web~2"]);
+        repair::git(&f, &["switch", "trunk"]);
+        let long = f.terminal(Terminal::Stdout(120), &args, true);
+        assert!(long.contains(" `bs abort` and git status\n"));
+        assert!(long.ends_with("\x1b[1m◉\x1b[0m \x1b[1mtrunk\x1b[0m\n"));
+        assert_eq!(strip_color(&long), repair::bs(&f, &args));
+    }
+
+    #[test]
+    fn color_marks_implicit_init_and_quotes_the_entire_repair_command() {
+        let f = setup();
+        let repo = f.root.join("repo");
+        let preview = run(
+            &f,
+            &["create", "--dry-run", "api", "-q"],
+            "Select local trunk",
+            "xterm",
+            None,
+            true,
+        );
+
+        assert!(preview.contains("\x1b[1mWould initialize\x1b[0m tracked stacks"));
+        assert!(!repo.join(".git/butter-stacks").exists());
+        silent(&f, &["-q", "init", "trunk"]);
+        repair::add_layer(&f, "it's", "trunk");
+        let metadata = repo.join(".git/butter-stacks");
+        let saved = fs::read_to_string(&metadata).unwrap();
+        let trunk = repair::git(&f, &["rev-parse", "trunk"]);
+        fs::write(metadata, saved.replace(&trunk, &"0".repeat(trunk.len()))).unwrap();
+        let problem = expected_problem(
+            33,
+            "stale tracked stacks metadata (missing or unreachable cutoff):",
+        );
+        assert_eq!(
+            f.terminal_error(&["ls"]),
+            format!("{problem}\n  - it's\nRun \x1b[36mbs track --refresh 'it'\\''s'\x1b[0m\n")
+        );
+    }
+
     fn run(
         f: &Fixture,
         args: &[&str],
@@ -172,15 +463,8 @@ mod tty {
         no_color: Option<&str>,
         success: bool,
     ) -> String {
-        let mut cmd = Command::new("python3");
-        cmd.env_clear()
-            .current_dir(f.root.join("repo"))
-            .env("PATH", &f.path)
-            .env("HOME", &f.home)
-            .env("TMPDIR", &f.root)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_EDITOR", "touch editor; false")
+        let mut cmd = f.terminal_env("python3");
+        cmd.env("GIT_EDITOR", "touch editor; false")
             .env("TERM", term);
         if let Some(value) = no_color {
             cmd.env("NO_COLOR", value);

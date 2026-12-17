@@ -1,14 +1,12 @@
 use std::{fs, io, path::Path};
 
 use crate::{
-    git,
+    CliResult as Result, Diagnostic, git,
     stack::{self, Inventory, StackState},
-    store,
+    store, warning,
 };
 
 const LOCK: &str = "butter-stacks.lock";
-const USAGE: &str = "Usage: bs untrack [<branch> | --missing] [--dry-run]";
-type Result<T> = std::result::Result<T, String>;
 
 pub(super) enum Selection {
     Missing,
@@ -32,7 +30,11 @@ pub(super) fn parse_args(args: &[String]) -> Result<(Selection, bool)> {
             name if !name.starts_with('-') && matches!(selection, Selection::Current) => {
                 selection = Selection::Named(format!("refs/heads/{name}"));
             }
-            _ => return Err(USAGE.into()),
+            _ => {
+                return Err(Diagnostic::usage(
+                    "bs untrack [<branch> | --missing] [--dry-run]",
+                ));
+            }
         }
     }
     Ok((selection, dry_run))
@@ -61,14 +63,16 @@ fn plan_untrack(
             return Ok(inventory.missing.clone());
         }
         Selection::Missing => return Err(stack::missing_advice(state, inventory, occupied)),
-        Selection::Current => current.ok_or("detached HEAD; specify a tracked leaf")?,
+        Selection::Current => {
+            current.ok_or_else(|| warning("detached HEAD").text("; specify a tracked leaf"))?
+        }
         Selection::Named(name) => name,
     };
     if branch == state.trunk {
-        return Err("cannot untrack the trunk".into());
+        return Err(warning("cannot untrack the trunk"));
     }
     if !inventory.tips.contains_key(branch) {
-        return Err("expected a live tracked branch; inspect `bs ls`".into());
+        return Err(warning("expected a live tracked branch").inspect("bs ls"));
     }
     let children: Vec<_> = state
         .children(branch)
@@ -82,12 +86,13 @@ fn plan_untrack(
         {
             stack::missing_advice(state, inventory, occupied)
         } else {
-            "If intended, untrack the live leaves first.".into()
+            Diagnostic::advice("If intended, untrack the live leaves first.")
         };
-        return Err(format!(
-            "Cannot untrack a branch with saved children:\n{}{advice}",
-            stack::bullets(&children)
-        ));
+        return Err(stack::branch_warning(
+            "Cannot untrack a branch with saved children:",
+            &children,
+        )
+        .append(advice));
     }
     Ok(vec![branch.to_owned()])
 }
@@ -102,7 +107,7 @@ fn check_operations(common: &Path) -> Result<()> {
             }
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => return Err(format!("cannot inspect worktrees: {e}")),
+        Err(e) => return Err(format!("cannot inspect worktrees: {e}").into()),
     }
     for dir in dirs {
         crate::create::ensure_no_other_operation(&dir)?;
@@ -111,7 +116,9 @@ fn check_operations(common: &Path) -> Result<()> {
             .try_exists()
             .map_err(|e| e.to_string())?
         {
-            return Err("a worktree has a rebase in progress; finish recovery first".into());
+            return Err(
+                warning("a worktree has a rebase in progress").text("; finish recovery first")
+            );
         }
     }
     Ok(())
@@ -144,14 +151,16 @@ pub(super) fn run(args: &[String], invocation: &crate::Invocation) -> Result<()>
     let (selection, dry_run) = parse_args(args)?;
     git::require_supported_version()?;
     if git::run_git(&["rev-parse", "--is-inside-work-tree"])?.trim() != "true" {
-        return Err("run `bs untrack` from a Git working tree".into());
+        return Err(warning("run")
+            .text(" ")
+            .command("bs untrack")
+            .text(" from a Git working tree"));
     }
     let (common, path) = stack::get_state_paths()?;
     if common.join(LOCK).try_exists().map_err(|e| e.to_string())? {
-        return Err("another butter metadata update is in progress (lock exists)".into());
+        return Err(store::locked());
     }
-    let original =
-        fs::read(&path).map_err(|e| format!("cannot read stack metadata: {e}; check `bs init`"))?;
+    let original = fs::read(&path).map_err(stack::read_error)?;
     let state = stack::parse_state(&original)?;
     let build_plan = || {
         check_operations(&common)?;
@@ -175,11 +184,11 @@ pub(super) fn run(args: &[String], invocation: &crate::Invocation) -> Result<()>
             .iter()
             .find(|name| occupied.iter().any(|branch| branch == name.as_bytes()))
         {
-            return Err(format!(
-                "branch `{held}` is in use by a worktree; inspect `git worktree list` first"
-            ));
+            return Err(warning(format!("branch `{held}` is in use by a worktree"))
+                .inspect("git worktree list")
+                .text(" first"));
         }
-        Ok::<_, String>(selected)
+        Ok::<_, Diagnostic>(selected)
     };
     let selected = build_plan()?;
     if selected.is_empty() {
@@ -201,20 +210,23 @@ pub(super) fn run(args: &[String], invocation: &crate::Invocation) -> Result<()>
             LOCK,
             Some(&original),
             desired.as_bytes(),
+            invocation.stderr(),
             || {
                 if build_plan()? != selected
                     || fs::read(&path).map_err(|e| e.to_string())? != original
                 {
-                    return Err("tracking or branch selection changed; rerun `bs ls`".into());
+                    return Err(warning("tracking or branch selection changed")
+                        .text("; rerun ")
+                        .command("bs ls"));
                 }
                 Ok(())
             },
         )?;
     }
     let heading = if dry_run {
-        "Would untrack"
+        invocation.stdout().bold("Would untrack")
     } else {
-        "Untracked"
+        "Untracked".to_owned()
     };
     if dry_run || !invocation.quiet {
         print!("{heading}:\n{}", stack::bullets(&selected));

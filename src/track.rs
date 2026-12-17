@@ -4,13 +4,13 @@ use std::{
 };
 
 use crate::{
-    git::{self, BranchTip},
+    CliResult as GitResult, Diagnostic, failure,
+    git::{self, BranchTip, decode_stdout},
     stack::{Edge, Inspection, StackState},
+    warning,
 };
 
 const LOCK_FILE: &str = "butter-stacks.lock";
-
-type GitResult<T> = Result<T, String>;
 
 #[derive(Clone, Debug)]
 struct Selection {
@@ -46,18 +46,24 @@ pub(super) struct ParsedArgs {
 
 pub(super) fn track(args: &[String], invocation: &mut crate::Invocation) -> GitResult<()> {
     ensure_worktree()?;
-    let parsed = parse_args(args)?;
-    let target_name = match parsed.branch {
-        Some(branch) => branch,
-        None => current_branch(parsed.refresh)?,
+    let parsed = parse_args(args).map_err(warning)?;
+    let (target_name, target) = match parsed.branch {
+        Some(branch) => {
+            let target = git::resolve_track_input(&branch)?;
+            (branch, target)
+        }
+        None => {
+            let branch = current_branch(parsed.refresh)?;
+            let target = git::resolve_branch(&branch)?;
+            (branch, target)
+        }
     };
-    let target = git::resolve_branch(&target_name)?;
     let (common_dir, state_path) = crate::stack::get_state_paths()?;
     let original =
         crate::init::load_or_initialize(&state_path, !parsed.refresh, parsed.dry_run, invocation)?;
     let unchanged = |message: String| {
         if parsed.dry_run {
-            println!("Dry run: {message}");
+            println!("{}: {message}", invocation.stdout().bold("Dry run"));
         } else {
             invocation.status(message);
         }
@@ -72,7 +78,7 @@ pub(super) fn track(args: &[String], invocation: &mut crate::Invocation) -> GitR
         inspection.require_fresh()?;
         if target.reference == state.trunk {
             if !parsed.parents.is_empty() {
-                return Err("the trunk cannot be assigned a parent".to_owned());
+                return Err(warning("the trunk cannot be assigned a parent"));
             }
             unchanged(format!("Branch `{target_name}` is already the trunk."));
             return Ok(());
@@ -91,10 +97,9 @@ pub(super) fn track(args: &[String], invocation: &mut crate::Invocation) -> GitR
         selection
     } else if parsed.parents.is_empty() {
         if !invocation.is_interactive() {
-            return Err(
-                "usage: bs track [<branch>] --parent <parent> [--parent <parent> ...] (interactive selection requires a terminal)"
-                    .to_owned(),
-            );
+            return Err(Diagnostic::noninteractive_usage(
+                "bs track [<branch>] --parent <parent> [--parent <parent> ...]",
+            ));
         }
         build_interactive_selection(&target, &state, trunk_tip, invocation)?
     } else {
@@ -113,24 +118,29 @@ pub(super) fn track(args: &[String], invocation: &mut crate::Invocation) -> GitR
         .edges
         .sort_by(|left, right| left.child.cmp(&right.child));
     if is_repair {
-        crate::stack::validate_graph(&proposed)?;
+        crate::stack::validate_graph(&proposed).map_err(warning)?;
     } else {
         crate::stack::validate_state(&proposed)?;
     }
     if parsed.dry_run {
         if common_dir.join(LOCK_FILE).exists() {
-            return Err("another butter metadata update is in progress (lock exists)".into());
+            return Err(crate::store::locked());
         }
         validate_observed_tips(&selection.observed_tips)?;
         for edge in &selection.new_edges {
             if let Some(old) = state.edges.iter().find(|old| old.child == edge.child) {
                 println!(
-                    "Would update {} to {}",
+                    "{} {} to {}",
+                    invocation.stdout().bold("Would update"),
                     describe_edge(old),
                     describe_edge(edge)
                 );
             } else {
-                println!("Would track {}", describe_edge(edge));
+                println!(
+                    "{} {}",
+                    invocation.stdout().bold("Would track"),
+                    describe_edge(edge)
+                );
             }
         }
         return Ok(());
@@ -142,6 +152,7 @@ pub(super) fn track(args: &[String], invocation: &mut crate::Invocation) -> GitR
         LOCK_FILE,
         Some(&original),
         desired.as_bytes(),
+        invocation.stderr(),
         || validate_observed_tips(&selection.observed_tips),
     )?;
     invocation.status(format_args!(
@@ -164,12 +175,12 @@ fn describe_edge(edge: &Edge) -> String {
 fn ensure_worktree() -> GitResult<()> {
     let output = crate::git::run_git_output(&["rev-parse", "--is-inside-work-tree"])?;
     if !output.status.success() || decode_stdout(output.stdout)?.trim() != "true" {
-        return Err("not inside a Git working tree; run `bs track` from a checkout".to_owned());
+        return Err(Diagnostic::outside_checkout("bs track"));
     }
     Ok(())
 }
 
-pub(super) fn parse_args(args: &[String]) -> GitResult<ParsedArgs> {
+pub(super) fn parse_args(args: &[String]) -> Result<ParsedArgs, String> {
     let has_prefix = args.first().is_some_and(|arg| arg == "--dry-run");
     if let [separator, name] = &args[usize::from(has_prefix)..]
         && separator == "--"
@@ -230,20 +241,21 @@ fn build_repair(
     inspection: &Inspection,
 ) -> GitResult<Selection> {
     if parents.len() > 1 {
-        return Err("correct only one tracked parent at a time".to_owned());
+        return Err(warning("correct only one tracked parent at a time"));
     }
     let scope = state.relative(&target.reference);
     if scope.is_empty() {
-        return Err(format!(
+        return Err(warning(format!(
             "`{}` is not a tracked non-trunk branch",
             target.reference
-        ));
+        )));
     }
     if inspection.tips[&target.reference] != *target {
         return Err(format!(
             "selected branch ref `{}` changed during tracking",
             target.reference
-        ));
+        )
+        .into());
     }
     let requested = parents.first().map(|name| format!("refs/heads/{name}"));
     let mut observed_tips = BTreeMap::new();
@@ -256,7 +268,7 @@ fn build_repair(
         let parent = inspection
             .tips
             .get(reference)
-            .ok_or_else(|| format!("parent `{reference}` must be tracked or the trunk"))?;
+            .ok_or_else(|| warning(format!("parent `{reference}` must be tracked or the trunk")))?;
         let child = &inspection.tips[&edge.child];
         for tip in [child, parent] {
             observed_tips.insert(tip.reference.clone(), tip.oid.clone());
@@ -267,10 +279,10 @@ fn build_repair(
         let replacement = build_edge(child, parent, state, &[])?;
         let range = format!("{}..{}", replacement.cutoff, child.oid);
         if !git(&["rev-list", "--merges", "-1", &range, "--"])?.is_empty() {
-            return Err(format!(
+            return Err(warning(format!(
                 "replacement range for `{}` must be linear",
                 edge.child
-            ));
+            )));
         }
         new_edges.push(replacement);
     }
@@ -285,22 +297,19 @@ fn current_branch(is_refresh: bool) -> GitResult<String> {
     if !output.status.success() {
         if output.status.code() == Some(1) {
             let option = if is_refresh { " --refresh" } else { "" };
-            return Err(format!(
-                "detached HEAD; specify a local branch with `bs track{option} <branch>`"
-            ));
+            return Err(warning("detached HEAD")
+                .text("; specify a local branch with ")
+                .command(format!("bs track{option} <branch>")));
         }
-        return Err(format!(
-            "could not resolve current local branch: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
+        return Err(failure("could not resolve current local branch").stderr(&output.stderr));
     }
     let output = decode_stdout(output.stdout)?;
     let reference = strip_line_ending(&output);
     let branch = reference.strip_prefix("refs/heads/").ok_or_else(|| {
-        "current HEAD does not point to a local branch; specify `<branch>`".to_owned()
+        warning("current HEAD does not point to a local branch").text("; specify `<branch>`")
     })?;
     if branch.is_empty() {
-        return Err("current HEAD does not name a local branch".to_owned());
+        return Err(warning("current HEAD does not name a local branch"));
     }
     Ok(branch.to_owned())
 }
@@ -311,11 +320,17 @@ fn build_selection(
     state: &StackState,
     trunk_tip: &BranchTip,
 ) -> GitResult<Selection> {
-    let (selection, _, reached_anchor) = follow_parents(target, parent_names, state, trunk_tip)?;
+    let (selection, _, reached_anchor) = follow_parents(
+        target,
+        parent_names,
+        state,
+        trunk_tip,
+        git::resolve_track_input,
+    )?;
     if !reached_anchor {
-        return Err(
-            "explicit parent chain must end at the trunk or an already tracked branch".to_owned(),
-        );
+        return Err(warning(
+            "explicit parent chain must end at the trunk or an already tracked branch",
+        ));
     }
     Ok(selection)
 }
@@ -355,7 +370,7 @@ pub(super) fn complete_parents(args: &[String], state: &StackState) -> GitResult
     inspection.require_fresh()?;
     let trunk = &inspection.tips[&state.trunk];
     let (selection, child, reached_anchor) =
-        follow_parents(&target, &parsed.parents, state, trunk)?;
+        follow_parents(&target, &parsed.parents, state, trunk, git::resolve_branch)?;
     if reached_anchor {
         return Ok(vec![]);
     }
@@ -372,6 +387,7 @@ fn follow_parents(
     parent_names: &[String],
     state: &StackState,
     trunk_tip: &BranchTip,
+    resolve_parent: impl Fn(&str) -> GitResult<BranchTip>,
 ) -> GitResult<(Selection, BranchTip, bool)> {
     let mut observed_tips = BTreeMap::new();
     observed_tips.insert(target.reference.clone(), target.oid.clone());
@@ -386,12 +402,12 @@ fn follow_parents(
         let parent = if parent_reference == trunk_tip.reference {
             trunk_tip.clone()
         } else {
-            git::resolve_branch(parent_name)?
+            resolve_parent(parent_name)?
         };
         if !selected_parents.insert(parent.reference.clone()) {
-            return Err(format!(
+            return Err(warning(format!(
                 "duplicate parent `{parent_name}` in explicit chain"
-            ));
+            )));
         }
         observed_tips.insert(parent.reference.clone(), parent.oid.clone());
         let edge = build_edge(&child, &parent, state, &new_edges)?;
@@ -403,7 +419,9 @@ fn follow_parents(
             .any(|edge| edge.child == parent.reference);
         reached_anchor = is_trunk || is_tracked_anchor;
         if reached_anchor && index + 1 != parent_names.len() {
-            return Err("explicit parent chain contains entries below a tracked anchor".to_owned());
+            return Err(warning(
+                "explicit parent chain contains entries below a tracked anchor",
+            ));
         }
         child = parent;
     }
@@ -432,18 +450,17 @@ fn build_interactive_selection(
     loop {
         let choices = get_parent_choices(&child, state, &new_edges, trunk_tip)?;
         if choices.is_empty() {
-            return Err(format!(
+            return Err(warning(format!(
                 "no eligible local parent is available for `{}`",
                 child.reference
-            ));
+            )));
         }
         let selected = invocation
             .select(
                 &format!("Select parent for {}", short_branch_name(&child.reference)),
                 choices,
             )
-            .prompt()
-            .map_err(|error| error.to_string())?;
+            .prompt()?;
         observed_tips.insert(selected.tip.reference.clone(), selected.tip.oid.clone());
         let is_anchor = selected.edge.parent == state.trunk
             || state
@@ -530,6 +547,7 @@ fn build_edge(
             child.reference
         )),
     }
+    .map_err(warning)
 }
 
 fn evaluate_edge(
@@ -572,9 +590,9 @@ fn validate_observed_tips(observed_tips: &BTreeMap<String, String>) -> GitResult
     for (reference, expected_oid) in observed_tips {
         let current = git::resolve_reference(reference)?;
         if current.oid != *expected_oid {
-            return Err(format!(
+            return Err(warning(format!(
                 "selected branch ref `{reference}` is stale; it changed during tracking"
-            ));
+            )));
         }
     }
     Ok(())
@@ -586,10 +604,7 @@ fn get_merge_bases(left_oid: &str, right_oid: &str) -> GitResult<Vec<String>> {
         if output.status.code() == Some(1) {
             return Ok(Vec::new());
         }
-        return Err(format!(
-            "could not find local merge bases: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
+        return Err(failure("could not find local merge bases").stderr(&output.stderr));
     }
     Ok(decode_stdout(output.stdout)?
         .lines()
@@ -601,10 +616,6 @@ fn get_merge_bases(left_oid: &str, right_oid: &str) -> GitResult<Vec<String>> {
 fn git(args: &[&str]) -> GitResult<String> {
     let output = crate::git::run_git(args)?;
     Ok(strip_line_ending(&output).to_owned())
-}
-
-fn decode_stdout(bytes: Vec<u8>) -> GitResult<String> {
-    String::from_utf8(bytes).map_err(|error| format!("Git returned invalid text: {error}"))
 }
 
 fn strip_line_ending(value: &str) -> &str {

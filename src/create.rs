@@ -8,9 +8,14 @@ use std::{
 #[cfg(not(any(unix, windows)))]
 use std::ffi::OsString;
 
-use crate::stack::{Edge, StackState};
+use crate::{
+    CliResult, Diagnostic, failure,
+    stack::{Edge, StackState},
+    warning,
+};
 
 const METADATA_LOCK: &str = "butter-stacks.lock";
+const MESSAGE_REQUIRED: &str = "staged changes require -m <message> in non-interactive mode";
 
 #[derive(Default)]
 pub(super) struct Options {
@@ -77,29 +82,31 @@ impl Drop for RefTransaction {
     }
 }
 
-pub(super) fn prepare(args: &[String]) -> Result<Options, String> {
-    let options = parse_args(args)?;
+pub(super) fn prepare(args: &[String]) -> CliResult<Options> {
+    let options = parse_args(args).map_err(warning)?;
     if options.branch.is_none() {
         return Err(usage());
     }
     Ok(options)
 }
 
-pub(super) fn create(options: Options, invocation: &mut crate::Invocation) -> Result<(), String> {
+pub(super) fn create(options: Options, invocation: &mut crate::Invocation) -> CliResult<()> {
     let branch = options.branch.as_deref().ok_or_else(usage)?;
     reject_existing_name(branch)?;
     if git(&["rev-parse", "--is-inside-work-tree"])?.trim() != "true" {
-        return Err("not inside a Git working tree".to_owned());
+        return Err(warning("not inside a Git working tree"));
     }
     let target_ref = format!("refs/heads/{branch}");
     let parent_ref = current_ref()?;
     let parent_symbolic =
         crate::git::run_git_output(&["symbolic-ref", "--quiet", "--no-recurse", &parent_ref])?;
     if parent_symbolic.status.success() {
-        return Err("current branch is a symbolic ref; switch to a direct branch first".to_owned());
+        return Err(
+            warning("current branch is a symbolic ref").text("; switch to a direct branch first")
+        );
     }
     if parent_symbolic.status.code() != Some(1) {
-        return Err("could not verify that the current branch is direct".to_owned());
+        return Err("could not verify that the current branch is direct".into());
     }
     let parent_oid = git(&["rev-parse", "--verify", "HEAD^{commit}"])?
         .trim()
@@ -112,7 +119,7 @@ pub(super) fn create(options: Options, invocation: &mut crate::Invocation) -> Re
 
     let (common_dir, metadata_path) = crate::stack::get_state_paths()?;
     if common_dir.join(METADATA_LOCK).exists() {
-        return Err("another butter metadata update is in progress (lock exists)".to_owned());
+        return Err(crate::store::locked());
     }
     let original =
         crate::init::load_or_initialize(&metadata_path, true, options.dry_run, invocation)?;
@@ -120,11 +127,11 @@ pub(super) fn create(options: Options, invocation: &mut crate::Invocation) -> Re
     crate::stack::validate_state(&state)?;
     let parent_tip = crate::git::resolve_reference(&parent_ref)?;
     if parent_tip.oid != parent_oid {
-        return Err("current branch changed while preparing create".to_owned());
+        return Err("current branch changed while preparing create".into());
     }
     validate_parent(&state, &parent_ref)?;
     if target_ref == parent_ref {
-        return Err("new branch must differ from the current branch".to_owned());
+        return Err(warning("new branch must differ from the current branch"));
     }
     let context = CreateContext {
         invocation,
@@ -139,7 +146,8 @@ pub(super) fn create(options: Options, invocation: &mut crate::Invocation) -> Re
     let snapshot = snapshot_index()?;
     let interactive = invocation.is_interactive();
     let preview = if options.dry_run {
-        let mut view = CheckoutPreview::new(&snapshot, &common_dir, &parent_oid)?;
+        let mut view =
+            CheckoutPreview::new(&snapshot, &common_dir, &parent_oid, invocation.stderr())?;
         if interactive || options.stage_all || options.stage_update {
             view.guard_worktree()?;
         }
@@ -165,7 +173,7 @@ pub(super) fn create(options: Options, invocation: &mut crate::Invocation) -> Re
             Ok("Stage tracked changes") => Some(StageSelection::Update),
             Ok("Stage all changes") => Some(StageSelection::All),
             Ok(_) => None,
-            Err(error) => return Err(error.to_string()),
+            Err(error) => return Err(error.into()),
         }
     } else {
         None
@@ -189,7 +197,7 @@ pub(super) fn create(options: Options, invocation: &mut crate::Invocation) -> Re
     }
     let commit_oid = if index_has_changes(&snapshot.path, &parent_oid, false)? {
         if message.is_none() && !interactive {
-            return Err("staged changes require -m <message> in non-interactive mode".to_owned());
+            return Err(warning(MESSAGE_REQUIRED));
         }
         commit_detached(&parent_ref, &parent_oid, message, invocation.quiet)
             .map_err(|error| format_create_failure(&context, "unavailable", error))?
@@ -217,9 +225,13 @@ impl StageSelection {
     }
 }
 
-fn usage() -> String {
-    "usage: bs create <branch> [-m <message>] [-a|--all | -u|--update] [--dry-run]; see `bs help --all` for global options"
-        .to_owned()
+fn usage() -> Diagnostic {
+    warning("usage:")
+        .text(" ")
+        .reference("bs create <branch> [-m <message>] [-a|--all | -u|--update] [--dry-run]")
+        .text("; see ")
+        .command("bs help --all")
+        .text(" for global options")
 }
 
 pub(super) fn parse_args(args: &[String]) -> Result<Options, String> {
@@ -280,15 +292,15 @@ pub(super) fn parse_args(args: &[String]) -> Result<Options, String> {
     Ok(options)
 }
 
-fn git(args: &[&str]) -> Result<String, String> {
+fn git(args: &[&str]) -> CliResult<String> {
     crate::git::run_git(args)
 }
 
-fn reject_existing_name(branch: &str) -> Result<(), String> {
+fn reject_existing_name(branch: &str) -> CliResult<()> {
     let reference = format!("refs/heads/{branch}");
     let result = crate::git::run_git_output(&["check-ref-format", &reference])?;
     if !result.status.success() || matches!(branch, "-" | "@" | "") {
-        return Err(format!("`{branch}` is not a valid local branch name"));
+        return Err(crate::git::invalid_branch(branch));
     }
     let refs = git(&["for-each-ref", "--format=%(refname)", "refs/heads"])?;
     if refs.lines().any(|existing| {
@@ -296,75 +308,75 @@ fn reject_existing_name(branch: &str) -> Result<(), String> {
             || existing.starts_with(&format!("{reference}/"))
             || reference.starts_with(&format!("{existing}/"))
     }) {
-        return Err(format!(
+        return Err(warning(format!(
             "branch `{branch}` conflicts with an existing local ref"
-        ));
+        )));
     }
     let sym = crate::git::run_git_output(&["symbolic-ref", "--quiet", "--no-recurse", &reference])?;
     if sym.status.success() {
-        return Err(format!("branch `{branch}` already exists"));
+        return Err(warning(format!("branch `{branch}` already exists")));
     }
     if sym.status.code() != Some(1) {
-        return Err(format!("could not inspect branch `{branch}`"));
+        return Err(format!("could not inspect branch `{branch}`").into());
     }
     Ok(())
 }
 
-fn current_ref() -> Result<String, String> {
+fn current_ref() -> CliResult<String> {
     let result = crate::git::run_git_output(&["symbolic-ref", "--quiet", "--no-recurse", "HEAD"])?;
     if !result.status.success() {
         if result.status.code() == Some(1) {
-            return Err("detached HEAD; switch to a tracked branch before creating".to_owned());
+            return Err(
+                warning("detached HEAD").text("; switch to a tracked branch before creating")
+            );
         }
-        return Err(format!(
-            "could not verify current HEAD ref: {}",
-            String::from_utf8_lossy(&result.stderr).trim()
-        ));
+        return Err(failure("could not verify current HEAD ref").stderr(&result.stderr));
     }
     let reference = String::from_utf8(result.stdout)
         .map_err(|error| format!("Git returned invalid HEAD ref: {error}"))?;
     let reference = reference.trim_end_matches(['\r', '\n']).to_owned();
     if !reference.starts_with("refs/heads/") {
-        return Err("HEAD is not attached to a local branch".to_owned());
+        return Err(warning("HEAD is not attached to a local branch"));
     }
     Ok(reference)
 }
 
-fn validate_parent(state: &StackState, parent: &str) -> Result<(), String> {
+fn validate_parent(state: &StackState, parent: &str) -> CliResult<()> {
     if parent != state.trunk && !state.edges.iter().any(|edge| edge.child == parent) {
-        return Err(
-            "current branch is not tracked; create from the trunk or a tracked branch".to_owned(),
-        );
+        return Err(warning("current branch is not tracked")
+            .text("; create from the trunk or a tracked branch"));
     }
     Ok(())
 }
 
-fn ensure_no_operation() -> Result<(), String> {
+fn ensure_no_operation() -> CliResult<()> {
     let git_dir = git_path(&["rev-parse", "--path-format=absolute", "--git-dir"])?;
     ensure_no_operation_at(&git_dir)?;
     let unmerged = crate::git::run_git_output(&["ls-files", "--unmerged"])?;
     if !unmerged.status.success() {
-        return Err("could not inspect Git index".to_owned());
+        return Err("could not inspect Git index".into());
     }
     if !unmerged.stdout.is_empty() {
-        return Err("cannot create with unmerged index entries".to_owned());
+        return Err(warning("cannot create with unmerged index entries"));
     }
     Ok(())
 }
 
-pub(super) fn ensure_no_operation_files() -> Result<(), String> {
+pub(super) fn ensure_no_operation_files() -> CliResult<()> {
     let git_dir = git_path(&["rev-parse", "--path-format=absolute", "--git-dir"])?;
     ensure_no_operation_at(&git_dir)
 }
 
-fn ensure_no_operation_at(git_dir: &Path) -> Result<(), String> {
+fn ensure_no_operation_at(git_dir: &Path) -> CliResult<()> {
     if git_dir.join("rebase-merge").exists() {
-        return Err("a Git rebase operation is in progress; inspect `git status` first".to_owned());
+        return Err(warning("a Git rebase operation is in progress")
+            .inspect("git status")
+            .text(" first"));
     }
     ensure_no_other_operation(git_dir)
 }
 
-pub(super) fn ensure_no_other_operation(git_dir: &Path) -> Result<(), String> {
+pub(super) fn ensure_no_other_operation(git_dir: &Path) -> CliResult<()> {
     for name in [
         "MERGE_HEAD",
         "CHERRY_PICK_HEAD",
@@ -374,18 +386,20 @@ pub(super) fn ensure_no_other_operation(git_dir: &Path) -> Result<(), String> {
         "sequencer",
     ] {
         if git_dir.join(name).exists() {
-            return Err("a Git operation is in progress; inspect `git status` first".to_owned());
+            return Err(warning("a Git operation is in progress")
+                .inspect("git status")
+                .text(" first"));
         }
     }
     Ok(())
 }
 
-fn snapshot_index() -> Result<IndexSnapshot, String> {
+fn snapshot_index() -> CliResult<IndexSnapshot> {
     let git_dir = git_path(&["rev-parse", "--path-format=absolute", "--absolute-git-dir"])?;
     let path = git_dir.join("index");
     let reported_path = git_path(&["rev-parse", "--path-format=absolute", "--git-path", "index"])?;
     if reported_path != path {
-        return Err("refusing a Git index path redirected through a link".to_owned());
+        return Err("refusing a Git index path redirected through a link".into());
     }
     let before = match fs::symlink_metadata(&path) {
         Ok(metadata) => {
@@ -393,12 +407,12 @@ fn snapshot_index() -> Result<IndexSnapshot, String> {
                 || !metadata.is_file()
                 || is_reparse_point(&metadata)
             {
-                return Err("refusing a non-regular Git index".to_owned());
+                return Err("refusing a non-regular Git index".into());
             }
             Some(metadata)
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return Err(format!("could not inspect Git index: {error}")),
+        Err(error) => return Err(failure("could not inspect Git index").detail(error)),
     };
     let bytes = match &before {
         Some(_) => {
@@ -409,12 +423,12 @@ fn snapshot_index() -> Result<IndexSnapshot, String> {
     let after = match fs::symlink_metadata(&path) {
         Ok(metadata) => Some(metadata),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return Err(format!("could not restat Git index: {error}")),
+        Err(error) => return Err(failure("could not restat Git index").detail(error)),
     };
     if after.as_ref().is_some_and(|metadata| {
         metadata.file_type().is_symlink() || !metadata.is_file() || is_reparse_point(metadata)
     }) {
-        return Err("Git index changed to a non-regular path while being inspected".to_owned());
+        return Err("Git index changed to a non-regular path while being inspected".into());
     }
     if before.as_ref().map(|value| value.len()) != bytes.as_ref().map(|value| value.len() as u64)
         || after.as_ref().map(|value| value.len()) != bytes.as_ref().map(|value| value.len() as u64)
@@ -422,7 +436,7 @@ fn snapshot_index() -> Result<IndexSnapshot, String> {
             != after.as_ref().map(|value| value.modified().ok())
         || before.as_ref().map(permission_key) != after.as_ref().map(permission_key)
     {
-        return Err("Git index changed while it was being inspected".to_owned());
+        return Err("Git index changed while it was being inspected".into());
     }
     Ok(IndexSnapshot {
         path,
@@ -442,13 +456,10 @@ fn snapshot_index() -> Result<IndexSnapshot, String> {
     })
 }
 
-fn git_path(args: &[&str]) -> Result<PathBuf, String> {
+fn git_path(args: &[&str]) -> CliResult<PathBuf> {
     let output = crate::git::run_git_output(args)?;
     if !output.status.success() {
-        return Err(format!(
-            "could not resolve Git path: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
+        return Err(failure("could not resolve Git path").stderr(&output.stderr));
     }
     #[cfg(windows)]
     let bytes = if let Some(path) = output.stdout.strip_suffix(b"\r\n") {
@@ -459,9 +470,9 @@ fn git_path(args: &[&str]) -> Result<PathBuf, String> {
     #[cfg(not(windows))]
     let bytes = output.stdout.strip_suffix(b"\n").unwrap_or(&output.stdout);
     if bytes.is_empty() {
-        return Err("Git returned an empty path".to_owned());
+        return Err("Git returned an empty path".into());
     }
-    path_from_bytes(bytes)
+    Ok(path_from_bytes(bytes)?)
 }
 
 fn path_from_bytes(bytes: &[u8]) -> Result<PathBuf, String> {
@@ -563,28 +574,22 @@ fn staged_diff<'a>(base: &'a str, format: &'static str) -> [&'a str; 9] {
     ]
 }
 
-fn index_has_changes(index: &Path, parent: &str, no_fsmonitor: bool) -> Result<bool, String> {
+fn index_has_changes(index: &Path, parent: &str, no_fsmonitor: bool) -> CliResult<bool> {
     let args = staged_diff(parent, "--quiet");
     let output = run_index_read(index, &args, no_fsmonitor, no_fsmonitor)
         .map_err(|error| format!("could not inspect staged index: {error}"))?;
     match output.status.code() {
         Some(0) => Ok(false),
         Some(1) => Ok(true),
-        _ => Err(format!(
-            "could not inspect staged changes: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        )),
+        _ => Err(failure("could not inspect staged changes").stderr(&output.stderr)),
     }
 }
 
-fn index_has_unmerged(index: &Path) -> Result<bool, String> {
+fn index_has_unmerged(index: &Path) -> CliResult<bool> {
     let output = run_index_read(index, &["ls-files", "--unmerged"], true, true)
         .map_err(|error| format!("could not inspect preview index conflicts: {error}"))?;
     if !output.status.success() {
-        return Err(format!(
-            "could not inspect preview index conflicts: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
+        return Err(failure("could not inspect preview index conflicts").stderr(&output.stderr));
     }
     Ok(!output.stdout.is_empty())
 }
@@ -648,21 +653,23 @@ fn has_worktree_changes(preview: Option<&CheckoutPreview>) -> Result<bool, Strin
     Ok(false)
 }
 
-fn run_add(selection: StageSelection, parent_ref: &str, parent_oid: &str) -> Result<(), String> {
+fn run_add(selection: StageSelection, parent_ref: &str, parent_oid: &str) -> CliResult<()> {
     let root = git_path(&["rev-parse", "--show-toplevel"])?;
     validate_attached_source(parent_ref, parent_oid)?;
     let output = safe_git_command()
         .args(selection.add_args())
         .current_dir(root)
         .output()
-        .map_err(|error| format!("could not run Git add: {error}"))?;
+        .map_err(|error| {
+            failure("could not run")
+                .text(" ")
+                .reference("Git add")
+                .detail(error)
+        })?;
     if output.status.success() {
         Ok(())
     } else {
-        Err(format!(
-            "Git add failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ))
+        Err(Diagnostic::failed_command("Git add").stderr(&output.stderr))
     }
 }
 
@@ -672,23 +679,28 @@ pub(super) struct CheckoutPreview {
 }
 
 impl CheckoutPreview {
-    pub(super) fn current() -> Result<Self, String> {
+    pub(super) fn current(warnings: crate::terminal::Color) -> CliResult<Self> {
         let (common, _) = crate::stack::get_state_paths()?;
         let head = git(&["rev-parse", "--verify", "HEAD^{commit}"])?;
-        let mut preview = Self::new(&snapshot_index()?, &common, head.trim())?;
+        let mut preview = Self::new(&snapshot_index()?, &common, head.trim(), warnings)?;
         preview.guard_worktree()?;
         Ok(preview)
     }
 
-    fn new(snapshot: &IndexSnapshot, common_dir: &Path, head: &str) -> Result<Self, String> {
-        let repo = crate::git::PreviewRepo::new()?;
+    fn new(
+        snapshot: &IndexSnapshot,
+        common_dir: &Path,
+        head: &str,
+        warnings: crate::terminal::Color,
+    ) -> CliResult<Self> {
+        let repo = crate::git::PreviewRepo::new(warnings)?;
         let dir = repo.dir();
         let index_dir = snapshot
             .path
             .parent()
             .ok_or("Git index has no parent directory")?;
         if index_dir.join("index.lock").exists() {
-            return Err("Git index lock exists; cannot verify staging".into());
+            return Err(warning("Git index lock exists").text("; cannot verify staging"));
         }
         copy_index(snapshot, &dir.join("index"))?;
         // Reading a live split index through Git can freshen its shared base.
@@ -725,15 +737,15 @@ impl CheckoutPreview {
             settings: Self::staging_settings()?,
         };
         if !preview.paths(&["ls-files", "--unmerged", "-z"])?.is_empty() {
-            return Err("cannot preview with unmerged index entries".into());
+            return Err(warning("cannot preview with unmerged index entries"));
         }
         Ok(preview)
     }
 
-    fn guard_worktree(&mut self) -> Result<(), String> {
+    fn guard_worktree(&mut self) -> CliResult<()> {
         let root = git_path(&["rev-parse", "--show-toplevel"])?;
         let entries = self.paths(&["ls-files", "--stage", "-z"])?;
-        self.guard_submodules(&root, &entries)
+        Ok(self.guard_submodules(&root, &entries)?)
     }
 
     // Git add and status spawn Git inside populated submodules. Optional locks
@@ -803,7 +815,7 @@ impl CheckoutPreview {
         Ok(())
     }
 
-    fn staging_settings() -> Result<Vec<String>, String> {
+    fn staging_settings() -> CliResult<Vec<String>> {
         let mut settings = Vec::new();
         let config = git(&["config", "--null", "--list", "--includes"])?;
         for entry in config.split_terminator('\0') {
@@ -842,7 +854,7 @@ impl CheckoutPreview {
         command
     }
 
-    pub(super) fn paths(&self, args: &[&str]) -> Result<Vec<u8>, String> {
+    pub(super) fn paths(&self, args: &[&str]) -> CliResult<Vec<u8>> {
         let output = self
             .command()
             .args(args)
@@ -855,16 +867,16 @@ impl CheckoutPreview {
                     "cannot verify checkout without running an external clean filter".into(),
                 );
             }
-            return Err(format!("cannot verify checkout preview: {}", error.trim()));
+            return Err(failure("cannot verify checkout preview").detail(error.trim()));
         }
         Ok(output.stdout)
     }
 
-    fn run(&self, args: &[&str]) -> Result<String, String> {
-        String::from_utf8(self.paths(args)?).map_err(|e| e.to_string())
+    fn run(&self, args: &[&str]) -> CliResult<String> {
+        String::from_utf8(self.paths(args)?).map_err(|e| e.to_string().into())
     }
 
-    fn stage_changes(&self, selection: StageSelection) -> Result<String, String> {
+    fn stage_changes(&self, selection: StageSelection) -> CliResult<String> {
         // Git freshens matching objects even in alternates. Keep only private
         // copies of indexed objects available while writing trees and blobs.
         let objects = self.repo.dir().join("objects");
@@ -890,7 +902,8 @@ impl CheckoutPreview {
         selection: Option<StageSelection>,
         context: &CreateContext<'_>,
         needs_message: bool,
-    ) -> Result<(), String> {
+    ) -> CliResult<()> {
+        let color = context.invocation.stdout();
         ensure_no_operation_files()?;
         validate_source(context.parent_ref, context.parent_oid)?;
         if current_ref()? != context.parent_ref {
@@ -902,18 +915,18 @@ impl CheckoutPreview {
             if staged.is_empty() {
                 println!("No staging changes.");
             } else {
-                println!("Would stage:");
+                println!("{}:", color.bold("Would stage"));
                 for file in staged.lines() {
                     println!("  {file}");
                 }
             }
         } else {
-            println!("Would keep current staging.");
+            println!("{} current staging.", color.bold("Would keep"));
         }
         if changes.is_empty() {
             println!("No commit; would use the parent tip.");
         } else {
-            println!("Would commit:");
+            println!("{}:", color.bold("Would commit"));
             for file in changes.lines() {
                 println!("  {file}");
             }
@@ -923,7 +936,8 @@ impl CheckoutPreview {
             println!("Commit hooks and the editor are not run in preview.");
         }
         println!(
-            "Would create, switch to and track {} -> {} (cutoff {})",
+            "{} {} -> {} (cutoff {})",
+            color.bold("Would create, switch to and track"),
             context.target_ref.trim_start_matches("refs/heads/"),
             context.parent_ref.trim_start_matches("refs/heads/"),
             context.parent_oid
@@ -978,7 +992,7 @@ fn preview_exact_result(
     selection: StageSelection,
     state: &StackState,
     context: &CreateContext<'_>,
-) -> Result<(), String> {
+) -> CliResult<()> {
     let index_dir = snapshot
         .path
         .parent()
@@ -995,22 +1009,31 @@ fn preview_exact_result(
         )?;
         let candidate_has_changes = index_has_changes(&candidate, context.parent_oid, true)?;
         if candidate_has_changes {
-            return Err("staged changes require -m <message> in non-interactive mode".to_owned());
+            return Err(warning(MESSAGE_REQUIRED));
         }
         install_empty_preview(snapshot, &candidate, &temp_dir, context)?;
         create_child_without_commit(state, context)
     })();
-    let cleanup = fs::remove_dir_all(&temp_dir);
-    match (result, cleanup) {
-        (Err(error), Err(cleanup)) => Err(format!(
-            "{error}; could not clean preview directory: {cleanup}"
-        )),
-        (Err(error), _) => Err(error),
-        (Ok(()), Err(error)) => Err(format!(
-            "create succeeded but could not clean preview directory: {error}"
-        )),
-        (Ok(()), Ok(())) => Ok(()),
-    }
+    with_cleanup(
+        result,
+        fs::remove_dir_all(&temp_dir),
+        "create succeeded but ",
+        "could not clean preview directory",
+    )
+}
+
+fn with_cleanup(
+    result: CliResult<()>,
+    cleanup: io::Result<()>,
+    success: &str,
+    problem: &str,
+) -> CliResult<()> {
+    let Err(error) = cleanup else { return result };
+    let cleanup_warning = warning(problem).detail(error);
+    Err(match result {
+        Ok(()) => cleanup_warning.context(success),
+        Err(error) => error.text("; ").append(cleanup_warning),
+    })
 }
 
 fn create_temp_dir(parent: &Path) -> Result<PathBuf, String> {
@@ -1043,7 +1066,7 @@ fn run_alternate_add(
     selection: StageSelection,
     parent_ref: &str,
     parent_oid: &str,
-) -> Result<(), String> {
+) -> CliResult<()> {
     let root = git_path(&["rev-parse", "--show-toplevel"])?;
     validate_attached_source(parent_ref, parent_oid)?;
     let output = safe_git_command()
@@ -1056,10 +1079,7 @@ fn run_alternate_add(
     if output.status.success() {
         Ok(())
     } else {
-        Err(format!(
-            "Git staging preview failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ))
+        Err(failure("Git staging preview failed").stderr(&output.stderr))
     }
 }
 
@@ -1068,7 +1088,7 @@ fn install_empty_preview(
     candidate: &Path,
     temp_dir: &Path,
     context: &CreateContext<'_>,
-) -> Result<(), String> {
+) -> CliResult<()> {
     let lock_path = snapshot.path.with_file_name("index.lock");
     let mut lock_file = OpenOptions::new()
         .write(true)
@@ -1076,18 +1096,18 @@ fn install_empty_preview(
         .open(&lock_path)
         .map_err(|error| format!("could not acquire Git index lock: {error}"))?;
     let mut owns_lock = true;
-    let install_result = (|| {
+    let install_result = (|| -> CliResult<()> {
         let current = snapshot_index()?;
         if current.bytes != snapshot.bytes || current.modified != snapshot.modified {
-            return Err("Git index changed during staging preview".to_owned());
+            return Err("Git index changed during staging preview".into());
         }
         if !same_permissions(&current, snapshot) {
-            return Err("Git index permissions changed during staging preview".to_owned());
+            return Err("Git index permissions changed during staging preview".into());
         }
         if current_ref()? != context.parent_ref
             || git(&["rev-parse", "HEAD^{commit}"])?.trim() != context.parent_oid
         {
-            return Err("HEAD changed during staging preview".to_owned());
+            return Err("HEAD changed during staging preview".into());
         }
         validate_source(context.parent_ref, context.parent_oid)?;
         ensure_no_operation_files()?;
@@ -1097,23 +1117,23 @@ fn install_empty_preview(
                 return Ok(());
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Err("alternate Git index disappeared during staging preview".to_owned());
+                return Err("alternate Git index disappeared during staging preview".into());
             }
             Err(error) => {
-                return Err(format!("could not inspect alternate Git index: {error}"));
+                return Err(format!("could not inspect alternate Git index: {error}").into());
             }
         };
         if candidate_metadata.file_type().is_symlink()
             || !candidate_metadata.is_file()
             || is_reparse_point(&candidate_metadata)
         {
-            return Err("alternate Git index is not a regular file".to_owned());
+            return Err("alternate Git index is not a regular file".into());
         }
         if index_has_unmerged(candidate)? {
-            return Err("alternate index acquired unmerged entries".to_owned());
+            return Err("alternate index acquired unmerged entries".into());
         }
         if index_has_changes(candidate, context.parent_oid, true)? {
-            return Err("staging preview changed before index installation".to_owned());
+            return Err("staging preview changed before index installation".into());
         }
         let candidate_bytes = fs::read(candidate)
             .map_err(|error| format!("could not read alternate Git index: {error}"))?;
@@ -1127,7 +1147,7 @@ fn install_empty_preview(
             .set_modified(modified)
             .map_err(|error| format!("could not preserve Git index timestamp: {error}"))?;
         if lock_file.metadata().and_then(|meta| meta.modified()).ok() != Some(modified) {
-            return Err("replacement index timestamp was not preserved".to_owned());
+            return Err("replacement index timestamp was not preserved".into());
         }
         apply_snapshot_permissions(&lock_file, snapshot)?;
         lock_file
@@ -1137,7 +1157,7 @@ fn install_empty_preview(
         if let Some(expected) = &snapshot.bytes
             && fs::read(&snapshot.path).ok().as_ref() != Some(expected)
         {
-            return Err("Git index changed immediately before replacement".to_owned());
+            return Err("Git index changed immediately before replacement".into());
         }
         fs::rename(&lock_path, &snapshot.path)
             .map_err(|error| format!("could not atomically replace Git index: {error}"))?;
@@ -1150,26 +1170,19 @@ fn install_empty_preview(
     } else {
         Ok(())
     };
-    match (install_result, cleanup) {
-        (Err(error), Err(cleanup)) => Err(format!(
-            "{error}; could not remove owned Git index lock: {cleanup}"
-        )),
-        (Err(error), _) => Err(error),
-        (Ok(()), Err(cleanup)) => Err(format!(
-            "preview installed but could not remove owned Git index lock: {cleanup}"
-        )),
-        (Ok(()), Ok(())) => Ok(()),
-    }
+    with_cleanup(
+        install_result,
+        cleanup,
+        "preview installed but ",
+        "could not remove owned Git index lock",
+    )
 }
 
-fn create_child_without_commit(
-    state: &StackState,
-    context: &CreateContext<'_>,
-) -> Result<(), String> {
+fn create_child_without_commit(state: &StackState, context: &CreateContext<'_>) -> CliResult<()> {
     if current_ref()? != context.parent_ref
         || git(&["rev-parse", "HEAD^{commit}"])?.trim() != context.parent_oid
     {
-        return Err("HEAD changed during empty-child creation".to_owned());
+        return Err("HEAD changed during empty-child creation".into());
     }
     ensure_no_operation_files()?;
     validate_source(context.parent_ref, context.parent_oid)?;
@@ -1181,10 +1194,10 @@ fn commit_detached(
     parent: &str,
     message: Option<&str>,
     quiet: bool,
-) -> Result<String, String> {
+) -> CliResult<String> {
     validate_operation_and_source(parent_ref, parent)?;
     if current_ref()? != parent_ref || git(&["rev-parse", "HEAD^{commit}"])?.trim() != parent {
-        return Err("source branch or HEAD changed before commit".to_owned());
+        return Err("source branch or HEAD changed before commit".into());
     }
     let detach =
         crate::git::run_git_output(&["switch", "--detach", "--no-recurse-submodules", parent])?;
@@ -1204,16 +1217,15 @@ fn commit_detached(
                 parent_ref.trim_start_matches("refs/heads/"),
             ])?;
             if reattach.status.success() {
-                return Err(format!(
-                    "Git could not complete detach; non-forcing switch back to the source branch exited successfully: {}",
+                return Err(failure("Git could not complete detach").text(format!(
+                    "; non-forcing switch back to the source branch exited successfully: {}",
                     String::from_utf8_lossy(&detach.stderr).trim()
-                ));
+                )));
             }
         }
-        return Err(format!(
-            "Git could not complete detach at the original parent: {}",
-            String::from_utf8_lossy(&detach.stderr).trim(),
-        ));
+        return Err(
+            failure("Git could not complete detach at the original parent").stderr(&detach.stderr),
+        );
     }
     validate_detached_parent(parent_ref, parent)?;
     let mut command = safe_git_command();
@@ -1231,13 +1243,16 @@ fn commit_detached(
         .stderr(Stdio::inherit())
         .status()
         .map_err(|error| {
-            format!("could not run Git commit from detached HEAD at {parent}: {error}")
+            failure("could not run")
+                .text(" ")
+                .reference("Git commit")
+                .text(format!(" from detached HEAD at {parent}: {error}"))
         })?;
     if status.success() {
         let actual = match git(&["rev-parse", "HEAD^{commit}"]) {
             Ok(actual) => actual.trim().to_owned(),
             Err(_) => {
-                return Err("Git commit command succeeded, but the resulting HEAD could not be verified; leaving the observed state unchanged".to_owned());
+                return Err(unverified_commit());
             }
         };
         if actual != parent {
@@ -1249,18 +1264,19 @@ fn commit_detached(
                 return Ok(actual);
             }
         }
-        return Err("Git commit command succeeded, but the resulting HEAD could not be verified; leaving the observed state unchanged".to_owned());
+        return Err(unverified_commit());
     }
     let actual = git(&["rev-parse", "HEAD^{commit}"])?.trim().to_owned();
     if actual != parent {
         return Err(
-            "Git commit failed; see observed HEAD below, leaving that state unchanged".to_owned(),
+            commit_failure().text("; see observed HEAD below, leaving that state unchanged")
         );
     }
     if !head_is_detached_at(parent)? {
         return Err(
-            "HEAD is no longer detached at the original parent after Git commit failure; leaving the observed state unchanged"
-                .to_owned(),
+            failure("HEAD is no longer detached at the original parent after ")
+                .reference("Git commit")
+                .text(" failure; leaving the observed state unchanged"),
         );
     }
     ensure_no_operation()?;
@@ -1274,72 +1290,78 @@ fn commit_detached(
         parent_ref.trim_start_matches("refs/heads/"),
     ])?;
     if reattach.status.success() {
-        return Err(
-            "Git commit failed; non-forcing switch back to the source branch exited successfully"
-                .to_owned(),
-        );
+        return Err(commit_failure()
+            .text("; non-forcing switch back to the source branch exited successfully"));
     }
-    Err(format!(
-        "Git commit failed; non-forcing switch back to the source branch failed: {}",
+    Err(commit_failure().text(format!(
+        "; non-forcing switch back to the source branch failed: {}",
         String::from_utf8_lossy(&reattach.stderr).trim()
-    ))
+    )))
 }
 
-fn validate_source(parent_ref: &str, parent_oid: &str) -> Result<(), String> {
+fn commit_failure() -> Diagnostic {
+    Diagnostic::failed_command("Git commit")
+}
+
+fn unverified_commit() -> Diagnostic {
+    failure("")
+        .reference("Git commit")
+        .text(" command succeeded, but ")
+        .problem("the resulting HEAD could not be verified")
+        .text("; leaving the observed state unchanged")
+}
+
+fn validate_source(parent_ref: &str, parent_oid: &str) -> CliResult<()> {
     let symbolic =
         crate::git::run_git_output(&["symbolic-ref", "--quiet", "--no-recurse", parent_ref])?;
     if symbolic.status.success() {
-        return Err(format!("source ref `{parent_ref}` became symbolic"));
+        return Err(format!("source ref `{parent_ref}` became symbolic").into());
     }
     if symbolic.status.code() != Some(1) {
-        return Err(format!(
-            "could not verify source ref `{parent_ref}` is direct"
-        ));
+        return Err(format!("could not verify source ref `{parent_ref}` is direct").into());
     }
     let tip = crate::git::resolve_reference(parent_ref)?;
     if tip.oid != parent_oid {
         return Err(
-            "source branch moved during create; refusing to publish over the changed ref"
-                .to_owned(),
+            "source branch moved during create; refusing to publish over the changed ref".into(),
         );
     }
     Ok(())
 }
 
-fn validate_operation_and_source(parent_ref: &str, parent_oid: &str) -> Result<(), String> {
+fn validate_operation_and_source(parent_ref: &str, parent_oid: &str) -> CliResult<()> {
     ensure_no_operation()?;
     validate_source(parent_ref, parent_oid)
 }
 
-fn validate_attached_source(parent_ref: &str, parent_oid: &str) -> Result<(), String> {
+fn validate_attached_source(parent_ref: &str, parent_oid: &str) -> CliResult<()> {
     validate_operation_and_source(parent_ref, parent_oid)?;
     if current_ref()? != parent_ref
         || git(&["rev-parse", "--verify", "HEAD^{commit}"])?.trim() != parent_oid
     {
-        return Err("HEAD changed from the captured source branch before staging".to_owned());
+        return Err("HEAD changed from the captured source branch before staging".into());
     }
     Ok(())
 }
 
-fn head_is_detached_at(expected_oid: &str) -> Result<bool, String> {
+fn head_is_detached_at(expected_oid: &str) -> CliResult<bool> {
     let symbolic =
         crate::git::run_git_output(&["symbolic-ref", "--quiet", "--no-recurse", "HEAD"])?;
     if symbolic.status.success() {
         return Ok(false);
     }
     if symbolic.status.code() != Some(1) {
-        return Err(format!(
-            "could not determine whether HEAD is detached: {}",
-            String::from_utf8_lossy(&symbolic.stderr).trim()
-        ));
+        return Err(
+            failure("could not determine whether HEAD is detached").stderr(&symbolic.stderr)
+        );
     }
     Ok(git(&["rev-parse", "--verify", "HEAD^{commit}"])?.trim() == expected_oid)
 }
 
-fn validate_detached_parent(parent_ref: &str, parent_oid: &str) -> Result<(), String> {
+fn validate_detached_parent(parent_ref: &str, parent_oid: &str) -> CliResult<()> {
     validate_operation_and_source(parent_ref, parent_oid)?;
     if !head_is_detached_at(parent_oid)? {
-        return Err("HEAD is not detached at the expected parent; refusing to commit".to_owned());
+        return Err("HEAD is not detached at the expected parent; refusing to commit".into());
     }
     Ok(())
 }
@@ -1379,7 +1401,7 @@ fn publish_ref(
     parent_ref: &str,
     parent_oid: &str,
     has_detached_commit: bool,
-) -> Result<(), String> {
+) -> CliResult<()> {
     let mut child = safe_git_command()
         .args(["update-ref", "--stdin"])
         .stdin(Stdio::piped())
@@ -1440,9 +1462,7 @@ fn publish_ref(
     let symbolic =
         crate::git::run_git_output(&["symbolic-ref", "--quiet", "--no-recurse", reference])?;
     if symbolic.status.success() || symbolic.status.code() != Some(1) {
-        return Err(format!(
-            "refusing symbolic or unverifiable branch ref `{reference}`"
-        ));
+        return Err(format!("refusing symbolic or unverifiable branch ref `{reference}`").into());
     }
     validate_source(parent_ref, parent_oid)?;
     ensure_no_operation_files()?;
@@ -1452,7 +1472,7 @@ fn publish_ref(
         current_ref()? == parent_ref && git(&["rev-parse", "HEAD^{commit}"])?.trim() == parent_oid
     };
     if !head_matches {
-        return Err("HEAD or source ref changed before branch publication".to_owned());
+        return Err("HEAD or source ref changed before branch publication".into());
     }
     transaction
         .input
@@ -1479,10 +1499,11 @@ fn publish_ref(
         return Err(format!(
             "Git rejected guarded branch publication (exit status {})",
             child_status
-        ));
+        )
+        .into());
     }
     if transaction.output.try_recv().is_ok() {
-        return Err("Git returned unexpected output after ref transaction commit".to_owned());
+        return Err("Git returned unexpected output after ref transaction commit".into());
     }
     Ok(())
 }
@@ -1491,16 +1512,16 @@ fn read_ref_acknowledgment(
     output: &std::sync::mpsc::Receiver<io::Result<String>>,
     expected: &str,
     phase: &str,
-) -> Result<(), String> {
+) -> CliResult<()> {
     let line = output
         .recv()
         .map_err(|_| format!("Git omitted the {phase} acknowledgment"))?
-        .map_err(|error| format!("could not read {phase} acknowledgment: {error}"))?;
+        .map_err(|error| failure(format!("could not read {phase} acknowledgment")).detail(error))?;
     if line.trim_end_matches(['\r', '\n']) != expected {
-        return Err(format!(
-            "Git returned unexpected {phase} acknowledgment: {}",
-            line.trim_end()
-        ));
+        return Err(
+            failure(format!("Git returned unexpected {phase} acknowledgment"))
+                .detail(line.trim_end()),
+        );
     }
     Ok(())
 }
@@ -1509,8 +1530,8 @@ fn publish_and_record(
     state: &StackState,
     child_oid: &str,
     context: &CreateContext<'_>,
-) -> Result<(), String> {
-    let failure = |error| format_create_failure(context, child_oid, error);
+) -> CliResult<()> {
+    let publication_failure = |error| format_create_failure(context, child_oid, error);
     publish_ref(
         context.target_ref,
         child_oid,
@@ -1518,18 +1539,18 @@ fn publish_and_record(
         context.parent_oid,
         child_oid != context.parent_oid,
     )
-    .map_err(failure)?;
+    .map_err(publication_failure)?;
     crate::nav::switch_to_branch(context.target_ref, context.invocation)
-        .map_err(|error| failure(format!("checkout failed: {error}")))?;
+        .map_err(|error| publication_failure(error.context("checkout failed: ")))?;
     let current = current_ref();
     let child = crate::git::resolve_reference(context.target_ref);
     let parent = crate::git::resolve_reference(context.parent_ref);
-    if current.as_deref() != Ok(context.target_ref)
-        || child.as_ref().map(|reference| reference.oid.as_str()) != Ok(child_oid)
-        || parent.as_ref().map(|reference| reference.oid.as_str()) != Ok(context.parent_oid)
+    if current.as_deref().ok() != Some(context.target_ref)
+        || child.as_ref().ok().map(|reference| reference.oid.as_str()) != Some(child_oid)
+        || parent.as_ref().ok().map(|reference| reference.oid.as_str()) != Some(context.parent_oid)
     {
-        return Err(failure(
-            "checkout/ref verification failed; preserve current HEAD and refs".to_owned(),
+        return Err(publication_failure(
+            failure("checkout/ref verification failed").text("; preserve current HEAD and refs"),
         ));
     }
     let desired = crate::stack::serialize_state(state);
@@ -1539,6 +1560,7 @@ fn publish_and_record(
         METADATA_LOCK,
         Some(context.original_metadata),
         desired.as_bytes(),
+        context.invocation.stderr(),
         || {
             let existing = crate::stack::parse_state(context.original_metadata)?;
             crate::stack::validate_state(&existing)?;
@@ -1546,19 +1568,19 @@ fn publish_and_record(
             crate::stack::validate_state(&proposed)?;
             let current = current_ref()?;
             if current != context.target_ref {
-                return Err("HEAD moved before stack metadata save".to_owned());
+                return Err("HEAD moved before stack metadata save".into());
             }
             validate_source(context.target_ref, child_oid)?;
             validate_source(context.parent_ref, context.parent_oid)?;
             let child = crate::git::resolve_reference(context.target_ref)?;
             let parent = crate::git::resolve_reference(context.parent_ref)?;
             if child.oid != child_oid || parent.oid != context.parent_oid {
-                return Err("branch refs changed before stack metadata save".to_owned());
+                return Err("branch refs changed before stack metadata save".into());
             }
             Ok(())
         },
     )
-    .map_err(|error| failure(format!("stack metadata was not saved: {error}")))?;
+    .map_err(|error| publication_failure(failure("stack metadata was not saved").detail(error)))?;
     context.invocation.status(format_args!(
         "Created {} from {}.",
         context.target_ref.trim_start_matches("refs/heads/"),
@@ -1567,7 +1589,11 @@ fn publish_and_record(
     Ok(())
 }
 
-fn format_create_failure(context: &CreateContext<'_>, child_oid: &str, error: String) -> String {
+fn format_create_failure(
+    context: &CreateContext<'_>,
+    child_oid: &str,
+    error: Diagnostic,
+) -> Diagnostic {
     let head_ref = crate::git::run_git_output(&["symbolic-ref", "--quiet", "--no-recurse", "HEAD"]);
     let head = match head_ref {
         Ok(output) if output.status.success() => {
@@ -1593,8 +1619,8 @@ fn format_create_failure(context: &CreateContext<'_>, child_oid: &str, error: St
     let parent = crate::git::resolve_reference(context.parent_ref)
         .map(|reference| reference.oid)
         .unwrap_or_else(|_| "unverifiable".to_owned());
-    format!(
-        "{error}; HEAD {head}; source {}={parent} (expected {}); child {}={child} (expected {child_oid}); metadata_saved=false",
+    error.text(format!(
+        "; HEAD {head}; source {}={parent} (expected {}); child {}={child} (expected {child_oid}); metadata_saved=false",
         context.parent_ref, context.parent_oid, context.target_ref
-    )
+    ))
 }

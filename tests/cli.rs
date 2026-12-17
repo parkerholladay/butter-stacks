@@ -33,10 +33,152 @@ mod untrack;
 
 static NEXT_FIXTURE: AtomicUsize = AtomicUsize::new(0);
 
+#[cfg(unix)]
+#[derive(Clone, Copy)]
+enum Terminal {
+    Stdout(u16),
+    Stderr,
+}
+
+#[cfg(unix)]
+fn expected_problem(code: u8, reason: &str) -> String {
+    format!("\x1b[{code}mbs:\x1b[0m \x1b[{code}m{reason}\x1b[0m")
+}
+
+#[cfg(unix)]
+fn strip_color(text: &str) -> String {
+    [
+        "0", "1", "31", "32", "33", "34", "35", "36", "1;32", "1;33", "1;34", "1;35", "1;36",
+    ]
+    .iter()
+    .fold(text.to_owned(), |s, code| {
+        s.replace(&format!("\x1b[{code}m"), "")
+    })
+}
+
 struct Fixture {
     root: PathBuf,
     home: PathBuf,
     path: std::ffi::OsString,
+}
+
+#[cfg(unix)]
+impl Fixture {
+    fn terminal_env(&self, program: &str) -> Command {
+        let mut cmd = Command::new(program);
+        cmd.env_clear()
+            .current_dir(self.root.join("repo"))
+            .env("PATH", &self.path)
+            .env("HOME", &self.home)
+            .env("TMPDIR", &self.root)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null");
+        cmd
+    }
+
+    fn wrap_git(&mut self, script: &str) {
+        let bin = self.root.join("git-bin");
+        fs::create_dir(&bin).unwrap();
+        let real_git = std::env::split_paths(&self.path)
+            .map(|dir| dir.join("git"))
+            .find(|path| path.is_file())
+            .unwrap();
+        std::os::unix::fs::symlink(real_git, bin.join("real-git")).unwrap();
+        let wrapper = bin.join("git");
+        fs::write(
+            &wrapper,
+            format!("#!/bin/sh\n{script}\nexec real-git \"$@\"\n"),
+        )
+        .unwrap();
+        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+        self.path =
+            std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&self.path)))
+                .unwrap();
+    }
+
+    fn terminal_command(&self, terminal: Option<Terminal>) -> Command {
+        let mut cmd = if let Some(terminal) = terminal {
+            let (width, stream) = match terminal {
+                Terminal::Stdout(width) => (width, "stdout"),
+                Terminal::Stderr => (120, "stderr"),
+            };
+            let mut python = self.terminal_env("python3");
+            python
+                .args([
+                    "-c",
+                    r#"
+import errno, fcntl, os, select, struct, subprocess, sys, termios, time, tty
+master, slave = os.openpty()
+tty.setraw(slave)
+fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 24, int(sys.argv[1]), 0, 0))
+stream = sys.argv[2]
+child = subprocess.Popen(sys.argv[3:], **{stream: slave})
+os.close(slave)
+try:
+    end = time.monotonic() + 15
+    while select.select([master], [], [], max(0, end - time.monotonic()))[0]:
+        data = os.read(master, 4096)
+        if not data:
+            break
+        getattr(sys, stream).buffer.write(data)
+    else:
+        child.kill()
+        child.wait()
+        raise TimeoutError()
+except OSError as error:
+    if error.errno != errno.EIO:
+        raise
+sys.exit(child.wait(timeout=2))
+"#,
+                ])
+                .arg(width.to_string())
+                .arg(stream)
+                .arg(env!("CARGO_BIN_EXE_bs"));
+            python
+        } else {
+            self.terminal_env(env!("CARGO_BIN_EXE_bs"))
+        };
+        cmd.env("GIT_TERMINAL_PROMPT", "0");
+        cmd
+    }
+
+    fn terminal_error(&self, args: &[&str]) -> String {
+        self.terminal(Terminal::Stderr, args, false)
+    }
+
+    fn assert_color_parity(
+        &self,
+        stream: Terminal,
+        args: &[&str],
+        success: bool,
+    ) -> (String, String) {
+        let styled = self.terminal(stream, args, success);
+        let plain = self.terminal(stream, &[args, &["--no-color"]].concat(), success);
+        assert_eq!(strip_color(&styled), plain, "{args:?}");
+        (styled, plain)
+    }
+
+    fn terminal_output(&self, stream: Terminal, args: &[&str]) -> Output {
+        self.terminal_command(Some(stream))
+            .env("TERM", "xterm")
+            .args(args)
+            .output()
+            .unwrap()
+    }
+
+    fn terminal(&self, stream: Terminal, args: &[&str], success: bool) -> String {
+        let out = self.terminal_output(stream, args);
+        assert_eq!(
+            out.status.code(),
+            Some(i32::from(!success)),
+            "{args:?}: {out:?}"
+        );
+        String::from_utf8(match stream {
+            Terminal::Stdout(_) => out.stdout,
+            Terminal::Stderr => out.stderr,
+        })
+        .unwrap()
+    }
 }
 
 impl Fixture {
@@ -8397,46 +8539,53 @@ fn create_reports_aborted_ref_transaction_without_publishing_or_saving_metadata(
 
 #[cfg(unix)]
 #[test]
-fn create_aborts_unexpected_prepare_acknowledgment_with_bounded_ref_cleanup() {
-    use std::os::unix::fs::PermissionsExt;
+fn color_create_keeps_verification_advice_and_observed_refs_plain() {
+    let f = repair::setup();
+    let oid = repair::git(&f, &["rev-parse", "HEAD"]);
+    let hook = f.root.join("repo/.git/hooks/post-checkout");
+    fs::write(&hook, "#!/bin/sh\ngit symbolic-ref HEAD refs/heads/trunk\n").unwrap();
+    fs::set_permissions(hook, fs::Permissions::from_mode(0o755)).unwrap();
 
+    let error = f.terminal_error(&["create", "topic", "--no-interactive"]);
+
+    let problem = "checkout/ref verification failed";
+    let context = format!(
+        "; preserve current HEAD and refs; HEAD attached to refs/heads/trunk at {oid}; \
+         source refs/heads/trunk={oid} (expected {oid}); child refs/heads/topic={oid} (expected {oid}); metadata_saved=false\n"
+    );
+    assert_eq!(strip_color(&error), format!("bs: {problem}{context}"));
+    assert_eq!(error, format!("{}{context}", expected_problem(31, problem)));
+}
+
+#[cfg(unix)]
+#[test]
+fn color_create_aborts_unexpected_prepare_acknowledgment_with_bounded_ref_cleanup() {
     let mut fixture = Fixture::new();
-    let checkout = fixture.root.join("create-unexpected-prepare-ack");
+    let checkout = fixture.root.join("repo");
     fixture.create_checkout(&checkout);
     fixture.run_butter(&checkout, &["init", "trunk"]);
     let parent = fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout;
     let refs_before = fixture.run_git(&checkout, &["show-ref"]).stdout;
     let index_before = fs::read(checkout.join(".git/index")).unwrap();
     let metadata_before = fs::read(checkout.join(".git/butter-stacks")).unwrap();
-    let real_git = std::env::split_paths(&fixture.path)
-        .map(|directory| directory.join("git"))
-        .find(|path| path.is_file())
-        .expect("find real fixture Git executable");
-    let wrapper_dir = fixture.root.join("protocol-wrapper");
-    fs::create_dir(&wrapper_dir).unwrap();
-    let wrapper = wrapper_dir.join("git");
-    fs::write(
-        &wrapper,
-        format!(
-            "#!/bin/sh\n\
-             if [ \"$1\" = update-ref ] && [ \"$2\" = --stdin ]; then\n\
-               '{}' \"$@\" | sed -u 's/^prepare: ok$/prepare: unexpected/'\n\
-               exit $?\n\
-             fi\n\
-             exec '{}' \"$@\"\n",
-            real_git.display(),
-            real_git.display()
-        ),
-    )
-    .unwrap();
-    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
-    fixture.path = std::env::join_paths(
-        std::iter::once(wrapper_dir).chain(std::env::split_paths(&fixture.path)),
-    )
-    .unwrap();
+    fixture.wrap_git(
+        r#"if [ "$1" = update-ref ] && [ "$2" = --stdin ]; then
+    real-git "$@" | sed -u 's/^prepare: ok$/prepare: unexpected `bs abort`/'
+    exit $?
+fi"#,
+    );
 
-    let output = fixture.run_butter_bounded(&checkout, &["create", "preview", "--no-interactive"]);
+    let args = ["create", "preview", "--no-interactive"];
+    let output = fixture.run_butter_bounded(&checkout, &args);
     let error = String::from_utf8_lossy(&output.stderr);
+    let colored = fixture.terminal_error(&args);
+
+    assert_eq!(strip_color(&colored), error);
+    let problem = expected_problem(31, "Git returned unexpected prepare acknowledgment");
+    assert!(
+        colored.starts_with(&format!("{problem}: prepare: unexpected `bs abort`; HEAD ")),
+        "{colored:?}"
+    );
 
     assert!(!output.status.success(), "{output:?}");
     assert_ne!(

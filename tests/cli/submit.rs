@@ -15,7 +15,7 @@ with open('../calls','a') as log:
     print(method, path, fields, file=log)
 state = json.load(open('../state'))
 if state.get('fail') == method+' '+path:
-    sys.exit('API unavailable')
+    sys.exit(state.get('detail', 'API unavailable'))
 if path == 'user':
     print('{"id":42}')
     sys.exit()
@@ -150,50 +150,8 @@ fn setup_fork() -> Fixture {
 }
 
 fn run_submit(f: &Fixture, width: Option<u16>, term: &str, args: &[&str]) -> std::process::Output {
-    let mut cmd = if let Some(width) = width {
-        let mut python = std::process::Command::new("python3");
-        python
-            .args([
-                "-c",
-                r#"
-import errno, fcntl, os, select, struct, subprocess, sys, termios, time, tty
-master, slave = os.openpty()
-tty.setraw(slave)
-fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 24, int(sys.argv[1]), 0, 0))
-child = subprocess.Popen(sys.argv[2:], stdout=slave)
-os.close(slave)
-try:
-    end = time.monotonic() + 15
-    while select.select([master], [], [], max(0, end - time.monotonic()))[0]:
-        data = os.read(master, 4096)
-        if not data:
-            break
-        sys.stdout.buffer.write(data)
-    else:
-        child.kill()
-        child.wait()
-        raise TimeoutError()
-except OSError as error:
-    if error.errno != errno.EIO:
-        raise
-sys.exit(child.wait(timeout=2))
-"#,
-            ])
-            .arg(width.to_string())
-            .arg(env!("CARGO_BIN_EXE_bs"));
-        python
-    } else {
-        std::process::Command::new(env!("CARGO_BIN_EXE_bs"))
-    };
-    cmd.env_clear()
-        .current_dir(f.root.join("repo"))
-        .env("PATH", &f.path)
-        .env("HOME", &f.home)
-        .env("TMPDIR", &f.root)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("TERM", term);
+    let mut cmd = f.terminal_command(width.map(super::Terminal::Stdout));
+    cmd.env("TERM", term);
     if term == "dumb" || width.is_none() {
         cmd.env("FORCE_HYPERLINK", "1");
     }
@@ -271,7 +229,7 @@ fn global_options_keep_full_plain_failure_progress_with_narrow_link_capable_stdo
 }
 
 #[test]
-fn links_only_known_numbers_and_fits_terminal_cells() {
+fn color_links_only_known_numbers_and_fits_terminal_cells() {
     let f = setup();
     git(&f, &["switch", "trunk"]);
     run(
@@ -282,27 +240,23 @@ fn links_only_known_numbers_and_fits_terminal_cells() {
     git(&f, &["commit", "--allow-empty", "-m", "New layer"]);
     let link = "\x1b]8;;https://github.com/team/example/pull/1\x1b\\#1\x1b]8;;\x1b\\";
 
-    let new = submit_output(&f, Some(80), "xterm-kitty", &["--dry-run"]);
-    let published = submit_output(&f, Some(21), "xterm-kitty", &[]);
-    let preview = submit_output(&f, Some(24), "xterm-kitty", &["--dry-run"]);
+    let kitty = |width, args: &[&str]| submit_output(&f, Some(width), "xterm-kitty", args);
+    let new = kitty(80, &["--dry-run"]);
+    let published = kitty(21, &[]);
+    let preview = kitty(24, &["--dry-run"]);
     assert_eq!(
-        preview,
-        submit_output(
-            &f,
-            Some(24),
-            "xterm-kitty",
-            &["--no-color", "-q", "--dry-run"]
-        )
+        super::strip_color(&preview),
+        kitty(24, &["--no-color", "-q", "--dry-run"])
     );
 
     assert_eq!(
         new,
-        "Dry run (no writes): push to origin\n界e\u{301}-middle-end: (created)\n"
+        "\x1b[1mDry run (no writes)\x1b[0m: push to origin\n界e\u{301}-middle-end: (created)\n"
     );
     assert_eq!(published, format!("界e\u{301}…end: {link} (created)\n"));
     assert_eq!(
         preview,
-        format!("Dry run: origin\n界e\u{301}…end: {link} (up to date)\n")
+        format!("\x1b[1mDry run\x1b[0m: origin\n界e\u{301}…end: {link} (up to date)\n")
     );
 }
 
@@ -324,7 +278,7 @@ fn keeps_plain_terminal_numbers_and_unabridged_pipes_even_when_forced() {
         preview,
         "Dry run (no writes): push to origin\na: #1 (up to date)\n"
     );
-    assert_eq!(unknown, preview);
+    assert_eq!(super::strip_color(&unknown), preview);
     assert_eq!(tiny, "…: #1 (up to date)\n");
 }
 
@@ -822,12 +776,55 @@ fn accepts_restack_but_rejects_external_updates_even_after_background_fetch() {
     }
 }
 
-#[test]
-fn reports_completed_push_but_not_pr_success_when_retarget_fails() {
+fn setup_retarget() -> (Fixture, Value) {
     let f = setup();
     run(&f, &["submit"], true);
     let mut data = state(&f);
     data["prs"][1]["base"]["ref"] = json!("trunk");
+    (f, data)
+}
+
+#[test]
+fn color_highlights_only_unknown_heads_and_preserves_external_failure_detail() {
+    let (f, mut data) = setup_retarget();
+    data["missing_sha"] = json!(true);
+    data["fail"] = json!("PATCH repos/team/example/pulls/2");
+    data["detail"] = json!("run `bs abort` or gh auth login");
+    save(&f, &data);
+    let output = |args: &[&str]| submit_output(&f, Some(80), "xterm", args);
+    let results = "a: #1 (\x1b[33mhead unknown\x1b[0m)\nb: #2 (retargeted)\n";
+
+    let preview = output(&["--dry-run", "-q"]);
+    let plain = output(&["--no-color", "--dry-run"]);
+
+    assert_eq!(
+        preview,
+        format!("\x1b[1mDry run (no writes)\x1b[0m: push to origin\n{results}")
+    );
+    assert_eq!(super::strip_color(&preview), plain);
+    assert_eq!(state(&f), data);
+    let error = f.terminal_error(&["submit", "-q"]);
+    assert_eq!(
+        error,
+        "a: https://github.com/team/example/pull/1 (head unknown)\n\
+         \x1b[31mbs:\x1b[0m pushed b; retargeting #2 to a: \
+         \x1b[1mgh PATCH repos/team/example/pulls/2\x1b[0m \x1b[31mfailed\x1b[0m; \
+         check `\x1b[36mgh auth status\x1b[0m` and repository access: run `bs abort` or gh auth login\n\
+         Resolve the issue and rerun `\x1b[36mbs submit\x1b[0m`.\n"
+    );
+    assert_eq!(
+        super::strip_color(&error),
+        run(&f, &["submit", "-q"], false)
+    );
+    data["fail"] = Value::Null;
+    save(&f, &data);
+    assert_eq!(output(&[]), results);
+    assert!(!state(&f).to_string().contains("\\u001b"));
+}
+
+#[test]
+fn reports_completed_push_but_not_pr_success_when_retarget_fails() {
+    let (f, mut data) = setup_retarget();
     data["fail"] = json!("PATCH repos/team/example/pulls/2");
     save(&f, &data);
 
@@ -845,11 +842,8 @@ fn reports_completed_push_but_not_pr_success_when_retarget_fails() {
 
 #[test]
 fn avoids_claiming_head_changes_without_a_pr_sha() {
-    let f = setup();
-    run(&f, &["submit"], true);
-    let mut data = state(&f);
+    let (f, mut data) = setup_retarget();
     data["missing_sha"] = json!(true);
-    data["prs"][1]["base"]["ref"] = json!("trunk");
     save(&f, &data);
 
     let preview = run(&f, &["submit", "--dry-run"], true);

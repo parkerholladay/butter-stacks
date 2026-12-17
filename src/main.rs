@@ -1,28 +1,31 @@
+use diagnostic::{CliResult, Diagnostic, failure, warning};
 use invocation::Invocation;
 use std::{env, process::ExitCode};
 
 fn main() -> ExitCode {
-    match run(env::args().skip(1).collect()) {
+    let mut invocation = Invocation::default();
+    match run(env::args().skip(1).collect(), &mut invocation) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
-            eprintln!("bs: {message}");
+            invocation.report_failure();
+            eprintln!("{}", message.report(invocation.stderr()));
             ExitCode::FAILURE
         }
     }
 }
 
-fn run(args: Vec<String>) -> Result<(), String> {
+fn run(args: Vec<String>, invocation: &mut Invocation) -> CliResult<()> {
     if let [command, words @ ..] = args.as_slice()
         && command == "__complete"
     {
         completion::print_candidates(words);
         return Ok(());
     }
-    let (mut invocation, args) = Invocation::parse(args)?;
-    dispatch(&args, &mut invocation).inspect_err(|_| invocation.report_failure())
+    let args = invocation.parse(args)?;
+    dispatch(&args, invocation)
 }
 
-fn dispatch(args: &[String], invocation: &mut Invocation) -> Result<(), String> {
+fn dispatch(args: &[String], invocation: &mut Invocation) -> CliResult<()> {
     if let Some(page) = help::render(args)? {
         println!("{page}");
         return Ok(());
@@ -48,7 +51,7 @@ fn dispatch(args: &[String], invocation: &mut Invocation) -> Result<(), String> 
                 git::require_supported_version()?;
                 restack::resume(command, invocation)
             }
-            _ => Err(format!("Usage: bs {command}")),
+            _ => Err(Diagnostic::usage(format!("bs {command}"))),
         },
         [command, rest @ ..] if command == "submit" => submit::run(rest, invocation),
         [command, rest @ ..] if command == "create" => {
@@ -62,7 +65,9 @@ fn dispatch(args: &[String], invocation: &mut Invocation) -> Result<(), String> 
                 [name] if name != "--" => Some(name),
                 [separator, name] if separator == "--" => Some(name),
                 _ => {
-                    return Err("Usage: bs init [<local-trunk>] or bs init -- <local-trunk>".into());
+                    return Err(Diagnostic::usage("bs init [<local-trunk>]")
+                        .text(" or ")
+                        .reference("bs init -- <local-trunk>"));
                 }
             };
             git::require_supported_version()?;
@@ -78,12 +83,13 @@ fn dispatch(args: &[String], invocation: &mut Invocation) -> Result<(), String> 
             track::track(rest, invocation)
         }
         [command, rest @ ..] if command == "untrack" => untrack::run(rest, invocation),
-        _ => Err("unknown command; run `bs --help` for usage".to_owned()),
+        _ => Err(Diagnostic::unknown_command()),
     }
 }
 
 mod completion;
 mod create;
+mod diagnostic;
 mod git;
 mod help;
 mod init;

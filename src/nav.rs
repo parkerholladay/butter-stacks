@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::{git, stack::StackState};
+use crate::{CliResult, Diagnostic, failure, git, stack::StackState, warning};
 
 #[derive(Clone, Copy)]
 enum Direction {
@@ -20,60 +20,62 @@ enum Target<'a> {
     Ambiguous(&'a str, Vec<&'a str>),
 }
 
-fn usage(command: &str) -> String {
+fn usage(command: &str) -> Diagnostic {
     if command == "down" {
-        "Usage: bs down".to_owned()
+        Diagnostic::usage("bs down")
     } else if matches!(command, "restack" | "sync") {
-        format!("Usage: bs {command} [--stack <root-branch>] [--dry-run]")
+        Diagnostic::usage(format!("bs {command} [--stack <root-branch>] [--dry-run]"))
     } else {
-        format!("Usage: bs {command} [--stack <root-branch>]")
+        Diagnostic::usage(format!("bs {command} [--stack <root-branch>]"))
     }
 }
 
-pub(super) fn parse_args<'a>(command: &str, args: &'a [String]) -> Result<Option<&'a str>, String> {
+pub(super) fn parse_args<'a>(command: &str, args: &'a [String]) -> CliResult<Option<&'a str>> {
     if args.is_empty() {
         return Ok(None);
     }
     if args.len() == 2 && args[0] == "--stack" {
         if command == "down" {
-            return Err(
-                "`--stack` is supported only by `up`, `top`, `bottom`, `restack`, and `sync`"
-                    .to_owned(),
-            );
+            return Err(warning(
+                "`--stack` is supported only by `up`, `top`, `bottom`, `restack`, and `sync`",
+            ));
         }
         let root = args[1].as_str();
         if root.is_empty() || root.starts_with('-') {
-            return Err(format!(
+            return Err(warning(format!(
                 "invalid stack root `{}`",
                 escape_bytes(root.as_bytes())
-            ));
+            )));
         }
         return Ok(Some(root));
     }
     if command == "up" && args.len() == 1 && args[0] != "--stack" {
-        return Err("unknown command; run `bs --help` for usage".to_owned());
+        return Err(Diagnostic::unknown_command());
     }
-    Err(format!(
-        "invalid arguments for `bs {command}`; {}",
-        usage(command)
-    ))
+    Err(warning("invalid arguments for")
+        .text(" `")
+        .reference(format!("bs {command}"))
+        .text("`; ")
+        .append(usage(command)))
 }
 
 pub(super) fn navigate(
     command: &str,
     selected_root: Option<&str>,
     invocation: &crate::Invocation,
-) -> Result<(), String> {
+) -> CliResult<()> {
     let inside = git::run_git_output(&["rev-parse", "--is-inside-work-tree"])?;
     if !inside.status.success() || inside.stdout != b"true\n" {
-        return Err("not inside a Git working tree".to_owned());
+        return Err(warning("not inside a Git working tree"));
     }
     let (_, path) = crate::stack::get_state_paths()?;
     let bytes = fs::read(&path).map_err(|error| {
         if error.kind() == io::ErrorKind::NotFound {
-            "no tracked stacks metadata; run `bs init`".to_owned()
+            warning("no tracked stacks metadata")
+                .text("; run ")
+                .command("bs init")
         } else {
-            format!("could not read tracked stacks metadata: {error}")
+            failure("could not read tracked stacks metadata").detail(error)
         }
     })?;
     let state = crate::stack::parse_state(&bytes)?;
@@ -82,12 +84,11 @@ pub(super) fn navigate(
     let head = git::run_git_output(&["symbolic-ref", "--quiet", "--no-recurse", "HEAD"])?;
     if !head.status.success() {
         if head.status.code() == Some(1) {
-            return Err("detached HEAD; switch to a tracked branch before navigating".to_owned());
+            return Err(
+                warning("detached HEAD").text("; switch to a tracked branch before navigating")
+            );
         }
-        return Err(format!(
-            "could not resolve current branch: {}",
-            escape_bytes(&head.stderr)
-        ));
+        return Err(failure("could not resolve current branch").detail(escape_bytes(&head.stderr)));
     }
     let current = strip_line_ending(
         std::str::from_utf8(&head.stdout)
@@ -95,15 +96,18 @@ pub(super) fn navigate(
     )
     .to_owned();
     if !current.starts_with("refs/heads/") {
-        return Err("HEAD is not attached to a local branch".to_owned());
+        return Err(warning("HEAD is not attached to a local branch"));
     }
     if is_symbolic_branch(&current)? {
-        return Err(format!(
-            "current branch `{current}` is a symbolic ref; switch to a direct tracked branch"
-        ));
+        return Err(
+            warning(format!("current branch `{current}` is a symbolic ref"))
+                .text("; switch to a direct tracked branch"),
+        );
     }
     if selected_root.is_some() && current != state.trunk {
-        return Err("--stack may only be used from the configured trunk".to_owned());
+        return Err(warning(
+            "--stack may only be used from the configured trunk",
+        ));
     }
     let direction = parse_direction(command)?;
     let mut target = resolve_target(&state, &current, direction, selected_root)?;
@@ -139,7 +143,7 @@ fn choose_branch<'a>(
     trunk: &str,
     choices: &[&'a str],
     invocation: &crate::Invocation,
-) -> Result<&'a str, String> {
+) -> CliResult<&'a str> {
     let labels = choices
         .iter()
         .map(|name| escape_ref_name(name))
@@ -148,28 +152,36 @@ fn choose_branch<'a>(
     let (prompt, guidance) = if parent == trunk {
         (
             "Choose a stack".to_owned(),
-            format!(
-                "multiple stacks start at trunk: {}; use `bs ls` to inspect them, then `bs {command} --stack <root-branch>`",
-                names
-            ),
+            warning("multiple stacks start at trunk")
+                .text(format!(": {names}; use "))
+                .command("bs ls")
+                .text(" to inspect them, then ")
+                .command(format!("bs {command} --stack <root-branch>")),
         )
     } else {
         let parent = escape_ref_name(parent);
-        let next = if command == "top" {
-            ", then `bs top`"
-        } else {
-            ""
-        };
-        let example = choices
+        let guidance = warning(format!("multiple children of {parent}"))
+            .text(format!(": {names}; choose one, "));
+        let guidance = if let Some(name) = choices
             .iter()
             .filter_map(|reference| reference.strip_prefix("refs/heads/"))
             .find(|name| !matches!(*name, "-" | "@") && !name.chars().any(char::is_control))
-            .map(|name| format!("e.g. `git switch -- {}`{next}", bash_quote(name)))
-            .unwrap_or_else(|| format!("run `bs {command}` interactively"));
-        (
-            format!("Choose a child of {parent}"),
-            format!("multiple children of {parent}: {names}; choose one, {example}"),
-        )
+        {
+            let example = guidance
+                .text("e.g. ")
+                .command(format!("git switch -- {}", bash_quote(name)));
+            if command == "top" {
+                example.text(", then ").command("bs top")
+            } else {
+                example
+            }
+        } else {
+            guidance
+                .text("run ")
+                .command(format!("bs {command}"))
+                .text(" interactively")
+        };
+        (format!("Choose a child of {parent}"), guidance)
     };
     if !invocation.is_interactive() {
         return Err(guidance);
@@ -179,13 +191,15 @@ fn choose_branch<'a>(
             .select(&prompt, labels)
             .raw_prompt()
             .map_err(|error| match error {
-                inquire::InquireError::OperationCanceled => {
-                    format!("stack selection cancelled; {guidance}")
-                }
+                inquire::InquireError::OperationCanceled => warning("stack selection cancelled")
+                    .text("; ")
+                    .append(guidance),
                 inquire::InquireError::OperationInterrupted => {
-                    format!("stack selection interrupted; {guidance}")
+                    warning("stack selection interrupted")
+                        .text("; ")
+                        .append(guidance)
                 }
-                error => format!("could not select a stack: {error}"),
+                error => failure("could not select a stack").detail(error),
             })?;
     Ok(choices[selected.index])
 }
@@ -214,21 +228,21 @@ fn revalidate_selection(
     original_bytes: &[u8],
     original_current: &str,
     original_state: &StackState,
-) -> Result<(), String> {
+) -> CliResult<()> {
     let bytes = fs::read(path)
         .map_err(|error| format!("tracked stacks metadata changed or unreadable: {error}"))?;
     if bytes != original_bytes {
-        return Err("tracked stacks metadata changed while choosing a stack".to_owned());
+        return Err("tracked stacks metadata changed while choosing a stack".into());
     }
     crate::stack::validate_state(original_state)?;
     let head = git::run_git_output(&["symbolic-ref", "--quiet", "--no-recurse", "HEAD"])?;
     if !head.status.success()
         || strip_line_ending(std::str::from_utf8(&head.stdout).unwrap_or("")) != original_current
     {
-        return Err("current branch changed while choosing a stack".to_owned());
+        return Err("current branch changed while choosing a stack".into());
     }
     if is_symbolic_branch(original_current)? {
-        return Err("current branch is no longer a direct branch".to_owned());
+        return Err("current branch is no longer a direct branch".into());
     }
     Ok(())
 }
@@ -248,12 +262,13 @@ fn resolve_target<'a>(
     current: &'a str,
     direction: Direction,
     requested_root: Option<&str>,
-) -> Result<Target<'a>, String> {
+) -> CliResult<Target<'a>> {
     let path = state.path(current);
     if current != state.trunk && path.is_empty() {
-        return Err(format!(
-            "current branch `{current}` is not tracked; switch to a tracked branch"
-        ));
+        return Err(
+            warning(format!("current branch `{current}` is not tracked"))
+                .text("; switch to a tracked branch"),
+        );
     }
     let target = match direction {
         Direction::Down => {
@@ -269,10 +284,10 @@ fn resolve_target<'a>(
                 .into_iter()
                 .find(|edge| edge.child.strip_prefix("refs/heads/") == Some(requested))
                 .ok_or_else(|| {
-                    format!(
+                    warning(format!(
                         "`{}` is not a saved stack root",
                         escape_display_name(requested)
-                    )
+                    ))
                 })?;
             if matches!(direction, Direction::Top) {
                 resolve_ascent(state, &root.child, direction)
@@ -318,7 +333,7 @@ pub(super) fn switch_for_update(
     reference: &str,
     original: &str,
     invocation: &mut crate::Invocation,
-) -> Result<(), String> {
+) -> CliResult<()> {
     switch_to_branch(reference, invocation)?;
     if reference == original {
         invocation.clear_switch();
@@ -328,20 +343,18 @@ pub(super) fn switch_for_update(
     Ok(())
 }
 
-pub(super) fn switch_to_branch(
-    reference: &str,
-    invocation: &crate::Invocation,
-) -> Result<(), String> {
+pub(super) fn switch_to_branch(reference: &str, invocation: &crate::Invocation) -> CliResult<()> {
     let name = reference.strip_prefix("refs/heads/").unwrap_or(reference);
     if matches!(name, "-" | "@") {
-        return Err(format!(
+        return Err(warning(format!(
             "cannot switch to branch `{name}` because Git treats it as shorthand"
-        ));
+        )));
     }
     if is_symbolic_branch(reference)? {
-        return Err(format!(
-            "destination branch `{reference}` is a symbolic ref; switch it to a direct branch first"
-        ));
+        return Err(warning(format!(
+            "destination branch `{reference}` is a symbolic ref"
+        ))
+        .text("; switch it to a direct branch first"));
     }
     let output = git::run_git_output(&[
         "switch",
@@ -359,7 +372,8 @@ pub(super) fn switch_to_branch(
         return Ok(());
     }
     let diagnostic = escape_bytes(&output.stderr);
-    let mut message = format!("Git switch failed: {diagnostic}");
+    let mut message = format!(": {diagnostic}");
+    let switch_failure = |message| Diagnostic::failed_command("Git switch").text(message);
     let current_ref = git::run_git_output(&["symbolic-ref", "--quiet", "--no-recurse", "HEAD"])
         .ok()
         .filter(|head| head.status.success())
@@ -372,30 +386,40 @@ pub(super) fn switch_to_branch(
         ));
         if current_ref == reference.as_bytes() {
             message.push_str("; Git reported an error after moving HEAD");
-            return Err(message);
+            return Err(switch_failure(message));
         }
     } else {
         message.push_str("\nCould not verify HEAD after Git reported the switch error");
     }
     if let Ok(Some(paths)) = find_occupied_worktrees(reference) {
+        let mut occupied = warning("")
+            .reference("Git switch")
+            .text(" ")
+            .problem("failed")
+            .text(message);
         for path in paths {
             if let Some(path_text) = path
                 .to_str()
                 .filter(|path| path.chars().all(|ch| !ch.is_control()))
             {
-                message.push_str(&format!(
-                    "\nBranch is already checked out at {path_text}\nBash: cd -- {}",
-                    bash_quote(path_text)
-                ));
+                occupied = occupied
+                    .text("\n")
+                    .problem("Branch is already checked out")
+                    .text(format!(" at {path_text}\nBash: "))
+                    .suggest(format!("cd -- {}", bash_quote(path_text)));
             } else {
-                message.push_str(&format!(
-                    "\nBranch is checked out at {} (path bytes escaped; no shell command provided)",
-                    escape_bytes(path.as_os_str().as_encoded_bytes())
-                ));
+                occupied = occupied
+                    .text("\n")
+                    .problem("Branch is checked out")
+                    .text(format!(
+                        " at {} (path bytes escaped; no shell command provided)",
+                        escape_bytes(path.as_os_str().as_encoded_bytes())
+                    ));
             }
         }
+        return Err(occupied);
     }
-    Err(message)
+    Err(switch_failure(message))
 }
 
 fn find_occupied_worktrees(reference: &str) -> Result<Option<Vec<std::path::PathBuf>>, String> {
@@ -608,7 +632,7 @@ impl OsStrBytes for std::ffi::OsStr {
     }
 }
 
-pub(super) fn is_symbolic_branch(reference: &str) -> Result<bool, String> {
+pub(super) fn is_symbolic_branch(reference: &str) -> CliResult<bool> {
     let output = git::run_git_output(&["symbolic-ref", "--quiet", "--no-recurse", reference])?;
     if output.status.success() {
         return Ok(true);
@@ -616,10 +640,8 @@ pub(super) fn is_symbolic_branch(reference: &str) -> Result<bool, String> {
     if output.status.code() == Some(1) {
         return Ok(false);
     }
-    Err(format!(
-        "could not inspect branch `{reference}`: {}",
-        escape_bytes(&output.stderr)
-    ))
+    Err(failure(format!("could not inspect branch `{reference}`"))
+        .detail(escape_bytes(&output.stderr)))
 }
 
 fn strip_line_ending(value: &str) -> &str {
