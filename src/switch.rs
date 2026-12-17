@@ -1,6 +1,6 @@
 use std::{cell::Cell, collections::HashSet, fmt};
 
-use inquire::ui::{Attributes, Color, RenderConfig, Styled};
+use inquire::ui::{RenderConfig, Styled};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -238,23 +238,10 @@ impl fmt::Display for Choice<'_, '_> {
 }
 
 fn picker_config(color: terminal::Color) -> RenderConfig<'static> {
-    let config = if color.0 {
-        RenderConfig::default_colored()
-    } else {
-        RenderConfig::empty()
-    };
-    let prefix = |symbol| {
-        let styled = Styled::new(symbol);
-        if color.0 {
-            styled.with_fg(Color::LightCyan).with_attr(Attributes::BOLD)
-        } else {
-            styled
-        }
-    };
-    config
+    color
+        .picker_config()
         .with_selected_option(None)
-        .with_highlighted_option_prefix(prefix("❯"))
-        .with_scroll_up_prefix(prefix("↑"))
-        .with_scroll_down_prefix(prefix("↓"))
+        .with_scroll_up_prefix(color.picker_prefix("↑"))
+        .with_scroll_down_prefix(color.picker_prefix("↓"))
         .with_canceled_prompt_indicator(Styled::new(""))
 }
