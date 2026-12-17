@@ -36,6 +36,7 @@ fn dispatch(args: &[String], invocation: &mut Invocation) -> CliResult<()> {
             Ok(())
         }
         [command, rest @ ..] if command == "completion" => completion::run(rest, invocation),
+        [command, rest @ ..] if command == "upgrade" => upgrade::run(rest, invocation),
         [command, rest @ ..] if command == "switch" => switch::run(rest, invocation),
         [command, rest @ ..] if command == "move" => restack::move_branch::run(rest, invocation),
         [command, rest @ ..] if command == "reorder" => {
@@ -122,4 +123,5 @@ mod switch;
 mod terminal;
 mod track;
 mod untrack;
+mod upgrade;
 mod upstream;

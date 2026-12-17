@@ -10,6 +10,8 @@ on:
       - scripts/publish-release.py
       - tests/test_installer.py
       - tests/test_release_publisher.py
+      - tests/test_upgrade.py
+      - tests/fixtures/upgrade_curl.rs
       - src/**
       - Cargo.toml
       - Cargo.lock
@@ -128,6 +130,9 @@ jobs:
 
       - name: Test native installer with packaged archive
         run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B -m unittest discover -s tests -p test_installer.py -v
+
+      - name: Test native upgrade with packaged archive
+        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B -m unittest discover -s tests -p test_upgrade.py -v
 
       - name: Test release publisher
         if: runner.os == 'Linux'

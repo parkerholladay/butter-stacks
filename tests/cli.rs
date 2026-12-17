@@ -85,6 +85,16 @@ impl Fixture {
         cmd
     }
 
+    fn record_curl_calls(&mut self) {
+        let curl = self.root.join("curl");
+        fs::write(&curl, "#!/bin/sh\n: > \"${0%/*}/curl-called\"\nexit 1\n").unwrap();
+        fs::set_permissions(curl, fs::Permissions::from_mode(0o755)).unwrap();
+        self.path = std::env::join_paths(
+            std::iter::once(self.root.clone()).chain(std::env::split_paths(&self.path)),
+        )
+        .unwrap();
+    }
+
     fn wrap_git(&mut self, script: &str) {
         let bin = self.root.join("git-bin");
         fs::create_dir(&bin).unwrap();
