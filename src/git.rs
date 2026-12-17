@@ -1,5 +1,7 @@
 use std::{
+    fs,
     io::Write,
+    path::{Path, PathBuf},
     process::{Command, ExitStatus, Output, Stdio},
 };
 
@@ -56,8 +58,13 @@ pub(super) fn run_git_output_at(
 }
 
 pub(super) fn git_command(cwd: Option<&std::path::Path>, args: &[&str]) -> Command {
-    let mut command = Command::new("git");
+    let mut command = sanitized_command(cwd, args);
     command.args(args);
+    command
+}
+
+fn sanitized_command(cwd: Option<&Path>, args: &[&str]) -> Command {
+    let mut command = Command::new("git");
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
     }
@@ -67,10 +74,141 @@ pub(super) fn git_command(cwd: Option<&std::path::Path>, args: &[&str]) -> Comma
     if !matches!(args.first(), Some(&"fetch" | &"push")) {
         command.env("GIT_ALLOW_PROTOCOL", "");
     }
+    if args.first() == Some(&"status") {
+        command.env("GIT_OPTIONAL_LOCKS", "0");
+    }
     command
         .env("GIT_NO_LAZY_FETCH", "1")
         .env("GIT_TERMINAL_PROMPT", "0");
     command
+}
+
+pub(super) struct PreviewRepo {
+    root: PathBuf,
+    dir: PathBuf,
+}
+
+impl PreviewRepo {
+    pub(super) fn new() -> GitResult<Self> {
+        let root = PathBuf::from(strip_line_ending(&run_git(&[
+            "rev-parse",
+            "--show-toplevel",
+        ])?));
+        let common = run_git(&["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
+        let common = Path::new(strip_line_ending(&common));
+        let format = run_git(&["rev-parse", "--show-object-format"])?;
+        let parent = std::env::temp_dir()
+            .canonicalize()
+            .map_err(|e| e.to_string())?;
+        if parent.starts_with(&root) || parent.starts_with(common) {
+            return Err("set a temporary directory outside the repository for preview".into());
+        }
+        let repo = Self {
+            root,
+            dir: create_preview_dir(&parent)?,
+        };
+        let init = repo
+            .command(&[
+                "init",
+                "--bare",
+                "--quiet",
+                "--template=",
+                &format!("--object-format={}", format.trim()),
+            ])
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !init.status.success() {
+            return Err(format!(
+                "cannot initialize preview: {}",
+                String::from_utf8_lossy(&init.stderr).trim()
+            ));
+        }
+        let objects = common.join("objects");
+        let objects = objects.to_str().ok_or("invalid object directory")?;
+        if objects.contains(['\r', '\n']) {
+            return Err("cannot preview with a newline in the object directory".into());
+        }
+        fs::write(
+            repo.dir.join("objects/info/alternates"),
+            format!("{objects}\n"),
+        )
+        .map_err(|e| format!("cannot read local objects during preview: {e}"))?;
+        Ok(repo)
+    }
+
+    pub(super) fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    pub(super) fn command(&self, args: &[&str]) -> Command {
+        let mut command = sanitized_command(Some(&self.root), args);
+        command
+            .env("GIT_DIR", self.dir())
+            .env("GIT_OPTIONAL_LOCKS", "0")
+            .args(["-c", "core.hooksPath=/dev/null"])
+            .args(args);
+        command
+    }
+}
+
+impl Drop for PreviewRepo {
+    fn drop(&mut self) {
+        remove_preview(&self.dir, &mut std::io::stderr());
+    }
+}
+
+fn remove_preview(dir: &Path, warnings: &mut impl Write) {
+    if let Err(error) = fs::remove_dir_all(dir)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        let _ = writeln!(
+            warnings,
+            "bs: warning: cannot remove preview directory {}: {error}",
+            dir.display()
+        );
+    }
+}
+
+#[cfg(test)]
+mod cleanup_tests {
+    use super::*;
+
+    #[test]
+    fn warns_only_for_failed_preview_cleanup() {
+        let dir = create_preview_dir(&std::env::temp_dir()).unwrap();
+        let file = dir.join("not-a-directory");
+        fs::write(&file, "").unwrap();
+        let reason = fs::remove_dir_all(&file).unwrap_err().to_string();
+        let mut warnings = Vec::new();
+
+        remove_preview(&file, &mut warnings);
+        remove_preview(&dir, &mut warnings);
+        remove_preview(&dir, &mut warnings);
+
+        assert!(!dir.exists());
+        let warning = String::from_utf8(warnings).unwrap();
+        assert_eq!(warning.lines().count(), 1);
+        assert!(warning.contains(&file.display().to_string()));
+        assert!(warning.contains(&reason));
+    }
+}
+
+fn create_preview_dir(parent: &Path) -> GitResult<PathBuf> {
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    for attempt in 0..100 {
+        let path = parent.join(format!("butter-preview-{}-{attempt}", std::process::id()));
+        match builder.create(&path) {
+            Ok(()) => return Ok(path),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("cannot create preview directory: {e}")),
+        }
+    }
+    Err("cannot allocate preview directory".into())
 }
 
 pub(super) fn require_supported_version() -> Result<(), String> {

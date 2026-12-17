@@ -49,8 +49,8 @@ Use -- before a branch named help. An existing trunk cannot be replaced.",
             Command {
                 name: "create",
                 arguments: &[
-                    "<branch> [-m <message>] [-a|--all | -u|--update] [--no-interactive]",
-                    "-- <branch>",
+                    "<branch> [-m <message>] [-a|--all | -u|--update] [--no-interactive] [--dry-run]",
+                    "[--dry-run] -- <branch>",
                 ],
                 purpose: "Create and switch to a child of trunk or a tracked branch.",
                 details: "Give a new branch name. Use -- before a branch named help.
@@ -59,18 +59,20 @@ Staged changes become a commit; with none, the branch starts at HEAD.
   -m <message>      Set the commit message instead of opening an editor.
   -a, --all         Stage all changes, including new files.
   -u, --update      Stage tracked changes only, not new files.
-  --no-interactive  Skip setup and staging prompts. Supply -m for a commit.
+  --no-interactive  Skip setup and staging prompts. Supply -m to commit.
+  --dry-run         Preview the branch, staging and commit files without
+                    saving setup or changes. No -m, editor or hooks needed.
 
 Without a staging flag, choose in a terminal or keep the current index
 when non-interactive. Use at most one staging flag.",
-                examples: "bs create api -m \"Add the API\"\n  bs create -- help",
+                examples: "bs create api --dry-run\n  bs create api -m \"Add the API\"\n  bs create -- help",
             },
             Command {
                 name: "track",
                 arguments: &[
-                    "[<branch>] [--parent <parent> ...]",
-                    "--refresh [<branch>]",
-                    "-- <branch>",
+                    "[<branch>] [--parent <parent> ...] [--dry-run]",
+                    "--refresh [<branch>] [--dry-run]",
+                    "[--dry-run] -- <branch>",
                 ],
                 purpose: "Adopt a local branch or repair tracked links.",
                 details: "Defaults to the current branch. No branches move.
@@ -80,8 +82,10 @@ Use -- before a branch named help.
                      adopt a chain, or give one to correct a tracked link.
                      For adoption, omit to choose in a terminal.
   --refresh          Repair stale cutoffs on the path to the branch and
-                     below it using saved parents. Do not use with --parent.",
-                examples: "bs track api --parent main\n  bs track --refresh api",
+                     below it using saved parents. Do not use with --parent.
+  --dry-run          Preview parents and cutoffs without saving setup or
+                     tracking changes.",
+                examples: "bs track api --parent main\n  bs track --refresh api --dry-run",
             },
             Command {
                 name: "untrack",
@@ -158,23 +162,30 @@ fork in a terminal or name it with --stack (trunk only).",
         &[
             Command {
                 name: "restack",
-                arguments: STACK,
+                arguments: &["[--stack <root-branch>] [--dry-run]"],
                 purpose: "Rebase branches onto their saved parents.",
                 details: "Start clean. By default, rebase the path to the current tracked branch
 and its descendants. From trunk only, --stack is required and selects
 the whole stack rooted at that branch.
 
+  --dry-run  Show replay ranges and parents in order without rebasing
+             or updating tracking. Conflicts cannot be predicted.
+
 If a rebase stops, resolve and stage conflicts, then run bs continue.",
-                examples: "bs restack\n  bs restack --stack api",
+                examples: "bs restack --dry-run\n  bs restack --stack api",
             },
             Command {
                 name: "sync",
-                arguments: STACK,
+                arguments: &["[--stack <root-branch>] [--dry-run]"],
                 purpose: "Update trunk and restack branches affected by landings.",
                 details: "Start clean. Fetch and fast-forward trunk from its upstream. Check the
 entire current stack for landed branches; untrack them but keep local
-branches. From trunk only, --stack is required to select a stack root.",
-                examples: "bs sync\n  bs sync --stack api",
+branches. From trunk only, --stack is required to select a stack root.
+
+  --dry-run  Fetch into temporary storage and preview trunk, tracking
+             and replay changes without applying them. Verifying a
+             landing may require authenticated GitHub CLI reads.",
+                examples: "bs sync --dry-run\n  bs sync --stack api",
             },
             Command {
                 name: "continue",

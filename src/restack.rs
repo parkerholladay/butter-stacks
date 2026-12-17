@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeSet,
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
 };
@@ -12,8 +12,10 @@ use crate::{
 };
 
 mod checkout;
+mod history;
 mod scope;
 mod sync;
+use history::History;
 use scope::Scope;
 
 type Result<T> = std::result::Result<T, String>;
@@ -35,8 +37,11 @@ fn load() -> Result<StackState> {
     stack::parse_state(&bytes)
 }
 
-pub(super) fn start(command: &str, root: Option<&str>) -> Result<()> {
-    checkout::require_clean()?;
+pub(super) fn start_with_options(command: &str, root: Option<&str>, dry_run: bool) -> Result<()> {
+    let view = dry_run
+        .then(crate::create::CheckoutPreview::current)
+        .transpose()?;
+    checkout::check_clean(view.as_ref())?;
     let state = load()?;
     let original = current()?;
     let inspection = stack::inspect_state(&state)?;
@@ -59,7 +64,13 @@ pub(super) fn start(command: &str, root: Option<&str>) -> Result<()> {
             .ok_or("switch to a tracked branch or run `bs track`")?,
     };
     if command == "sync" {
-        return sync::run(&state, &state.subtree(&root.child), inspection, &original);
+        return sync::run(
+            &state,
+            &state.subtree(&root.child),
+            inspection,
+            &original,
+            dry_run,
+        );
     }
     let scope = Scope {
         branch: &original,
@@ -70,9 +81,12 @@ pub(super) fn start(command: &str, root: Option<&str>) -> Result<()> {
             .collect(),
     };
     let edges = scope.edges(&state);
-    let inherited = validate_replay(&state, &edges, &inspection)?;
+    let plan = plan_replay(&state, &edges, &inspection, History::Local)?;
+    if let Some(view) = view {
+        return plan.preview(&edges, &inspection, History::Local, &view);
+    }
     let mut prepared = state.clone();
-    for edge in inherited {
+    for edge in plan.inherited {
         let parent = &inspection.tips[&edge.parent].oid;
         save_boundary(
             &mut prepared,
@@ -103,29 +117,79 @@ fn validate_boundaries(chain: &[&Edge], inspection: &stack::Inspection) -> Resul
     Ok(())
 }
 
-fn validate_replay<'a>(
+struct ReplayPlan<'a> {
+    inherited: Vec<&'a Edge>,
+    rewrites: BTreeMap<&'a str, &'a str>,
+}
+
+impl ReplayPlan<'_> {
+    fn preview(
+        &self,
+        edges: &[&Edge],
+        inspection: &stack::Inspection,
+        history: History<'_>,
+        view: &crate::create::CheckoutPreview,
+    ) -> Result<()> {
+        println!("Dry run: checkout and conflict outcomes are not guaranteed.");
+        for edge in &self.inherited {
+            println!(
+                "Would record inherited boundary for {} at {}",
+                short(&edge.child),
+                inspection.tips[&edge.parent].oid
+            );
+        }
+        for edge in edges {
+            let child = short(&edge.child);
+            let tip = &inspection.tips[&edge.child].oid;
+            let parent = &inspection.tips[&edge.parent].oid;
+            if let Some(base) = self.rewrites.get(edge.child.as_str()) {
+                let parent_moves = self.rewrites.contains_key(edge.parent.as_str());
+                checkout::protect_destination(
+                    Some(view),
+                    History::Local,
+                    tip,
+                    parent_moves.then_some((base, tip)),
+                )?;
+                if !parent_moves {
+                    checkout::protect_destination(Some(view), history, parent, Some((base, tip)))?;
+                }
+                println!(
+                    "Would replay {child} {base}..{tip} onto {}",
+                    short(&edge.parent)
+                );
+            } else if parent != &edge.cutoff {
+                println!("Would record inherited boundary for {child} at {parent}");
+            } else {
+                println!("{child} is up to date");
+            }
+        }
+        Ok(())
+    }
+}
+
+fn plan_replay<'a>(
     state: &StackState,
     chain: &[&'a Edge],
-    inspection: &stack::Inspection,
-) -> Result<Vec<&'a Edge>> {
+    inspection: &'a stack::Inspection,
+    history: History<'_>,
+) -> Result<ReplayPlan<'a>> {
     validate_boundaries(chain, inspection)?;
-    let mut rewrites = BTreeSet::new();
+    let mut rewrites = BTreeMap::new();
     let mut inherited = Vec::new();
     for edge in chain {
         let child = short(&edge.child);
         let tip = &inspection.tips[&edge.child].oid;
         let parent = &inspection.tips[&edge.parent].oid;
-        let has_inherited = parent != &edge.cutoff && is_inherited(edge, parent, tip)?;
-        if rewrites.contains(&edge.parent) {
-            // Once the parent moves, its old tip may no longer prove where this child's work starts.
-            if has_inherited {
-                inherited.push(*edge);
-            }
-            rewrites.insert(&edge.child);
-        } else if parent != &edge.cutoff && !has_inherited {
-            rewrites.insert(&edge.child);
-        }
+        let has_inherited = parent != &edge.cutoff && is_inherited(history, edge, parent, tip)?;
         let base = if has_inherited { parent } else { &edge.cutoff };
+        let parent_moves = rewrites.contains_key(edge.parent.as_str());
+        // Once the parent moves, its old tip may no longer prove where this child's work starts.
+        if parent_moves && has_inherited {
+            inherited.push(*edge);
+        }
+        if parent_moves || parent != base {
+            rewrites.insert(edge.child.as_str(), base.as_str());
+        }
         let range = format!("{base}..{tip}");
         if !run_git(&["rev-list", "--merges", "-1", &range, "--"])?.is_empty() {
             return Err(format!(
@@ -134,14 +198,15 @@ fn validate_replay<'a>(
         }
     }
     for edge in &state.edges {
-        if !rewrites.contains(&edge.parent)
+        if !rewrites.contains_key(edge.parent.as_str())
             || chain.iter().any(|selected| selected.child == edge.child)
             || inspection.stale.contains(&edge.child)
         {
             continue;
         }
         let parent = &inspection.tips[&edge.parent].oid;
-        if parent != &edge.cutoff && is_inherited(edge, parent, &inspection.tips[&edge.child].oid)?
+        if parent != &edge.cutoff
+            && is_inherited(history, edge, parent, &inspection.tips[&edge.child].oid)?
         {
             return Err(format!(
                 "{} already includes commits from {}; preserve its boundary by running `git switch {}` then `bs restack`",
@@ -151,11 +216,14 @@ fn validate_replay<'a>(
             ));
         }
     }
-    Ok(inherited)
+    Ok(ReplayPlan {
+        inherited,
+        rewrites,
+    })
 }
 
-fn is_inherited(edge: &Edge, parent: &str, tip: &str) -> Result<bool> {
-    Ok(git::is_ancestor(&edge.cutoff, parent)? && git::is_ancestor(parent, tip)?)
+fn is_inherited(history: History<'_>, edge: &Edge, parent: &str, tip: &str) -> Result<bool> {
+    Ok(history.is_ancestor(&edge.cutoff, parent)? && history.is_ancestor(parent, tip)?)
 }
 
 fn replay(mut state: StackState, edges: &[&Edge], start: usize, scope: &Scope<'_>) -> Result<()> {
@@ -187,7 +255,7 @@ fn replay_one(state: &mut StackState, edge: &Edge, scope: &Scope<'_>, index: usi
         println!("{child} is up to date");
         return Ok(());
     }
-    if !is_inherited(edge, &parent, &tip)? {
+    if !is_inherited(History::Local, edge, &parent, &tip)? {
         if current()? != edge.child {
             checkout::protect_files(&tip, None)?;
             nav::switch_to_branch(&edge.child)?;
@@ -320,7 +388,7 @@ pub(super) fn resume(command: &str) -> Result<()> {
         println!("{}", scope.rerun(&state, &edges[index..]));
         return restore(branch);
     }
-    validate_replay(&state, &edges[index..], &inspection)?;
+    plan_replay(&state, &edges[index..], &inspection, History::Local)?;
     checkout::protect_files(parent, Some((&edge.cutoff, tip)))?;
     let stopped_at = fs::read(dir.join("stopped-sha")).ok();
     let output = git::git_command(None, &["rebase", "--continue"])

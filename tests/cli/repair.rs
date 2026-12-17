@@ -1,5 +1,8 @@
 use super::{Fixture, commit_empty, fs, get_navigation_snapshot};
 
+#[path = "repair/preview.rs"]
+mod preview;
+
 pub(super) fn setup() -> Fixture {
     let f = Fixture::new();
     f.create_checkout(&f.root.join("repo"));

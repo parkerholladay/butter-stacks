@@ -21,6 +21,40 @@ fn assert_web(f: &Fixture) {
 }
 
 #[test]
+fn previews_amended_parent_in_fork_order_without_touching_the_stack() {
+    let f = fork();
+    git(&f, &["switch", "api"]);
+    git(&f, &["commit", "--amend", "-m", "replacement"]);
+    let before = snapshot(&f);
+    let expected = [("mobile", "api"), ("web", "api"), ("ui", "web")];
+
+    let plan = bs(&f, &["restack", "--dry-run"]);
+
+    assert_eq!(snapshot(&f), before);
+    assert!(!plan.contains("docs"), "{plan}");
+    let mut lines = plan.lines();
+    for (branch, parent) in expected {
+        let base = oid(&f, &format!("{branch}^"));
+        let tip = oid(&f, branch);
+        let action = format!("Would replay {branch} {base}..{tip} onto {parent}");
+        assert!(lines.any(|line| line.contains(&action)), "{plan}");
+    }
+    let output = bs(&f, &["restack"]);
+    let mut lines = output.lines();
+    for (branch, parent) in expected {
+        let action = format!("restacked {branch} onto {parent}");
+        assert!(lines.any(|line| line.contains(&action)), "{output}");
+        assert_boundary(&f, branch, parent);
+    }
+    assert_web(&f);
+    let plan = bs(&f, &["restack", "--dry-run"]);
+    assert!(
+        plan.contains("up to date") && !plan.contains("replay"),
+        "{plan}"
+    );
+}
+
+#[test]
 fn fork_c_amend_replays_relative_scope_then_trunk_catches_up_sibling() {
     let f = fork();
     let mobile = oid(&f, "mobile");
@@ -29,6 +63,12 @@ fn fork_c_amend_replays_relative_scope_then_trunk_catches_up_sibling() {
     git(&f, &["commit", "--amend", "-m", "replacement"]);
     git(&f, &["switch", "web"]);
 
+    let plan = bs(&f, &["restack", "--dry-run"]);
+    assert!(!plan.contains("replay mobile"), "{plan}");
+    assert!(
+        plan.contains("replay web") && plan.contains("replay ui"),
+        "{plan}"
+    );
     let output = bs(&f, &["restack"]);
 
     assert!(output.contains("mobile"), "{output}");
@@ -129,7 +169,17 @@ fn inherited(is_empty: bool) -> Fixture {
 fn fork_c_inherited_content_is_not_reapplied_after_parent_rewrite() {
     let f = inherited(false);
     advance(&f, "independent", "web");
+    let before = snapshot(&f);
+    let range = format!("{}..{}", oid(&f, "api"), oid(&f, "web"));
 
+    let plan = bs(&f, &["restack", "--dry-run"]);
+
+    assert_eq!(snapshot(&f), before);
+    assert!(plan.contains("inherited boundary for web"), "{plan}");
+    assert!(
+        plan.contains(&format!("replay web {range} onto api")),
+        "{plan}"
+    );
     bs(&f, &["restack"]);
 
     assert_eq!(git(&f, &["show", "web:shared"]), "api3");
@@ -193,8 +243,11 @@ fn fork_c_excluded_inheritance_blocks_before_parent_rewrite_only() {
     advance(&f, "independent", "mobile");
     let before = snapshot(&f);
 
+    let preview = reject(&f, &["restack", "--dry-run"]);
+    assert_eq!(snapshot(&f), before);
     let error = reject(&f, &["restack"]);
 
+    assert_eq!(preview, error);
     assert_eq!(snapshot(&f), before);
     assert!(
         error.contains("web") && error.contains("git switch 'api'"),

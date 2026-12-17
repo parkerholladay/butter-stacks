@@ -23,6 +23,8 @@ enum Target<'a> {
 fn usage(command: &str) -> String {
     if command == "down" {
         "Usage: bs down".to_owned()
+    } else if matches!(command, "restack" | "sync") {
+        format!("Usage: bs {command} [--stack <root-branch>] [--dry-run]")
     } else {
         format!("Usage: bs {command} [--stack <root-branch>]")
     }

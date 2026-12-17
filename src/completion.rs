@@ -185,12 +185,6 @@ pub(super) fn print_candidates(words: &[String]) {
     let Some((prefix, previous)) = words.split_last() else {
         return;
     };
-    if let [command, separator, _, ..] = previous
-        && matches!(command.as_str(), "init" | "create" | "track")
-        && separator == "--"
-    {
-        return;
-    }
     let options = options(previous);
     for option in &options {
         if option.starts_with(prefix) {
@@ -215,6 +209,14 @@ fn accepts_stack(command: &str) -> bool {
     matches!(command, "up" | "top" | "bottom" | "restack" | "sync")
 }
 
+fn get_literal_branch_args(args: &[String]) -> Option<&[String]> {
+    match args {
+        [separator, rest @ ..] if separator == "--" => Some(rest),
+        [flag, separator, rest @ ..] if flag == "--dry-run" && separator == "--" => Some(rest),
+        _ => None,
+    }
+}
+
 fn options(previous: &[String]) -> Vec<&'static str> {
     let Some((command, args)) = previous.split_first() else {
         return help::names()
@@ -231,18 +233,20 @@ fn options(previous: &[String]) -> Vec<&'static str> {
         }
         return topics;
     }
-    if args.first().is_some_and(|arg| arg == "--") {
+    if get_literal_branch_args(args).is_some() {
         return vec![];
     }
     let mut flags = match command.as_str() {
         "completion" if args.is_empty() => SHELLS.to_vec(),
         "completion" if args.len() == 1 && SHELLS.contains(&args[0].as_str()) => vec!["--print"],
         "ls" if args.is_empty() => vec!["--long"],
-        "continue" | "abort" | "down" | "init" if args.is_empty() => vec![],
+        "continue" | "abort" | "down" if args.is_empty() => vec![],
+        "init" if args.is_empty() => vec!["--"],
+        "restack" | "sync" | "submit" if args.is_empty() => vec!["--stack", "--dry-run"],
         name if accepts_stack(name) && args.is_empty() => vec!["--stack"],
-        "submit" if args.is_empty() => vec!["--stack", "--dry-run"],
+        "restack" | "sync" if crate::nav::parse_args(command, args).is_ok() => vec!["--dry-run"],
         "submit" if args == ["--stack"] => vec!["--dry-run"],
-        "submit" if args == ["--dry-run"] => vec!["--stack"],
+        "restack" | "sync" | "submit" if args == ["--dry-run"] => vec!["--stack"],
         "untrack" => match args {
             [] => vec!["--missing", "--dry-run", "--"],
             [flag] if flag == "--dry-run" => vec!["--missing", "--"],
@@ -253,30 +257,32 @@ fn options(previous: &[String]) -> Vec<&'static str> {
             let Ok(parsed) = track::parse_args(args) else {
                 return vec![];
             };
-            if parsed.refresh {
-                return vec![];
+            let mut flags = vec![];
+            if !parsed.dry_run {
+                flags.push("--dry-run");
             }
             if let Some(parent) = parsed.parents.last() {
                 let Ok(Some(state)) = read_state() else {
-                    return vec![];
+                    return flags;
                 };
                 let reference = format!("refs/heads/{parent}");
                 if state.trunk == reference
                     || state.edges.iter().any(|edge| edge.child == reference)
                 {
-                    return vec![];
+                    return flags;
                 }
-                vec!["--parent"]
-            } else {
-                vec!["--parent", "--refresh"]
+                flags.push("--parent");
+            } else if !parsed.refresh {
+                flags.extend(["--parent", "--refresh"]);
             }
+            flags
         }
         "create" => {
             if create::parse_args(args).is_err() {
                 return vec![];
             }
             let stage = ["-a", "--all", "-u", "--update"];
-            let mut flags = vec!["-m", "--no-interactive"];
+            let mut flags = vec!["-m", "--no-interactive", "--dry-run"];
             if !args.iter().any(|arg| stage.contains(&arg.as_str())) {
                 flags.extend(stage);
             }
@@ -285,10 +291,11 @@ fn options(previous: &[String]) -> Vec<&'static str> {
         }
         _ => return vec![],
     };
+    if matches!(command.as_str(), "create" | "track") && (args.is_empty() || args == ["--dry-run"])
+    {
+        flags.push("--");
+    }
     if args.is_empty() {
-        if matches!(command.as_str(), "init" | "create" | "track") {
-            flags.push("--");
-        }
         flags.extend(help::ALIASES);
     }
     flags
@@ -329,7 +336,11 @@ fn branches(previous: &[String]) -> Result<Vec<String>, String> {
                 .collect())
         }
         [command, args @ ..] if command == "track" => {
-            let args = if args == ["--"] { &[][..] } else { args };
+            let args = match get_literal_branch_args(args) {
+                Some([]) => &[][..],
+                Some(_) => return Ok(vec![]),
+                None => args,
+            };
             if let [before @ .., flag] = args
                 && flag == "--parent"
             {
@@ -355,7 +366,11 @@ fn branches(previous: &[String]) -> Result<Vec<String>, String> {
                 })
                 .collect())
         }
-        [command, flag] if accepts_stack(command) && flag == "--stack" => {
+        [command, args @ ..]
+            if (accepts_stack(command) && args == ["--stack"])
+                || (matches!(command.as_str(), "restack" | "sync")
+                    && args == ["--dry-run", "--stack"]) =>
+        {
             let Some(state) = read_state()? else {
                 return Ok(vec![]);
             };

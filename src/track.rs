@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fmt, fs, io,
+    fmt,
 };
 
 use crate::{
@@ -41,6 +41,7 @@ pub(super) struct ParsedArgs {
     pub(super) branch: Option<String>,
     pub(super) parents: Vec<String>,
     pub(super) refresh: bool,
+    pub(super) dry_run: bool,
 }
 
 pub(super) fn track(args: &[String]) -> GitResult<()> {
@@ -52,20 +53,9 @@ pub(super) fn track(args: &[String]) -> GitResult<()> {
     };
     let target = git::resolve_branch(&target_name)?;
     let (common_dir, state_path) = crate::stack::get_state_paths()?;
-    let original = match fs::read(&state_path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            if parsed.refresh || !crate::terminal::is_interactive() {
-                return Err("run `bs init <local-trunk>` first".to_owned());
-            }
-            crate::init::initialize(None)?;
-            fs::read(&state_path).map_err(|error| {
-                format!("could not read initialized tracked stacks metadata: {error}")
-            })?
-        }
-        Err(error) => return Err(format!("could not read tracked stacks metadata: {error}")),
-    };
-    let mut state = crate::stack::parse_state(&original)?;
+    let original = crate::init::load_or_initialize(&state_path, !parsed.refresh, parsed.dry_run)?;
+    let prefix = if parsed.dry_run { "Dry run: " } else { "" };
+    let state = crate::stack::parse_state(&original)?;
     let inspection = crate::stack::inspect_state(&state)?;
     let trunk_tip = &inspection.tips[&state.trunk];
     let is_tracked =
@@ -77,26 +67,20 @@ pub(super) fn track(args: &[String]) -> GitResult<()> {
             if !parsed.parents.is_empty() {
                 return Err("the trunk cannot be assigned a parent".to_owned());
             }
-            println!("Branch `{target_name}` is already the trunk.");
+            println!("{prefix}Branch `{target_name}` is already the trunk.");
             return Ok(());
         }
         if is_tracked {
-            println!("Branch `{target_name}` is already tracked.");
+            println!("{prefix}Branch `{target_name}` is already tracked.");
             return Ok(());
         }
     }
     let selection = if is_repair {
         let selection = build_repair(&target, &parsed.parents, &state, &inspection)?;
         if selection.new_edges.is_empty() {
-            println!("Tracking is already up to date.");
+            println!("{prefix}Tracking is already up to date.");
             return Ok(());
         }
-        state.edges.retain(|edge| {
-            !selection
-                .new_edges
-                .iter()
-                .any(|new| new.child == edge.child)
-        });
         selection
     } else if parsed.parents.is_empty() {
         if !crate::terminal::is_interactive() {
@@ -110,16 +94,41 @@ pub(super) fn track(args: &[String]) -> GitResult<()> {
         build_selection(&target, &parsed.parents, &state, trunk_tip)?
     };
     let change_count = selection.new_edges.len();
-    state.edges.extend(selection.new_edges);
-    state
+    let mut proposed = state.clone();
+    proposed.edges.retain(|edge| {
+        !selection
+            .new_edges
+            .iter()
+            .any(|new| new.child == edge.child)
+    });
+    proposed.edges.extend_from_slice(&selection.new_edges);
+    proposed
         .edges
         .sort_by(|left, right| left.child.cmp(&right.child));
     if is_repair {
-        crate::stack::validate_graph(&state)?;
+        crate::stack::validate_graph(&proposed)?;
     } else {
-        crate::stack::validate_state(&state)?;
+        crate::stack::validate_state(&proposed)?;
     }
-    let desired = crate::stack::serialize_state(&state);
+    if parsed.dry_run {
+        if common_dir.join(LOCK_FILE).exists() {
+            return Err("another butter metadata update is in progress (lock exists)".into());
+        }
+        validate_observed_tips(&selection.observed_tips)?;
+        for edge in &selection.new_edges {
+            if let Some(old) = state.edges.iter().find(|old| old.child == edge.child) {
+                println!(
+                    "Would update {} to {}",
+                    describe_edge(old),
+                    describe_edge(edge)
+                );
+            } else {
+                println!("Would track {}", describe_edge(edge));
+            }
+        }
+        return Ok(());
+    }
+    let desired = crate::stack::serialize_state(&proposed);
     crate::store::transact(
         &common_dir,
         &state_path,
@@ -136,6 +145,15 @@ pub(super) fn track(args: &[String]) -> GitResult<()> {
     Ok(())
 }
 
+fn describe_edge(edge: &Edge) -> String {
+    format!(
+        "{} -> {} (cutoff {})",
+        short_branch_name(&edge.child),
+        short_branch_name(&edge.parent),
+        edge.cutoff
+    )
+}
+
 fn ensure_worktree() -> GitResult<()> {
     let output = crate::git::run_git_output(&["rev-parse", "--is-inside-work-tree"])?;
     if !output.status.success() || decode_stdout(output.stdout)?.trim() != "true" {
@@ -145,7 +163,8 @@ fn ensure_worktree() -> GitResult<()> {
 }
 
 pub(super) fn parse_args(args: &[String]) -> GitResult<ParsedArgs> {
-    if let [separator, name] = args
+    let has_prefix = args.first().is_some_and(|arg| arg == "--dry-run");
+    if let [separator, name] = &args[usize::from(has_prefix)..]
         && separator == "--"
         && !name.starts_with('-')
     {
@@ -153,11 +172,13 @@ pub(super) fn parse_args(args: &[String]) -> GitResult<ParsedArgs> {
             branch: Some(name.clone()),
             parents: Vec::new(),
             refresh: false,
+            dry_run: has_prefix,
         });
     }
     let mut branch = None;
     let mut parents = Vec::new();
     let mut refresh = false;
+    let mut dry_run = false;
     let mut index = 0;
     while index < args.len() {
         if args[index] == "--parent" {
@@ -171,6 +192,8 @@ pub(super) fn parse_args(args: &[String]) -> GitResult<ParsedArgs> {
             parents.push(parent.clone());
         } else if args[index] == "--refresh" && !refresh {
             refresh = true;
+        } else if args[index] == "--dry-run" && !dry_run {
+            dry_run = true;
         } else if args[index].starts_with('-') {
             return Err(format!("unknown track option `{}`", args[index]));
         } else if branch.replace(args[index].clone()).is_some() {
@@ -185,6 +208,7 @@ pub(super) fn parse_args(args: &[String]) -> GitResult<ParsedArgs> {
         branch,
         parents,
         refresh,
+        dry_run,
     })
 }
 

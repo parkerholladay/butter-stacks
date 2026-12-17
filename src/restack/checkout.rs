@@ -4,17 +4,25 @@ use std::{
     path::Path,
 };
 
-use super::{Result, git};
+use super::{History, Result, git};
+use crate::create::CheckoutPreview;
 
 pub(super) fn require_clean() -> Result<()> {
+    check_clean(None)
+}
+
+pub(super) fn check_clean(preview: Option<&CheckoutPreview>) -> Result<()> {
     crate::create::ensure_no_operation_files()?;
-    if !paths(&[
-        "status",
-        "--porcelain",
-        "-z",
-        "--untracked-files=no",
-        "--ignore-submodules=none",
-    ])?
+    if !checkout_paths(
+        preview,
+        &[
+            "status",
+            "--porcelain",
+            "-z",
+            "--untracked-files=no",
+            "--ignore-submodules=none",
+        ],
+    )?
     .is_empty()
     {
         return Err("tracked changes; commit or stash them before restacking".into());
@@ -23,7 +31,18 @@ pub(super) fn require_clean() -> Result<()> {
 }
 
 fn paths(args: &[&str]) -> Result<Vec<u8>> {
-    let output = git::run_git_output(args)?;
+    history_paths(History::Local, args)
+}
+
+fn checkout_paths(preview: Option<&CheckoutPreview>, args: &[&str]) -> Result<Vec<u8>> {
+    match preview {
+        Some(view) => view.paths(args),
+        None => paths(args),
+    }
+}
+
+fn history_paths(history: History<'_>, args: &[&str]) -> Result<Vec<u8>> {
+    let output = history.output(args)?;
     if !output.status.success() {
         return Err(format!(
             "cannot inspect checkout: {}",
@@ -104,9 +123,21 @@ fn collision(path: &[u8]) -> String {
 }
 
 pub(super) fn protect_files(tree: &str, replay: Option<(&str, &str)>) -> Result<()> {
+    protect_destination(None, History::Local, tree, replay)
+}
+
+pub(super) fn protect_destination(
+    preview: Option<&CheckoutPreview>,
+    history: History<'_>,
+    tree: &str,
+    replay: Option<(&str, &str)>,
+) -> Result<()> {
     // Without exclude rules, --others includes ignored files too. Git's rebase
     // resets can overwrite either kind, even on the way to the final tree.
-    let files = paths(&["ls-files", "--others", "--full-name", "-z", "--", ":/"])?;
+    let files = checkout_paths(
+        preview,
+        &["ls-files", "--others", "--full-name", "-z", "--", ":/"],
+    )?;
     if files.is_empty() {
         return Ok(());
     }
@@ -126,29 +157,38 @@ pub(super) fn protect_files(tree: &str, replay: Option<(&str, &str)>) -> Result<
         }
         Ok(())
     };
-    let destination = paths(&["ls-tree", "--full-tree", "-r", "--name-only", "-z", tree])?;
+    let destination = history_paths(
+        history,
+        &["ls-tree", "--full-tree", "-r", "--name-only", "-z", tree],
+    )?;
     for path in filenames(&destination) {
         check(path)?;
     }
     if let Some((base, tip)) = replay {
         let range = format!("{base}..{tip}");
-        let patch = paths(&[
-            "log",
-            "--format=",
-            "--no-relative",
-            "--no-renames",
-            "--name-only",
-            "-z",
-            &range,
-            "--",
-        ])?;
+        let patch = checkout_paths(
+            preview,
+            &[
+                "log",
+                "--format=",
+                "--no-relative",
+                "--no-renames",
+                "--name-only",
+                "-z",
+                &range,
+                "--",
+            ],
+        )?;
         for path in filenames(&patch) {
             check(path)?;
         }
-        let dirs = move_destinations(base, tree, &range)?;
+        let dirs = move_destinations(preview, history, base, tree, &range)?;
         if !dirs.is_empty() {
             let head = paths(&["ls-tree", "--full-tree", "-r", "--name-only", "-z", "HEAD"])?;
-            let index = paths(&["ls-files", "--cached", "--full-name", "-z", "--", ":/"])?;
+            let index = checkout_paths(
+                preview,
+                &["ls-files", "--cached", "--full-name", "-z", "--", ":/"],
+            )?;
             // A move can carry a path introduced by either side, a previous
             // move or a staged resolution. Don't project chains of renames.
             let components: BTreeSet<_> = [&destination, &patch, &head, &index]
@@ -174,7 +214,13 @@ fn directory(path: &[u8]) -> &[u8] {
     &path[..path.iter().rposition(|b| *b == b'/').map_or(0, |i| i + 1)]
 }
 
-fn move_destinations(base: &str, tree: &str, range: &str) -> Result<BTreeSet<Vec<u8>>> {
+fn move_destinations(
+    preview: Option<&CheckoutPreview>,
+    history: History<'_>,
+    base: &str,
+    tree: &str,
+    range: &str,
+) -> Result<BTreeSet<Vec<u8>>> {
     let mut directories = BTreeSet::new();
     let options = [
         "--no-relative",
@@ -183,13 +229,16 @@ fn move_destinations(base: &str, tree: &str, range: &str) -> Result<BTreeSet<Vec
         "--name-status",
         "-z",
     ];
-    for (command, revisions) in [
-        ("diff", [base, tree]),
-        ("log", ["--format=", range]),
-        ("diff", ["--cached", base]),
+    for (source, command, revisions) in [
+        (history, "diff", [base, tree]),
+        (History::Local, "log", ["--format=", range]),
+        (History::Local, "diff", ["--cached", base]),
     ] {
         let args = [&[command][..], &options, &revisions, &["--"]].concat();
-        let renames = paths(&args)?;
+        let renames = match source {
+            History::Local => checkout_paths(preview, &args)?,
+            History::Preview(_) => history_paths(source, &args)?,
+        };
         let mut records = filenames(&renames);
         while records.next().is_some() {
             let mut from = directory(records.next().ok_or("missing rename source")?);

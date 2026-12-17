@@ -5,6 +5,9 @@ Run `bs help` for a quick reference or `bs help --all` for the full command list
 `bs submit help` explains how to publish; `bs submit --dry-run` previews
 what would change without publishing.
 
+Some `--dry-run` previews use temporary local copies of Git data outside your
+repository; `bs` removes them afterward and warns if cleanup fails.
+
 - [Help and version](#help-and-version)
 - [Set up and build a stack](#set-up-and-build-a-stack)
 - [Inspect and navigate](#inspect-and-navigate)
@@ -78,6 +81,7 @@ bs submit --help
 literal branch name. These forms still validate the name. With more arguments,
 `bs track help --parent main` already treats `help` as a branch. Values such as
 `-m help`, `--parent help`, and `--stack help` also stay literal.
+For a preview, put `--dry-run` before `--`, as in `bs create --dry-run -- help`.
 
 ## Set up and build a stack
 
@@ -101,7 +105,10 @@ bs init main
 
 ### `create`
 
-`bs create <branch> [-m <message>] [-a | -u] [--no-interactive]` or `bs create -- <branch>`
+```text
+bs create <branch> [-m <message>] [-a | -u] [--no-interactive] [--dry-run]
+bs create [--dry-run] -- <branch>
+```
 
 Create, track, and switch to a child of the current branch, which must be
 trunk or tracked. Existing children keep their parent. `bs create` commits
@@ -116,6 +123,7 @@ the parent's tip without an empty commit.
 | `-a`, `--all` | Stage all changes, including new non-ignored files | No automatic staging |
 | `-u`, `--update` | Stage tracked changes, including deletions | No automatic staging |
 | `--no-interactive` | Skip interactive setup and staging choices; require `-m` for a commit | Interactive when a terminal is available |
+| `--dry-run` | Preview the child, parent, files to stage and final files to commit | Create the branch and commit staged changes |
 | `-h`, `--help` | Show usage instead of creating a branch | Off |
 
 Choose at most one staging flag. Without one, you'll get a staging prompt
@@ -123,8 +131,14 @@ if you have unstaged changes and a terminal. Otherwise, the index stays
 as is. Interactive creation can prompt for initialization. For scripts,
 initialize first.
 
+Previews use the same choices but don't save setup or change your branch,
+index or files. You don't need `-m`, even with `--no-interactive`. Previews
+skip the editor and commit hooks. If staging needs an external clean filter,
+the preview stops rather than running it.
+
 ```sh
 # From main, with the API changes already staged:
+bs create api --dry-run --no-interactive
 bs create api -m "Add the API" --no-interactive
 bs create web
 ```
@@ -132,9 +146,9 @@ bs create web
 ### `track`
 
 ```text
-bs track [<branch>] [--parent <parent> ...]
-bs track --refresh [<branch>]
-bs track -- <branch>
+bs track [<branch>] [--parent <parent> ...] [--dry-run]
+bs track --refresh [<branch>] [--dry-run]
+bs track [--dry-run] -- <branch>
 ```
 
 Adopt existing local branches or repair tracking data. Neither operation
@@ -146,6 +160,7 @@ switches branches or rewrites commits.
 | `-- <branch>` | Pass a literal branch name | Off |
 | `--parent <parent>` | Name the immediate parent; repeat toward trunk when adopting a chain | Choose interactively; required for new tracking without a terminal |
 | `--refresh` | Repair stale cutoffs using saved parents on the path to the branch and in its descendants | Off; cannot combine with `--parent` |
+| `--dry-run` | Show proposed parents and cutoffs, including repairs, without saving setup or tracking changes | Save changes |
 | `-h`, `--help` | Show usage instead of updating tracking | Off |
 
 End an explicit chain at trunk or an already tracked branch. A non-trunk
@@ -165,6 +180,7 @@ inspect `bs ls --long` before refreshing stale cutoffs. Repair requires
 linear replacement ranges and doesn't change sibling arms.
 
 ```sh
+bs track web --refresh --dry-run
 bs track web --refresh
 ```
 
@@ -301,7 +317,7 @@ instead of switching here.
 
 ### `restack`
 
-`bs restack [--stack <root-branch>]`
+`bs restack [--stack <root-branch>] [--dry-run]`
 
 Rebase each selected branch onto its saved parent, bottom up, then return
 to the starting branch. This rewrites local history without fetching or
@@ -310,14 +326,18 @@ pushing. Run from a fork to include all its arms.
 | Option | Purpose | Default |
 | --- | --- | --- |
 | `--stack <root-branch>` | Select a whole stack from trunk | Required on trunk; elsewhere omit it to select the path through the current branch and all its descendants |
+| `--dry-run` | Show replay order, commit ranges, target parents and cutoff updates without changing the checkout or tracking | Apply the restack |
 | `-h`, `--help` | Show usage instead of rebasing | Off |
 
 Before `restack` or `sync`, finish any Git operation and commit or stash
 tracked changes. Move aside files that would be overwritten. Ranges to be
-replayed must be linear.
+replayed must be linear. A preview shows the effective `cutoff..tip` for
+each replay. It can't predict new commit IDs or guarantee that checkouts
+and rebases will succeed.
 
 ```sh
 # From main, restack both arms.
+bs restack --stack api --dry-run
 bs restack --stack api
 ```
 
@@ -368,7 +388,7 @@ to `origin` and the branch name defaults to the local trunk name.
 
 ### `sync`
 
-`bs sync [--stack <root-branch>]`
+`bs sync [--stack <root-branch>] [--dry-run]`
 
 Fetch upstream trunk and fast-forward local trunk without resetting divergent
 local work. `bs sync` checks the selected stack from the root outward,
@@ -378,6 +398,7 @@ use `bs restack` to replay it onto a newer trunk.
 | Option | Purpose | Default |
 | --- | --- | --- |
 | `--stack <root-branch>` | Select a stack from trunk | Required on trunk; elsewhere omit it to check the current stack |
+| `--dry-run` | Preview the trunk update, landed branches, new parents and replay order | Apply the sync |
 | `-h`, `--help` | Show usage instead of syncing | Off |
 
 Git history identifies tips already in trunk. On GitHub.com, verifying a
@@ -386,8 +407,14 @@ after a squash merge. `bs sync` stops tracking confirmed landed layers
 **without deleting their branches**, attaches the first survivors to trunk,
 and restacks their descendants with them. It does not push.
 
+The preview still contacts upstream and may read GitHub, but leaves your
+refs, `FETCH_HEAD` and tracking untouched.
+It can't guarantee a conflict-free replay. A real sync can fast-forward
+trunk before a later landing check fails.
+
 ```sh
 # From web, check the whole api stack.
+bs sync --dry-run
 bs sync
 bs ls
 ```
