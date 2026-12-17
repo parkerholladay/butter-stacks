@@ -218,14 +218,14 @@ bs untrack api --dry-run
 bs untrack -- help
 bs untrack --missing --dry-run
 bs untrack --missing
-bs ls --long
+bs ls -l
 ```
 
 ## Inspect and navigate
 
 ### `ls`
 
-`bs ls [--long]`
+`bs ls [-l|--long]`
 
 Show saved relationships without changing the checkout. The filled marker
 identifies the branch checked out here. With no tracking data or no stacks,
@@ -233,17 +233,17 @@ identifies the branch checked out here. With no tracking data or no stacks,
 
 Missing branches and stale cutoffs produce diagnostics on stderr and
 a nonzero exit. The graph omits entirely missing subtrees and marks missing
-ancestors of live branches with `×`. `--long` omits uncertain
-ranges. Resolve missing branches before refreshing stale cutoffs. Listing
-never repairs tracking automatically.
+ancestors of live branches with `×`. `--long` omits uncertain ranges. Resolve
+missing branches before refreshing stale cutoffs. Listing never repairs
+tracking automatically.
 
 | Option | Purpose | Default |
 | --- | --- | --- |
-| `--long` | Include commit details for each saved range | Compact branch view |
+| `-l`, `--long` | Include commit details for each saved range | Compact branch view |
 | `-h`, `--help` | Show usage instead of listing stacks | Off |
 
 ```sh
-bs ls --long
+bs ls -l
 ```
 
 ### `up`
@@ -377,7 +377,7 @@ tracking changes made by `sync`. Save unrelated edits before aborting.
 
 ```sh
 bs abort
-bs ls --long
+bs ls -l
 ```
 
 To finish later, restack the unfinished branches. If `bs continue` can't

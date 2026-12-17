@@ -239,7 +239,7 @@ fn options(previous: &[String]) -> Vec<&'static str> {
     let mut flags = match command.as_str() {
         "completion" if args.is_empty() => SHELLS.to_vec(),
         "completion" if args.len() == 1 && SHELLS.contains(&args[0].as_str()) => vec!["--print"],
-        "ls" if args.is_empty() => vec!["--long"],
+        "ls" if args.is_empty() => vec!["-l", "--long"],
         "continue" | "abort" | "down" if args.is_empty() => vec![],
         "init" if args.is_empty() => vec!["--"],
         "restack" | "sync" | "submit" if args.is_empty() => vec!["--stack", "--dry-run"],

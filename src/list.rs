@@ -16,7 +16,7 @@ pub(super) fn parse_args(args: &[String]) -> Result<ListStyle, String> {
     if args.is_empty() {
         return Ok(ListStyle::Compact);
     }
-    if args == ["--long"] {
+    if args == ["-l"] || args == ["--long"] {
         return Ok(ListStyle::Long);
     }
     Err(format!(

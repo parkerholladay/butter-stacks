@@ -117,6 +117,7 @@ fn completes_commands_and_flags_without_a_repository() {
         tab completion powershell --p
         tab track --r
         tab ls --l
+        tab ls -l
         tab create foo -a --u
         tab submit --stack --d
         tab down --s
@@ -131,7 +132,7 @@ fn completes_commands_and_flags_without_a_repository() {
         replies,
         concat!(
             "[track]\n[submit]\n[all]\n[--all]\n[help]\n[bash]\n[--print]\n[zsh]\n",
-            "[--print]\n[powershell]\n[--print]\n[--refresh]\n[--long]\n[]\n",
+            "[--print]\n[powershell]\n[--print]\n[--refresh]\n[--long]\n[-l]\n[]\n",
             "[--dry-run]\n[]\n[-- help --help -h]\n[--help]\n[]\n[]\n"
         )
     );
