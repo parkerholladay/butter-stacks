@@ -6,6 +6,7 @@ pub(super) struct Upstream {
     pub remote: String,
     pub base: String,
     pub repo: Option<String>,
+    has_merge: bool,
 }
 
 fn config(key: &str) -> Result<Option<String>> {
@@ -25,6 +26,46 @@ fn config(key: &str) -> Result<Option<String>> {
     Ok(Some(text.lines().next().unwrap().to_owned()))
 }
 
+fn match_refspec<'a>(pattern: &str, reference: &'a str) -> Option<&'a str> {
+    match pattern.split_once('*') {
+        Some((prefix, suffix)) => reference.strip_prefix(prefix)?.strip_suffix(suffix),
+        None => (reference == pattern).then_some(""),
+    }
+}
+
+fn has_unique_mapping(specs: &str, source: &str, destination: &str) -> bool {
+    let mut found = false;
+    for spec in specs.split_terminator('\0') {
+        if let Some(excluded) = spec.strip_prefix('^') {
+            if match_refspec(excluded, source).is_some() {
+                return false;
+            }
+            continue;
+        }
+        let spec = spec.strip_prefix('+').unwrap_or(spec);
+        let Some((mut from, mut to)) = spec.split_once(':') else {
+            continue;
+        };
+        // Exact fetch refspecs also accept abbreviated branch and remote refs.
+        if source.strip_prefix("refs/heads/") == Some(from)
+            || source.strip_prefix("refs/") == Some(from)
+        {
+            from = source;
+        }
+        if destination.strip_prefix("refs/") == Some(to) {
+            to = destination;
+        }
+        // Git reports the first upstream. Every mapping touching either end
+        // must describe the same pair, including the wildcard substitution.
+        let matched = match_refspec(from, source);
+        if matched != match_refspec(to, destination) {
+            return false;
+        }
+        found |= matched.is_some();
+    }
+    found
+}
+
 impl Upstream {
     pub fn resolve(trunk: &str) -> Result<Self> {
         let key = format!(
@@ -32,8 +73,9 @@ impl Upstream {
             trunk.strip_prefix("refs/heads/").unwrap_or(trunk)
         );
         let remote = config(&format!("{key}.remote"))?.unwrap_or_else(|| "origin".into());
-        let reference = config(&format!("{key}.merge"))?.unwrap_or_else(|| trunk.into());
-        run_git(&["check-ref-format", &reference])?;
+        let merge = config(&format!("{key}.merge"))?;
+        let reference = merge.as_deref().unwrap_or(trunk);
+        run_git(&["check-ref-format", reference])?;
         let base = reference
             .strip_prefix("refs/heads/")
             .ok_or_else(|| warning("set trunk's upstream to a remote branch"))?
@@ -45,7 +87,41 @@ impl Upstream {
             remote,
             base,
             repo: github_repo(url.trim_end_matches(['\r', '\n'])),
+            has_merge: merge.is_some(),
         })
+    }
+
+    pub fn tracking_ref(&self, trunk: &str) -> Result<String> {
+        let branch = trunk.strip_prefix("refs/heads/").unwrap_or(trunk);
+        let source = format!("refs/heads/{}", self.base);
+        let remote = format!("branch.{branch}.remote={}", self.remote);
+        let merge = format!("branch.{branch}.merge={source}");
+        let mut args = vec!["-c", &remote];
+        if !self.has_merge {
+            args.extend(["-c", &merge]);
+        }
+        args.extend(["for-each-ref", "--format=%(upstream)", trunk]);
+        let output = run_git(&args)?;
+        let reference = output.trim_end_matches(['\r', '\n']);
+        let mappings = git::run_git_output(&[
+            "config",
+            "--null",
+            "--get-all",
+            &format!("remote.{}.fetch", self.remote),
+        ])?;
+        if !reference.starts_with("refs/remotes/")
+            || !mappings.status.success()
+            || !has_unique_mapping(&git::decode_stdout(mappings.stdout)?, &source, reference)
+            || !git::run_git_output(&["check-ref-format", reference])?
+                .status
+                .success()
+            || crate::nav::is_symbolic_branch(reference)?
+        {
+            return Err(warning(
+                "configure one direct remote-tracking ref for trunk",
+            ));
+        }
+        Ok(reference.to_owned())
     }
 
     pub fn publish_repo(&self) -> Result<&str> {

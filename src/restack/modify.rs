@@ -104,13 +104,12 @@ impl Scope<'_> {
         state: &StackState,
     ) -> Result<()> {
         let direct = direct_tips(&["refs/heads/"])?;
-        let root = if self.reorder_start.is_some() {
-            verify_tip(expected, &direct, &state.trunk)?;
-            &self.roots[0]
+        if self.descendants_only {
+            verify_tip(expected, &direct, self.branch)?;
         } else {
-            self.branch
-        };
-        for edge in state.subtree(root) {
+            verify_tip(expected, &direct, &state.trunk)?;
+        }
+        for edge in self.edges(state) {
             verify_tip(expected, &direct, &edge.child)?;
         }
         Ok(())
