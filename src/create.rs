@@ -15,11 +15,11 @@ const METADATA_LOCK: &str = "butter-stacks.lock";
 #[derive(Default)]
 pub(super) struct Options {
     branch: Option<String>,
-    message: Option<String>,
-    stage_all: bool,
-    stage_update: bool,
-    no_interactive: bool,
-    dry_run: bool,
+    pub(super) message: Option<String>,
+    pub(super) stage_all: bool,
+    pub(super) stage_update: bool,
+    pub(super) no_interactive: bool,
+    pub(super) dry_run: bool,
 }
 
 struct IndexSnapshot {
@@ -229,56 +229,56 @@ pub(super) fn parse_args(args: &[String]) -> Result<Options, String> {
         options.dry_run = has_prefix;
         return Ok(options);
     }
-    let mut index = 0;
-    while index < args.len() {
-        match args[index].as_str() {
-            "--dry-run" if !options.dry_run => options.dry_run = true,
-            "-m" => {
-                index += 1;
-                let value = args
-                    .get(index)
-                    .ok_or_else(|| "missing value for -m".to_owned())?;
-                if value.starts_with('-') {
-                    return Err("missing value for -m".to_owned());
-                }
-                if options.message.replace(value.clone()).is_some() {
-                    return Err("create accepts only one -m <message>".to_owned());
-                }
-            }
-            "-a" | "--all" => {
-                if options.stage_all || options.stage_update {
-                    return Err(
-                        "--all and --update are mutually exclusive and may appear only once"
-                            .to_owned(),
-                    );
-                }
-                options.stage_all = true;
-            }
-            "-u" | "--update" => {
-                if options.stage_update || options.stage_all {
-                    return Err(
-                        "--all and --update are mutually exclusive and may appear only once"
-                            .to_owned(),
-                    );
-                }
-                options.stage_update = true;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let short = match arg.as_str() {
+            "--all" => "a",
+            "--update" => "u",
+            "--dry-run" if !options.dry_run => {
+                options.dry_run = true;
+                continue;
             }
             "--no-interactive" => {
                 if options.no_interactive {
                     return Err("duplicate --no-interactive".to_owned());
                 }
                 options.no_interactive = true;
+                continue;
             }
-            value if value.starts_with('-') => {
-                return Err(format!("unknown create option `{value}`"));
-            }
-            value => {
-                if options.branch.replace(value.to_owned()).is_some() {
+            value if !value.starts_with('-') => {
+                if options.branch.replace(arg.clone()).is_some() {
                     return Err("create accepts only one branch".to_owned());
                 }
+                continue;
+            }
+            "-" => return Err("unknown create option `-`".to_owned()),
+            value => &value[1..],
+        };
+        let mut flags = short.chars();
+        while let Some(flag) = flags.next() {
+            match flag {
+                'a' | 'u' => {
+                    if options.stage_all || options.stage_update {
+                        return Err(
+                            "--all and --update are mutually exclusive and may appear only once"
+                                .to_owned(),
+                        );
+                    }
+                    options.stage_all = flag == 'a';
+                    options.stage_update = flag == 'u';
+                }
+                'm' if flags.as_str().is_empty() => {
+                    let value = args
+                        .next()
+                        .filter(|value| !value.starts_with('-'))
+                        .ok_or_else(|| "missing value for -m".to_owned())?;
+                    if options.message.replace(value.clone()).is_some() {
+                        return Err("create accepts only one -m <message>".to_owned());
+                    }
+                }
+                _ => return Err(format!("unknown create option `{arg}`")),
             }
         }
-        index += 1;
     }
     Ok(options)
 }

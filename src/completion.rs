@@ -278,15 +278,22 @@ fn options(previous: &[String]) -> Vec<&'static str> {
             flags
         }
         "create" => {
-            if create::parse_args(args).is_err() {
+            let Ok(parsed) = create::parse_args(args) else {
                 return vec![];
+            };
+            let mut flags = vec![];
+            if parsed.message.is_none() {
+                flags.push("-m");
             }
-            let stage = ["-a", "--all", "-u", "--update"];
-            let mut flags = vec!["-m", "--no-interactive", "--dry-run"];
-            if !args.iter().any(|arg| stage.contains(&arg.as_str())) {
-                flags.extend(stage);
+            if !parsed.no_interactive {
+                flags.push("--no-interactive");
             }
-            flags.retain(|flag| !args.iter().any(|arg| arg == flag));
+            if !parsed.dry_run {
+                flags.push("--dry-run");
+            }
+            if !parsed.stage_all && !parsed.stage_update {
+                flags.extend(["-a", "--all", "-u", "--update"]);
+            }
             flags
         }
         _ => return vec![],

@@ -131,6 +131,9 @@ if you have unstaged changes and a terminal. Otherwise, the index stays
 as is. Interactive creation can prompt for initialization. For scripts,
 initialize first.
 
+Use `-am "Add API"` for `-a -m "Add API"` or `-um "Update API"` for
+`-u -m "Update API"`. Keep `m` last and pass the message as a separate argument.
+
 Previews use the same choices but don't save setup or change your branch,
 index or files. You don't need `-m`, even with `--no-interactive`. Previews
 skip the editor and commit hooks. If staging needs an external clean filter,

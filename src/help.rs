@@ -64,8 +64,9 @@ Staged changes become a commit; with none, the branch starts at HEAD.
                     saving setup or changes. No -m, editor or hooks needed.
 
 Without a staging flag, choose in a terminal or keep the current index
-when non-interactive. Use at most one staging flag.",
-                examples: "bs create api --dry-run\n  bs create api -m \"Add the API\"\n  bs create -- help",
+when non-interactive. Use at most one staging flag.
+Combine -a or -u with -m as -am or -um. Put the message in a separate argument.",
+                examples: "bs create api --dry-run\n  bs create api -am \"Add API\"\n  bs create web -um \"Update web\"\n  bs create -- help",
             },
             Command {
                 name: "track",
