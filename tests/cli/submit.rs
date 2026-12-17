@@ -272,9 +272,9 @@ fn fork_d_publishes_both_arms_from_root_and_protects_tree_comments() {
     }
     assert_eq!(data["comments"].as_array().unwrap().len(), 4);
     let body = data["comments"][2]["body"].as_str().unwrap();
-    assert!(
-        body.ends_with("- #1\n  - #2\n  - #3 ← current\n    - #4"),
-        "{body}"
+    assert_eq!(
+        body,
+        "<!-- butter-stacks:navigation:v1 -->\n**Butter Stacks**\n\n`◯` #2\n\n`│ ◯` #4\n\n`│ ◯` #3 ← current\n\n`◯─┘` #1"
     );
 
     calls(&f);
@@ -334,7 +334,7 @@ fn fork_d_reads_sibling_context_without_publishing_it_from_an_arm() {
         data["comments"][0]["body"]
             .as_str()
             .unwrap()
-            .ends_with("- #1 ← current\n  - #2\n  - #3\n    - #4")
+            .ends_with("`◯` #2\n\n`│ ◯` #4\n\n`│ ◯` #3\n\n`◯─┘` #1 ← current")
     );
     assert!(!log.contains("issues/2/") && !log.contains("team:other"));
     assert!(
@@ -400,12 +400,93 @@ fn previews_then_publishes_only_through_current_without_touching_local_work() {
     assert_eq!(data["prs"][1]["title"], "Add b");
     assert_eq!(data["prs"][1]["base"]["ref"], "a");
     assert_eq!(data["comments"].as_array().unwrap().len(), 2);
-    assert!(
-        data["comments"][1]["body"]
-            .as_str()
-            .unwrap()
-            .contains("#1\n- #2 ← current")
+    assert_eq!(
+        data["comments"][1]["body"],
+        "<!-- butter-stacks:navigation:v1 -->\n**Butter Stacks**\n\n- #2 ← current\n- #1"
     );
+}
+
+#[test]
+fn joins_nested_forks_in_list_order() {
+    let f = setup_fork();
+    git(&f, &["switch", "b"]);
+    run(&f, &["create", "d", "--no-interactive"], true);
+    git(&f, &["commit", "--allow-empty", "-m", "Add d"]);
+    git(&f, &["switch", "a"]);
+
+    run(&f, &["submit", "--stack"], true);
+    let data = state(&f);
+    run(&f, &["submit", "--stack"], true);
+
+    assert_eq!(
+        data["comments"][0]["body"],
+        "<!-- butter-stacks:navigation:v1 -->\n**Butter Stacks**\n\n`◯` #2\n\n`│ ◯` #4\n\n`│ │ ◯` #5\n\n`│ ◯─┘` #3\n\n`◯─┘` #1 ← current"
+    );
+    assert_eq!(state(&f), data);
+}
+
+#[test]
+fn upgrades_legacy_navigation_in_place_once() {
+    let f = setup_fork();
+    run(&f, &["submit", "--stack"], true);
+    let expected = state(&f);
+    let mut old = expected.clone();
+    old["comments"][0]["body"] =
+        json!("<!-- butter-stacks:navigation:v1 -->\n**Butter stack**\n\n- #1 ← current\n- #3");
+    old["comments"][2]["body"] = json!(
+        "<!-- butter-stacks:navigation:v1 -->\n**Butter stack**\n\n- #1\n  - #2\n  - #3 ← current\n    - #4"
+    );
+    save(&f, &old);
+    calls(&f);
+
+    run(&f, &["submit", "--stack", "--dry-run"], true);
+    let preview = calls(&f);
+
+    assert_eq!(state(&f), old);
+    assert!(
+        !preview.contains("PATCH") && !preview.contains("POST") && !preview.contains("git push")
+    );
+
+    run(&f, &["submit", "--stack"], true);
+    let log = calls(&f);
+
+    assert!(log.contains("PATCH repos/team/example/issues/comments/100 "));
+    assert!(log.contains("PATCH repos/team/example/issues/comments/102 "));
+    assert!(!log.contains("POST"));
+    assert_eq!(state(&f), expected);
+
+    run(&f, &["submit", "--stack"], true);
+    let log = calls(&f);
+
+    assert!(!log.contains("PATCH") && !log.contains("POST"));
+    assert_eq!(state(&f), expected);
+}
+
+#[test]
+fn refuses_to_overwrite_malformed_navigation() {
+    let f = setup_fork();
+    run(&f, &["submit", "--stack"], true);
+    let mut data = state(&f);
+    for rows in [
+        "`◯` #2\n\n`│ ◯` #3\n\n`◯─┴` #1 ← current",
+        "`◯` #2\n\n`│ ◯` #3\n\n`│ ◯` #1 ← current",
+        "`◯` #2 ← current\n\n`│ ◯` #3\n\n`◯─┘` #1",
+        "`◯` #2\n\n`│ ◯` #2\n\n`◯─┘` #1 ← current",
+        "- #0\n- #1 ← current",
+    ] {
+        data["comments"][0]["body"] = json!(format!(
+            "<!-- butter-stacks:navigation:v1 -->\n**Butter Stacks**\n\n{rows}"
+        ));
+        save(&f, &data);
+        calls(&f);
+
+        let error = run(&f, &["submit", "--stack"], false);
+
+        assert!(error.contains("conflicting Butter comment on #1"));
+        let log = calls(&f);
+        assert!(!log.contains("PATCH") && !log.contains("POST"));
+        assert_eq!(state(&f), data);
+    }
 }
 
 #[test]

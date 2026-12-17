@@ -446,7 +446,9 @@ Navigation comment changes are silent and don't affect these statuses.
 
 `bs submit` pushes with `--force-with-lease` and `--force-if-includes`,
 creates PRs using tip commit subjects or retargets existing PRs, and maintains
-stack navigation comments. Other open PRs can appear in the navigation
+stack navigation comments. Comments follow `bs ls` order: children appear
+above their parents, with connectors showing forks. `← current` marks the
+PR hosting the comment. Other open PRs can appear in the navigation
 without being published. If publication stops partway through, inspect any
 remote changes, resolve the problem, and rerun the same command.
 

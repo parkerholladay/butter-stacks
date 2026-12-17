@@ -178,6 +178,8 @@ impl<'a> Github<'a> {
 }
 
 const MARKER: &str = "<!-- butter-stacks:navigation:v1 -->";
+const HEADING: &str = "\n**Butter Stacks**\n\n";
+const LEGACY: &str = "\n**Butter stack**\n\n";
 const CURRENT: &str = " ← current";
 
 pub(super) struct Entry {
@@ -185,50 +187,91 @@ pub(super) struct Entry {
     pub number: Option<u64>,
 }
 
+fn connector(lane: usize, children: usize) -> String {
+    let mut graph = format!("`{}◯", "│ ".repeat(lane));
+    if children > 1 {
+        graph.push_str(&"─┴".repeat(children - 2));
+        graph.push_str("─┘");
+    }
+    graph.push('`');
+    graph
+}
+
 pub(super) fn navigation(entries: &[Entry], index: usize) -> String {
-    let mut body = format!("{MARKER}\n**Butter stack**\n");
     let has_fork = entries
         .windows(2)
         .any(|pair| pair[1].depth <= pair[0].depth);
-    for (i, entry) in entries.iter().enumerate() {
-        let link = entry.number.map_or_else(|| "?".into(), |n| n.to_string());
-        let depth = if has_fork { entry.depth } else { 0 };
-        body.push_str(&format!("\n{}- #{link}", "  ".repeat(depth)));
-        if i == index {
-            body.push_str(CURRENT);
+    let mut rows = Vec::new();
+    let mut pending = Vec::new();
+    let mut lanes = 0;
+    for i in 0..entries.len() {
+        // Each subtree closes in its starting lane after all its children.
+        pending.push((i, lanes));
+        let next_depth = entries.get(i + 1).map_or(0, |entry| entry.depth);
+        while pending.len() > next_depth {
+            let (row, lane) = pending.pop().unwrap();
+            let prefix = if has_fork {
+                connector(lane, lanes - lane)
+            } else {
+                "-".to_owned()
+            };
+            let link = entries[row]
+                .number
+                .map_or_else(|| "?".into(), |n| n.to_string());
+            let current = if row == index { CURRENT } else { "" };
+            rows.push(format!("{prefix} #{link}{current}"));
+            lanes = lane + 1;
         }
     }
-    body
+    let separator = if has_fork { "\n\n" } else { "\n" };
+    format!("{MARKER}{HEADING}{}", rows.join(separator))
 }
 
 fn is_navigation(body: &str, number: u64) -> bool {
-    let mut entries: Vec<Entry> = Vec::new();
-    for line in body.lines().skip(3) {
-        let Some((indent, link)) = line.split_once("- #") else {
+    let Some(body) = body.strip_prefix(MARKER) else {
+        return false;
+    };
+    let legacy = body.starts_with(LEGACY);
+    let Some(rows) = body.strip_prefix(if legacy { LEGACY } else { HEADING }) else {
+        return false;
+    };
+    let tree = !legacy && rows.starts_with('`');
+    let indented = legacy && rows.contains("\n ");
+    let mut seen = std::collections::HashSet::new();
+    let mut lanes = 0;
+    let mut depth = 0;
+    let mut has_fork = false;
+    for row in rows.split(if tree { "\n\n" } else { "\n" }) {
+        let Some((prefix, link)) = row.split_once(" #") else {
             return false;
         };
-        let depth = indent.len() / 2;
-        if depth > entries.last().map_or(0, |entry| entry.depth + 1) {
-            return false;
-        }
         let Ok(n) = link.strip_suffix(CURRENT).unwrap_or(link).parse::<u64>() else {
             return false;
         };
-        if n == 0 || entries.iter().any(|entry| entry.number == Some(n)) {
+        let current = if n == number { CURRENT } else { "" };
+        if n == 0 || !seen.insert(n) || link != format!("{n}{current}") {
             return false;
         }
-        entries.push(Entry {
-            depth,
-            number: Some(n),
-        });
+        if tree {
+            let lane = prefix.matches("│ ").count();
+            if lane > lanes || prefix != connector(lane, lanes - lane) {
+                return false;
+            }
+            has_fork |= lanes - lane > 1;
+            lanes = lane + 1;
+        } else if indented {
+            let next = prefix.len() / 2;
+            if (next == 0) != (seen.len() == 1)
+                || next > depth + 1
+                || prefix != format!("{}-", "  ".repeat(next))
+            {
+                return false;
+            }
+            has_fork |= next > 0 && next <= depth;
+            depth = next;
+        } else if prefix != "-" {
+            return false;
+        }
     }
-    if entries.iter().any(|entry| entry.depth > 0)
-        && entries.iter().skip(1).any(|entry| entry.depth == 0)
-    {
-        return false;
-    }
-    entries
-        .iter()
-        .position(|entry| entry.number == Some(number))
-        .is_some_and(|i| navigation(&entries, i) == body)
+    seen.contains(&number) && (!tree || lanes == 1) && (tree || indented) == has_fork
 }
