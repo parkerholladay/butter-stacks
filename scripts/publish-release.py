@@ -9,6 +9,7 @@ import pathlib
 import re
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -56,6 +57,47 @@ class GitHub:
 
     def api(self, method, path, data=None):
         return self.request(method, API + "/repos/" + self.repository + path, data)[0]
+
+    def get_release(self, tag, release_id=None):
+        try:
+            releases = self.pages("/releases?per_page=100")
+        except (OSError, ValueError):
+            raise draft_error("release list read failed") from None
+        matches = [row for row in releases if row.get("tag_name") == tag]
+        if len(matches) > 1:
+            raise draft_error("ambiguous releases for tag")
+        if release_id is not None and any(
+            row.get("id") == release_id and row.get("tag_name") != tag for row in releases
+        ):
+            raise draft_error("release list tag mismatch for draft ID")
+        return matches[0] if matches else None
+
+    def verify_draft(self, release_id, tag, notes, sha, *, is_new):
+        for delay in ((0, 1, 2, 4) if is_new else (0,)):
+            if delay:
+                time.sleep(delay)
+            missing = []
+            try:
+                current = self.api("GET", f"/releases/{release_id}")
+            except urllib.error.HTTPError as error:
+                if error.code != 404:
+                    raise draft_error("draft by ID read failed") from None
+                missing.append("draft by ID")
+            except (OSError, ValueError):
+                raise draft_error("draft by ID read failed") from None
+            else:
+                validate_draft(current, release_id, tag, notes, "draft by ID")
+
+            listed = self.get_release(tag, release_id)
+            if listed is None:
+                missing.append("release list entry")
+            else:
+                validate_draft(listed, release_id, tag, notes, "release list")
+            if get_tag_sha(tag)[1] != sha:
+                raise draft_error("tag target changed before upload")
+            if not missing:
+                return
+        raise draft_error(" and ".join(missing) + " not visible")
 
     def pages(self, path):
         url = API + "/repos/" + self.repository + path
@@ -275,29 +317,56 @@ def validate_commit(client, sha, number):
 
 
 def get_tag_sha(tag):
-    result = subprocess.run(
-        ["git", "ls-remote", "--tags", "origin", f"refs/tags/{tag}", f"refs/tags/{tag}^{{}}"],
-        check=True, text=True, capture_output=True,
-    )
-    direct, peeled = {}, {}
+    ref = f"refs/tags/{tag}"
+    peeled_ref = ref + "^{}"
+    try:
+        result = subprocess.run(
+            ["git", "ls-remote", "--tags", "origin", ref, peeled_ref],
+            check=True, text=True, capture_output=True,
+        )
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        raise draft_error("remote tag lookup failed") from None
+    records = {}
     for line in result.stdout.splitlines():
         fields = line.split()
         if len(fields) != 2 or not re.fullmatch(r"[0-9a-f]{40}", fields[0]):
-            raise ValueError("malformed ls-remote response")
-        if fields[1] not in {f"refs/tags/{tag}", f"refs/tags/{tag}^{{}}"}:
-            raise ValueError("unexpected remote tag ref")
-        if fields[1].endswith("^{}"):
-            peeled[fields[1][:-3]] = fields[0]
-        else:
-            direct[fields[1]] = fields[0]
-    if len(direct) > 1 or len(peeled) > 1 or (peeled and not direct):
-        raise ValueError("ambiguous remote tag")
-    return direct.get(f"refs/tags/{tag}"), peeled.get(f"refs/tags/{tag}", direct.get(f"refs/tags/{tag}"))
+            raise draft_error("malformed remote tag lookup response")
+        sha, name = fields
+        if name not in (ref, peeled_ref):
+            raise draft_error("unexpected remote tag ref")
+        if name in records:
+            raise draft_error("ambiguous remote tag: duplicate ref")
+        records[name] = sha
+    if peeled_ref in records and ref not in records:
+        raise draft_error("remote tag missing direct ref")
+    direct = records.get(ref)
+    return direct, records.get(peeled_ref, direct)
 
 
-def require_empty_assets(release):
-    if not isinstance(release, dict) or release.get("assets") != []:
-        raise ValueError("release assets must be an explicit empty list")
+def draft_error(check):
+    return ValueError(
+        f"{check}; inspect the tag target, release ID, draft status, notes and assets "
+        "in read-only GitHub views before considering a rerun"
+    )
+
+
+def get_release_id(release):
+    value = release.get("id") if isinstance(release, dict) else None
+    if type(value) is not int or value <= 0:
+        raise draft_error("invalid release ID")
+    return value
+
+
+def validate_draft(release, release_id, tag, notes, view):
+    if get_release_id(release) != release_id:
+        raise draft_error(f"{view} ID mismatch")
+    if release.get("draft") is not True:
+        raise draft_error(f"{view} is not a draft")
+    for field, expected in (("tag_name", tag), ("name", tag), ("body", notes)):
+        if release.get(field) != expected:
+            raise draft_error(f"{view} {field} mismatch")
+    if release.get("assets") != []:
+        raise draft_error(f"{view} assets must be an explicit empty list")
 
 
 def get_assets(root, version):
@@ -347,56 +416,35 @@ def publish():
     version, notes = get_version(), None
     notes = get_notes(version)
     tag = "v" + version
-    direct, target = get_tag_sha(tag)
-    releases = client.pages("/releases?per_page=100")
-    matching = [release for release in releases if release.get("tag_name") == tag]
-    if len(matching) > 1:
-        raise ValueError("ambiguous releases for tag")
-    release = matching[0] if matching else None
+    _, target = get_tag_sha(tag)
+    release = client.get_release(tag)
     if target and target != sha:
-        raise ValueError("remote tag points at another commit")
+        raise draft_error("remote tag points at another commit")
     if release and release.get("draft") is False and target == sha:
         print("matching release already published; no writes")
         return
-    if release is not None:
-        require_empty_assets(release)
-    if release and (not target or release.get("draft") is not True or release.get("assets")):
-        raise ValueError("tag/release is incomplete or not an empty draft")
-    if target and not release:
-        raise ValueError("tag exists without a matching draft")
+    is_new = release is None
+    if is_new and target:
+        raise draft_error("tag exists without a matching draft")
+    if not is_new:
+        if not target:
+            raise draft_error("release exists without a matching tag")
+        release_id = get_release_id(release)
+        validate_draft(release, release_id, tag, notes, "existing release")
     assets = get_assets(pathlib.Path("downloaded"), version)
-    if not release:
+    if is_new:
         client.api("POST", "/git/refs", {
             "ref": "refs/tags/" + tag, "sha": sha,
         })
         direct, target = get_tag_sha(tag)
         if not direct or target != sha:
-            raise ValueError("created tag did not resolve to event SHA")
-        client.api("POST", "/releases", {
+            raise draft_error("created tag did not resolve to event SHA")
+        created = client.api("POST", "/releases", {
             "tag_name": tag, "name": tag, "target_commitish": sha,
             "body": notes, "draft": True,
         })
-        matches = [item for item in client.pages("/releases?per_page=100")
-                   if item.get("tag_name") == tag]
-        if len(matches) != 1 or matches[0].get("draft") is not True or matches[0].get("assets"):
-            raise ValueError("new draft could not be uniquely verified")
-        release = matches[0]
-        require_empty_assets(release)
-    release_id = release.get("id")
-    if type(release_id) is not int or release_id <= 0:
-        raise ValueError("invalid release ID")
-    expected_body = release.get("body")
-    if release.get("tag_name") != tag or release.get("name") != tag or expected_body != notes:
-        raise ValueError("draft metadata differs from checked-out changelog")
-    current = client.api("GET", f"/releases/{release_id}")
-    if (
-        not isinstance(current, dict) or type(current.get("id")) is not int
-        or current.get("id") != release_id or current.get("tag_name") != tag
-        or current.get("name") != tag or current.get("body") != notes
-        or current.get("draft") is not True or get_tag_sha(tag)[1] != sha
-    ):
-        raise ValueError("draft/tag changed before upload")
-    require_empty_assets(current)
+        release_id = get_release_id(created)
+    client.verify_draft(release_id, tag, notes, sha, is_new=is_new)
     upload_url = f"https://uploads.github.com/repos/{repo}/releases/{release_id}/assets"
     for name, path in assets.items():
         url = upload_url + "?name=" + urllib.parse.quote(name)

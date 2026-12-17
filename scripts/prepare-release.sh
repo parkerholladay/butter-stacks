@@ -112,7 +112,7 @@ fi
 git branch -m "$release_branch" ||
   fail "could not rename scratch branch to '$release_branch'. $recovery"
 
-subject="chore(release): release v$version"
+subject="chore(release): v$version"
 git add -- "${paths[@]}" ||
   fail "could not stage release files. Review the preserved branch and index."
 if ! git commit --only -m "$subject" -- "${paths[@]}"; then
@@ -138,5 +138,11 @@ clean_status=$(GIT_OPTIONAL_LOCKS=0 git status --porcelain=v1 --untracked-files=
   -z $clean_status ]] ||
   fail "commit postconditions failed; inspect the preserved commit on '$release_branch'. No PR title is ready."
 
+common_dir=$(git rev-parse --path-format=absolute --git-common-dir) ||
+  fail "cannot locate tracking state. Commit is preserved on '$release_branch'."
 printf 'Release branch: %s\n' "$release_branch"
 printf 'PR title: %s\n' "$subject"
+if [[ ! -e "$common_dir/butter-stacks" ]]; then
+  printf 'bs init main\n'
+fi
+printf '%s\n' 'bs track --parent main' 'bs submit --dry-run' 'bs submit'
