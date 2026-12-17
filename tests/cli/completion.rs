@@ -77,6 +77,40 @@ fn run_completion(fixture: &Fixture, cwd: &Path, script: &str) -> String {
 }
 
 #[test]
+fn completes_global_options_without_consuming_prefixes_values_or_literals() {
+    let f = Fixture::new();
+
+    let replies = run_completion(
+        &f,
+        &f.root,
+        "
+        tab --q
+        tab -q tr
+        tab --no-interactive help su
+        tab --no-color create api --no-
+        tab ls -l -q
+        tab submit --stack --q
+        tab -q submit --stack --q
+        tab --quiet track -q
+        tab --quiet -q ls --no-
+        tab track --parent --q
+        tab create api -um --q
+        tab sync --stack --q
+        tab top --stack api --q
+        tab --quiet create -- --no-
+        tab ls --bad --q
+        tab unknown --q
+        tab --no-color restack --stack api --d
+    ",
+    );
+
+    assert_eq!(
+        replies,
+        "[--quiet]\n[track]\n[submit]\n[--no-interactive]\n[-q]\n[--quiet]\n[]\n[]\n[]\n[]\n[]\n[]\n[--quiet]\n[]\n[]\n[]\n[--dry-run]\n"
+    );
+}
+
+#[test]
 fn completes_create_short_cluster_only_after_the_message() {
     let f = Fixture::new();
 
@@ -92,7 +126,7 @@ fn completes_create_short_cluster_only_after_the_message() {
         ",
     );
 
-    let remaining = "[--no-interactive --dry-run]\n";
+    let remaining = "[--dry-run -q --quiet --no-interactive --no-color]\n";
     assert_eq!(replies, format!("[]\n{}[]\n", remaining.repeat(3)));
 }
 
@@ -133,7 +167,7 @@ fn completes_commands_and_flags_without_a_repository() {
         concat!(
             "[track]\n[submit]\n[all]\n[--all]\n[help]\n[bash]\n[--print]\n[zsh]\n",
             "[--print]\n[powershell]\n[--print]\n[--refresh]\n[--long]\n[-l]\n[]\n",
-            "[--dry-run]\n[]\n[-- help --help -h]\n[--help]\n[]\n[]\n"
+            "[--dry-run]\n[]\n[-- help --help -h -q --quiet --no-interactive --no-color]\n[--help]\n[]\n[]\n"
         )
     );
 }
@@ -176,9 +210,9 @@ fn completes_previews_only_in_valid_option_positions() {
         concat!(
             "[--dry-run]\n[]\n[--dry-run]\n[]\n[--dry-run]\n[]\n[--dry-run]\n[]\n",
             "[]\n[]\n[]\n[]\n[]\n[]\n",
-            "[--no-interactive --all --update --]\n[]\n[]\n[--parent --refresh --]\n[]\n[]\n",
+            "[--all --update -- --quiet --no-interactive --no-color]\n[]\n[]\n[--parent --refresh -- --quiet --no-interactive --no-color]\n[]\n[]\n",
             "[]\n[--dry-run]\n[]\n[]\n[--dry-run]\n[--refresh]\n",
-            "[]\n[--dry-run]\n[--stack]\n[]\n[]\n[--dry-run]\n[--stack]\n[]\n"
+            "[]\n[--dry-run]\n[--stack]\n[-q --quiet --no-interactive --no-color]\n[]\n[--dry-run]\n[--stack]\n[-q --quiet --no-interactive --no-color]\n"
         )
     );
 }
@@ -205,7 +239,7 @@ fn completes_help_once_and_distinguishes_literal_branch_positions() {
                 "{topics}"
             );
         }
-        let expected = if prefix == "help" { 20 } else { 18 };
+        let expected = if prefix == "help" { 24 } else { 22 };
         assert_eq!(topics.lines().count(), expected);
     }
     assert_eq!(candidates(&["help"]), "help\n");
@@ -222,10 +256,17 @@ fn completes_help_once_and_distinguishes_literal_branch_positions() {
     assert_eq!(candidates(&["track", "help", "--parent", ""]), "trunk\n");
     assert_eq!(candidates(&["track", "--dry-run", "--", "he"]), "help\n");
     for words in [
-        &["help", "create", ""][..],
-        &["-h", "all", ""],
-        &["down", "--help", ""],
-        &["create", "--", ""],
+        ["help", "create", ""],
+        ["-h", "all", ""],
+        ["down", "--help", ""],
+    ] {
+        assert_eq!(
+            candidates(&words),
+            "-q\n--quiet\n--no-interactive\n--no-color\n"
+        );
+    }
+    for words in [
+        &["create", "--", ""][..],
         &["create", "--", "help", ""],
         &["track", "--", "help", ""],
         &["track", "--", "help", "--parent", ""],
@@ -369,13 +410,15 @@ fn loads_powershell_profile_and_completes_literal_live_refs() {
             $matches = (TabExpansion2 $line $line.Length).CompletionMatches
             '[' + ($matches.CompletionText -join ',') + ']'
         }
+        Tab 'bs --q'
+        Tab 'bs -q ls --no-c'
         Tab 'bs tr'
         Tab 'bs help su'
         Tab 'bs down --h'
         Tab 'bs ls --l'
         Tab 'bs init pro'
         Set-Location repo
-        Tab 'bs track feature/'
+        Tab 'bs --no-interactive track feature/'
         Tab 'bs track b'
         Tab 'bs track --refresh '
         Tab 'bs create api --d'
@@ -397,7 +440,7 @@ fn loads_powershell_profile_and_completes_literal_live_refs() {
     );
     assert_eq!(
         String::from_utf8(output.stdout).unwrap(),
-        "[track]\n[submit]\n[--help]\n[--long]\n[]\n[feature/auth]\n[]\n[--dry-run,base]\n[--dry-run]\n[--dry-run]\n[base]\n[base]\n[]\n['literal/O''Brien$name']\n[trunk]\n[feature/login]\n"
+        "[--quiet]\n[--no-color]\n[track]\n[submit]\n[--help]\n[--long]\n[]\n[feature/auth]\n[]\n[--dry-run,-q,--quiet,--no-interactive,--no-color,base]\n[--dry-run]\n[--dry-run]\n[base]\n[base]\n[]\n['literal/O''Brien$name']\n[trunk]\n[feature/login]\n"
     );
 }
 
@@ -512,16 +555,18 @@ fn loads_fish_completions_and_tracks_live_refs() {
         &fixture,
         "fish",
         "
+        complete -C 'bs --q'
+        complete -C 'bs -q ls --no-c'
         complete -C 'bs tr'
         complete -C 'bs help su'
         complete -C 'bs down --h'
         complete -C 'bs ls --l'
         complete -C 'bs init missing'
         cd repo
-        complete -C 'bs track feature/'
+        complete -C 'bs --no-interactive track feature/'
         complete -C 'bs track b'
         complete -C 'bs init literal/'
-        complete -C 'bs track --refresh '
+        complete -C 'bs -q --no-interactive --no-color track --refresh '
         complete -C 'bs create api --d'
         complete -C 'bs restack --stack base --d'
         complete -C 'bs sync --dry-run --stack b'
@@ -534,7 +579,7 @@ fn loads_fish_completions_and_tracks_live_refs() {
 
     assert_eq!(
         replies,
-        "track\nsubmit\n--help\n--long\nfeature/auth\nliteral/$name\n--dry-run\nbase\n--dry-run\n--dry-run\nbase\nbase\nfeature/login\n"
+        "--quiet\n--no-color\ntrack\nsubmit\n--help\n--long\nfeature/auth\nliteral/$name\n--dry-run\nbase\n--dry-run\n--dry-run\nbase\nbase\nfeature/login\n"
     );
 }
 
@@ -543,8 +588,8 @@ fn loads_fish_completions_and_tracks_live_refs() {
 fn loads_zsh_completions_and_tracks_live_refs() {
     let fixture = Fixture::new();
     fs::write(fixture.home.join(".zshrc"), r#"
-        lines=('bs tr' 'bs help su' 'bs down --h' 'bs ls --l' 'bs init missing' 'bs track feature/' 'bs track b' 'bs init literal/'
-               'bs track --refresh --d' 'bs track --refresh --dry-run ' 'bs create api --d' 'bs restack --stack base --d' 'bs sync --dry-run --stack b'
+        lines=('bs --q' 'bs -q ls --no-c' 'bs tr' 'bs help su' 'bs down --h' 'bs ls --l' 'bs init missing' 'bs track feature/' 'bs track b' 'bs init literal/'
+               'bs track --refresh --d' 'bs track --refresh --dry-run b' 'bs create api --d' 'bs restack --stack base --d' 'bs --quiet sync --dry-run --stack b'
                'bs untrack b' 'bs untrack --missing b' 'bs init feature/')
         zle-line-init() {
             if (( ! $#lines )); then
@@ -580,7 +625,7 @@ fn loads_zsh_completions_and_tracks_live_refs() {
     );
     assert_eq!(
         fs::read_to_string(fixture.home.join("replies")).unwrap(),
-        "bs track\nbs help submit\nbs down --help\nbs ls --long\nbs init missing\nbs track feature/auth\nbs track b\nbs init literal/\\$name\nbs track --refresh --dry-run\nbs track --refresh --dry-run base\nbs create api --dry-run\nbs restack --stack base --dry-run\nbs sync --dry-run --stack base\nbs untrack base\nbs untrack --missing b\nbs init feature/login\n"
+        "bs --quiet\nbs -q ls --no-color\nbs track\nbs help submit\nbs down --help\nbs ls --long\nbs init missing\nbs track feature/auth\nbs track b\nbs init literal/\\$name\nbs track --refresh --dry-run\nbs track --refresh --dry-run base\nbs create api --dry-run\nbs restack --stack base --dry-run\nbs --quiet sync --dry-run --stack base\nbs untrack base\nbs untrack --missing b\nbs init feature/login\n"
     );
 }
 
@@ -615,7 +660,7 @@ fn completes_untrack_only_for_available_live_leaves() {
 
     assert_eq!(
         replies,
-        "[untrack]\n[--missing]\n[--dry-run]\n[--missing]\n[child]\n[child help]\n[--dry-run]\n[]\n[]\n"
+        "[untrack]\n[--missing]\n[--dry-run -q --quiet --no-interactive --no-color]\n[--missing]\n[child]\n[child help]\n[--dry-run -q --quiet --no-interactive --no-color]\n[]\n[-q --quiet --no-interactive --no-color]\n"
     );
     assert_eq!(get_navigation_snapshot(&f, &repo), before);
 }
@@ -857,7 +902,7 @@ fn filters_adoption_repair_and_stack_roots_without_changing_state() {
     assert_eq!(
         replies,
         concat!(
-            "[]\n[later leaf]\n[--dry-run base child]\n[base child]\n[middle]\n[--dry-run]\n[]\n[later leaf]\n",
+            "[]\n[later leaf]\n[--dry-run -q --quiet --no-interactive --no-color base child]\n[-q --quiet --no-interactive --no-color base child]\n[middle]\n[--dry-run]\n[-q --quiet --no-interactive --no-color]\n[later leaf]\n",
             "[middle]\n[]\n[]\n[base]\n[--parent]\n[]\n[]\n",
             "[trunk]\n[base trunk]\n[]\n[base]\n[base]\n[base]\n[base]\n[base]\n",
             "[base]\n[base]\n[x\\$\\(touch\\$\\{IFS\\}oops\\)]\n"

@@ -59,7 +59,11 @@ pub(super) fn parse_args<'a>(command: &str, args: &'a [String]) -> Result<Option
     ))
 }
 
-pub(super) fn navigate(command: &str, selected_root: Option<&str>) -> Result<(), String> {
+pub(super) fn navigate(
+    command: &str,
+    selected_root: Option<&str>,
+    invocation: &crate::Invocation,
+) -> Result<(), String> {
     let inside = git::run_git_output(&["rev-parse", "--is-inside-work-tree"])?;
     if !inside.status.success() || inside.stdout != b"true\n" {
         return Err("not inside a Git working tree".to_owned());
@@ -107,17 +111,17 @@ pub(super) fn navigate(command: &str, selected_root: Option<&str>) -> Result<(),
     loop {
         match target {
             Target::Unchanged(message) => {
-                println!("{message}");
+                invocation.status(message);
                 return Ok(());
             }
             Target::Branch(reference) => {
                 if has_prompted {
                     revalidate_selection(&path, &bytes, &current, &state)?;
                 }
-                return switch_to_branch(reference);
+                return switch_to_branch(reference, invocation);
             }
             Target::Ambiguous(parent, choices) => {
-                let selected = choose_branch(command, parent, &state.trunk, &choices)?;
+                let selected = choose_branch(command, parent, &state.trunk, &choices, invocation)?;
                 has_prompted = true;
                 target = if matches!(direction, Direction::Top) {
                     resolve_ascent(&state, selected, direction)
@@ -134,6 +138,7 @@ fn choose_branch<'a>(
     parent: &str,
     trunk: &str,
     choices: &[&'a str],
+    invocation: &crate::Invocation,
 ) -> Result<&'a str, String> {
     let labels = choices
         .iter()
@@ -166,11 +171,12 @@ fn choose_branch<'a>(
             format!("multiple children of {parent}: {names}; choose one, {example}"),
         )
     };
-    if !crate::terminal::is_interactive() {
+    if !invocation.is_interactive() {
         return Err(guidance);
     }
     let selected =
-        inquire::Select::new(&prompt, labels)
+        invocation
+            .select(&prompt, labels)
             .raw_prompt()
             .map_err(|error| match error {
                 inquire::InquireError::OperationCanceled => {
@@ -308,7 +314,24 @@ fn resolve_ascent<'a>(
     }
 }
 
-pub(super) fn switch_to_branch(reference: &str) -> Result<(), String> {
+pub(super) fn switch_for_update(
+    reference: &str,
+    original: &str,
+    invocation: &mut crate::Invocation,
+) -> Result<(), String> {
+    switch_to_branch(reference, invocation)?;
+    if reference == original {
+        invocation.clear_switch();
+    } else if invocation.quiet {
+        invocation.remember_switch(escape_ref_name(reference));
+    }
+    Ok(())
+}
+
+pub(super) fn switch_to_branch(
+    reference: &str,
+    invocation: &crate::Invocation,
+) -> Result<(), String> {
     let name = reference.strip_prefix("refs/heads/").unwrap_or(reference);
     if matches!(name, "-" | "@") {
         return Err(format!(
@@ -329,7 +352,10 @@ pub(super) fn switch_to_branch(reference: &str) -> Result<(), String> {
         name,
     ])?;
     if output.status.success() {
-        println!("switched to {}", escape_bytes(name.as_bytes()));
+        invocation.status(format_args!(
+            "switched to {}",
+            escape_bytes(name.as_bytes())
+        ));
         return Ok(());
     }
     let diagnostic = escape_bytes(&output.stderr);

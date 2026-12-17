@@ -25,7 +25,7 @@ pub(super) fn parse_args(args: &[String]) -> Result<ListStyle, String> {
     ))
 }
 
-pub(super) fn list_stacks(style: ListStyle) -> Result<(), String> {
+pub(super) fn list_stacks(style: ListStyle, invocation: &crate::Invocation) -> Result<(), String> {
     let worktree = git::run_git_output(&["rev-parse", "--is-inside-work-tree"])?;
     if !worktree.status.success() || String::from_utf8_lossy(&worktree.stdout).trim() != "true" {
         return Err("not inside a Git working tree; run `bs ls` from a checkout".to_owned());
@@ -180,7 +180,7 @@ pub(super) fn list_stacks(style: ListStyle) -> Result<(), String> {
         }
     }
 
-    let use_color = crate::terminal::supports_color();
+    let use_color = !invocation.no_color && crate::terminal::supports_color();
     for line in lines {
         for (lane, segment) in line {
             if use_color {

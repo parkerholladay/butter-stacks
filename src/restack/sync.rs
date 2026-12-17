@@ -12,6 +12,7 @@ pub(super) fn run(
     mut inspection: stack::Inspection,
     original: &str,
     dry_run: bool,
+    invocation: &mut crate::Invocation,
 ) -> Result<()> {
     validate_boundaries(chain, &inspection)?;
     if nav::is_symbolic_branch(&state.trunk)? {
@@ -29,29 +30,28 @@ pub(super) fn run(
         );
     }
     if trunk.oid != fetched {
-        fast_forward(trunk, &fetched, original, history)?;
-        let action = if dry_run {
-            "Would fast-forward"
-        } else {
-            "Fast-forwarded"
-        };
-        println!("{action} {} to {fetched}", short(&state.trunk));
+        fast_forward(trunk, &fetched, original, history, invocation)?;
+        if dry_run {
+            println!("Would fast-forward {} to {fetched}", short(&state.trunk));
+        }
         trunk.oid = fetched;
     } else if dry_run {
         println!("{} is up to date", short(&state.trunk));
     }
     if !dry_run {
-        println!(
+        invocation.status(format_args!(
             "{} is up to date with {}/{}",
             short(&state.trunk),
             upstream.remote,
             upstream.base
-        );
+        ));
     }
 
     let landed = upstream.landed_prefixes(state, chain, &inspection, history)?;
     if landed.is_empty() {
-        println!("No confirmed landing; stack unchanged");
+        if dry_run || !invocation.quiet {
+            println!("No confirmed landing; stack unchanged");
+        }
         return Ok(());
     }
     let survivors: Vec<_> = chain
@@ -126,9 +126,12 @@ pub(super) fn run(
         },
     )?;
     for edge in chain.iter().filter(|e| landed.contains(e.child.as_str())) {
-        println!("Untracked landed {}; kept local branch", short(&edge.child));
+        invocation.completed(format_args!(
+            "Untracked landed {}; kept local branch",
+            short(&edge.child)
+        ));
     }
-    replay(updated.clone(), &remaining, 0, &scope)
+    replay(updated.clone(), &remaining, 0, &scope, invocation)
 }
 
 fn validate_saved_ranges(
@@ -166,6 +169,7 @@ fn fast_forward(
     fetched: &str,
     original: &str,
     history: History<'_>,
+    invocation: &mut crate::Invocation,
 ) -> Result<()> {
     if !history.is_ancestor(&trunk.oid, fetched)? {
         return Err(
@@ -183,7 +187,7 @@ fn fast_forward(
         return Ok(());
     }
     if original != trunk.reference {
-        nav::switch_to_branch(&trunk.reference)?;
+        nav::switch_for_update(&trunk.reference, original, invocation)?;
     }
     checkout::require_clean()?;
     if current()? != trunk.reference {
@@ -197,8 +201,12 @@ fn fast_forward(
         "--no-squash",
         fetched,
     ]);
-    match (merge, restore(original)) {
-        (Ok(_), restored) => restored,
+    let progress = format!("Fast-forwarded {} to {fetched}", short(&trunk.reference));
+    if merge.is_ok() && invocation.quiet {
+        invocation.completed(&progress);
+    }
+    match (merge, restore(original, invocation)) {
+        (Ok(_), restored) => restored.inspect(|_| invocation.status(progress)),
         (Err(error), Ok(())) => Err(error),
         (Err(error), Err(issue)) => Err(format!(
             "{error}\nCould not restore {}: {issue}",

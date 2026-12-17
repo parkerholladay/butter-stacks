@@ -5,7 +5,8 @@ Butter Stacks helps you manage local branch stacks with regular Git.
 Repository commands require Git 2.39 or newer.
 
 Run `bs help` for a quick reference or `bs help --all` for the full command list.
-See the [CLI reference](CLI.md) for options, examples, and recovery steps.
+See the [CLI reference](CLI.md) for examples and recovery steps, including
+[global options](CLI.md#global-options) for unattended use.
 
 ## Quick start
 
@@ -50,10 +51,10 @@ bs create login
 | `bs top`    | Stack tip                |
 | `bs bottom` | First branch above trunk |
 
-At a fork, `bs up` and `bs top` ask which child to follow. `bs top` resolves
-all choices before switching once. From trunk, `--stack <root-branch>` selects
-a stack, not an arm. If the destination is checked out elsewhere, `bs` can
-suggest a `cd` command.
+At a fork, `bs up` and `bs top` ask which child to follow in interactive mode.
+`bs top` resolves all choices before switching once. From trunk,
+`--stack <root-branch>` selects a stack, not an arm. If the destination is
+checked out elsewhere, `bs` can suggest a `cd` command.
 
 ## Restacking
 

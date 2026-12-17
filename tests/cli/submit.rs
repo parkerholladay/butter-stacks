@@ -149,26 +149,34 @@ fn setup_fork() -> Fixture {
     f
 }
 
-fn submit_output(f: &Fixture, width: Option<u16>, term: &str, args: &[&str]) -> String {
+fn run_submit(f: &Fixture, width: Option<u16>, term: &str, args: &[&str]) -> std::process::Output {
     let mut cmd = if let Some(width) = width {
         let mut python = std::process::Command::new("python3");
         python
             .args([
                 "-c",
                 r#"
-import errno, fcntl, os, struct, subprocess, sys, termios, tty
+import errno, fcntl, os, select, struct, subprocess, sys, termios, time, tty
 master, slave = os.openpty()
 tty.setraw(slave)
 fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 24, int(sys.argv[1]), 0, 0))
 child = subprocess.Popen(sys.argv[2:], stdout=slave)
 os.close(slave)
 try:
-    while data := os.read(master, 4096):
+    end = time.monotonic() + 15
+    while select.select([master], [], [], max(0, end - time.monotonic()))[0]:
+        data = os.read(master, 4096)
+        if not data:
+            break
         sys.stdout.buffer.write(data)
+    else:
+        child.kill()
+        child.wait()
+        raise TimeoutError()
 except OSError as error:
     if error.errno != errno.EIO:
         raise
-sys.exit(child.wait())
+sys.exit(child.wait(timeout=2))
 "#,
             ])
             .arg(width.to_string())
@@ -189,13 +197,77 @@ sys.exit(child.wait())
     if term == "dumb" || width.is_none() {
         cmd.env("FORCE_HYPERLINK", "1");
     }
-    let out = cmd.arg("submit").args(args).output().unwrap();
+    cmd.arg("submit").args(args).output().unwrap()
+}
+
+fn submit_output(f: &Fixture, width: Option<u16>, term: &str, args: &[&str]) -> String {
+    let out = run_submit(f, width, term, args);
     assert!(
         out.status.success(),
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
     String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn global_options_keep_plain_progress_through_comment_failure_and_silence_retries() {
+    let f = setup();
+    let mut data = state(&f);
+    data["fail"] = json!("POST repos/team/example/issues/2/comments");
+    save(&f, &data);
+    let before = git(&f, &["--git-dir=../remote", "show-ref"]);
+    let preview = run(&f, &["submit", "--stack", "-q", "--dry-run"], true);
+    assert!(preview.contains("Dry run") && preview.contains("c:"));
+    assert_eq!(git(&f, &["--git-dir=../remote", "show-ref"]), before);
+    assert_eq!(state(&f), data);
+
+    let out = f.run_butter(&f.root.join("repo"), &["-q", "submit"]);
+
+    assert!(!out.status.success() && out.stdout.is_empty());
+    let error = String::from_utf8(out.stderr).unwrap();
+    for text in [
+        "a: https://github.com/team/example/pull/1 (created)",
+        "b: https://github.com/team/example/pull/2 (created)",
+        "comment for #1",
+        "writing comment for #2",
+        "bs submit",
+    ] {
+        assert!(error.contains(text), "{error}");
+    }
+    let mut data = state(&f);
+    assert_eq!(data["comments"].as_array().unwrap().len(), 1);
+    data["fail"] = Value::Null;
+    save(&f, &data);
+    assert_eq!(run(&f, &["submit", "--quiet"], true), "");
+    assert_eq!(state(&f)["comments"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn global_options_keep_full_plain_failure_progress_with_narrow_link_capable_stdout() {
+    let f = setup();
+    let branch = "feature/long-branch-for-narrow-terminal";
+    run(&f, &["create", branch, "--no-interactive"], true);
+    git(&f, &["commit", "--allow-empty", "-m", "New layer"]);
+    let mut data = state(&f);
+    data["fail"] = json!("POST repos/team/example/issues/3/comments");
+    save(&f, &data);
+
+    let out = run_submit(&f, Some(21), "xterm-kitty", &["-q"]);
+
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    let error = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        error.contains(&format!(
+            "{branch}: https://github.com/team/example/pull/3 (created)"
+        )),
+        "{error}"
+    );
+    assert!(
+        error.contains("writing comment for #3") && !error.contains('\x1b'),
+        "{error}"
+    );
 }
 
 #[test]
@@ -213,6 +285,15 @@ fn links_only_known_numbers_and_fits_terminal_cells() {
     let new = submit_output(&f, Some(80), "xterm-kitty", &["--dry-run"]);
     let published = submit_output(&f, Some(21), "xterm-kitty", &[]);
     let preview = submit_output(&f, Some(24), "xterm-kitty", &["--dry-run"]);
+    assert_eq!(
+        preview,
+        submit_output(
+            &f,
+            Some(24),
+            "xterm-kitty",
+            &["--no-color", "-q", "--dry-run"]
+        )
+    );
 
     assert_eq!(
         new,
@@ -756,6 +837,10 @@ fn reports_completed_push_but_not_pr_success_when_retarget_fails() {
     assert!(!error.contains("/pull/2"));
     assert!(error.contains("pushed b") && error.contains("retargeting #2 to a"));
     assert!(error.contains("rerun `bs submit`"));
+
+    let quiet = f.run_butter(&f.root.join("repo"), &["submit", "--quiet"]);
+    assert!(!quiet.status.success() && quiet.stdout.is_empty());
+    assert_eq!(String::from_utf8(quiet.stderr).unwrap(), error);
 }
 
 #[test]

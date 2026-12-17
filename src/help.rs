@@ -22,7 +22,7 @@ Update and publish
   bs sync                      Update trunk and reconcile landed changes
   bs submit                    Publish GitHub PRs through the current branch
 
-  bs help --all                Browse all commands and options
+  bs help --all                Browse all commands and global options
   bs help <command>            Read details and examples, e.g. bs help submit";
 
 struct Command {
@@ -49,7 +49,7 @@ Use -- before a branch named help. An existing trunk cannot be replaced.",
             Command {
                 name: "create",
                 arguments: &[
-                    "<branch> [-m <message>] [-a|--all | -u|--update] [--no-interactive] [--dry-run]",
+                    "<branch> [-m <message>] [-a|--all | -u|--update] [--dry-run]",
                     "[--dry-run] -- <branch>",
                 ],
                 purpose: "Create and switch to a child of trunk or a tracked branch.",
@@ -59,12 +59,12 @@ Staged changes become a commit; with none, the branch starts at HEAD.
   -m <message>      Set the commit message instead of opening an editor.
   -a, --all         Stage all changes, including new files.
   -u, --update      Stage tracked changes only, not new files.
-  --no-interactive  Skip setup and staging prompts. Supply -m to commit.
   --dry-run         Preview the branch, staging and commit files without
                     saving setup or changes. No -m, editor or hooks needed.
 
 Without a staging flag, choose in a terminal or keep the current index
-when non-interactive. Use at most one staging flag.
+when non-interactive. Supply -m to commit with --no-interactive.
+Use at most one staging flag.
 Combine -a or -u with -m as -am or -um. Put the message in a separate argument.",
                 examples: "bs create api --dry-run\n  bs create api -am \"Add API\"\n  bs create web -um \"Update web\"\n  bs create -- help",
             },
@@ -266,7 +266,13 @@ fn render_index() -> String {
         }
     }
     index.push_str(
-        "\n\n  -h, --help     Same as help, including all and --all
+        "\n\nGlobal options (once each, before or after the command, before --)
+  -q, --quiet       Hide routine success output, not prompts, previews,
+                    requested data, warnings or recovery instructions.
+  --no-interactive  Skip prompts and the commit editor. Give explicit choices.
+  --no-color        Disable listing and prompt colors, not PR links.
+
+  -h, --help     Same as help, including all and --all
   -V, --version  Show the installed version
 
 Put help, -h or --help before or after a command for details and examples.
@@ -288,7 +294,7 @@ fn render_topic(name: &str) -> Result<String, String> {
     }
     write!(
         page,
-        "\n\n{}\n\n{}\n\nExamples:\n  {}",
+        "\n\n{}\n\n{}\n\nGlobal options: -q, --quiet; --no-interactive; --no-color (see bs help --all).\n\nExamples:\n  {}",
         command.purpose, command.details, command.examples
     )
     .unwrap();

@@ -112,6 +112,64 @@ fn resolve(f: &Fixture, path: &str) {
 }
 
 #[test]
+fn global_options_report_switch_before_replay_collision() {
+    let f = setup();
+    layer(&f, "api", "api");
+    layer(&f, "web", "web");
+    git(&f, &["switch", "trunk"]);
+    commit(&f, "config", "incoming");
+    git(&f, &["switch", "web"]);
+    let repo = f.root.join("repo");
+    fs::write(repo.join("config"), "local").unwrap();
+
+    let out = f.run_butter(&repo, &["restack", "-q"]);
+
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    assert_eq!(git(&f, &["branch", "--show-current"]), "api");
+    assert_eq!(fs::read(repo.join("config")).unwrap(), b"local");
+    let error = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        error.contains("config") && error.contains("bs restack"),
+        "{error}"
+    );
+    assert_eq!(error.matches("switched to api").count(), 1, "{error}");
+    assert!(!error.contains("restacked api"));
+}
+
+#[test]
+fn global_options_keep_scope_warnings_conflict_progress_and_abort_guidance() {
+    let f = setup();
+    layer(&f, "api", "api");
+    layer(&f, "web", "web");
+    git(&f, &["switch", "api"]);
+    layer(&f, "mobile", "mobile");
+    git(&f, &["switch", "trunk"]);
+    commit(&f, "web", "conflict");
+    git(&f, &["switch", "web"]);
+
+    let stop = f.run_butter(&f.root.join("repo"), &["-q", "restack"]);
+
+    assert!(!stop.status.success() && stop.stdout.is_empty());
+    let error = String::from_utf8(stop.stderr).unwrap();
+    assert!(
+        error.contains("Finished: api") && error.contains("bs abort"),
+        "{error}"
+    );
+    assert!(!error.contains("restacked api"));
+    assert!(!error.contains("switched to"), "{error}");
+    assert_boundary(&f, "api", "trunk");
+    assert!(bs(&f, &["abort", "-q"]).contains("bs restack"));
+    git(&f, &["switch", "mobile"]);
+    let warning = bs(&f, &["restack", "-q"]);
+    assert_eq!(
+        warning,
+        "web still needs restacking; outside selected scope\n"
+    );
+    assert_boundary(&f, "mobile", "api");
+}
+
+#[test]
 fn refuses_to_discard_unrelated_tracked_edits_during_abort() {
     let f = conflict(false);
     let path = f.root.join("repo/first");

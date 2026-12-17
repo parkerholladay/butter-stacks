@@ -18,7 +18,6 @@ pub(super) struct Options {
     pub(super) message: Option<String>,
     pub(super) stage_all: bool,
     pub(super) stage_update: bool,
-    pub(super) no_interactive: bool,
     pub(super) dry_run: bool,
 }
 
@@ -33,6 +32,7 @@ struct IndexSnapshot {
 }
 
 struct CreateContext<'a> {
+    invocation: &'a crate::Invocation,
     target_ref: &'a str,
     parent_ref: &'a str,
     parent_oid: &'a str,
@@ -85,7 +85,7 @@ pub(super) fn prepare(args: &[String]) -> Result<Options, String> {
     Ok(options)
 }
 
-pub(super) fn create(options: Options) -> Result<(), String> {
+pub(super) fn create(options: Options, invocation: &mut crate::Invocation) -> Result<(), String> {
     let branch = options.branch.as_deref().ok_or_else(usage)?;
     reject_existing_name(branch)?;
     if git(&["rev-parse", "--is-inside-work-tree"])?.trim() != "true" {
@@ -115,7 +115,7 @@ pub(super) fn create(options: Options) -> Result<(), String> {
         return Err("another butter metadata update is in progress (lock exists)".to_owned());
     }
     let original =
-        crate::init::load_or_initialize(&metadata_path, !options.no_interactive, options.dry_run)?;
+        crate::init::load_or_initialize(&metadata_path, true, options.dry_run, invocation)?;
     let mut state = crate::stack::parse_state(&original)?;
     crate::stack::validate_state(&state)?;
     let parent_tip = crate::git::resolve_reference(&parent_ref)?;
@@ -127,6 +127,7 @@ pub(super) fn create(options: Options) -> Result<(), String> {
         return Err("new branch must differ from the current branch".to_owned());
     }
     let context = CreateContext {
+        invocation,
         target_ref: &target_ref,
         parent_ref: &parent_ref,
         parent_oid: &parent_oid,
@@ -136,7 +137,7 @@ pub(super) fn create(options: Options) -> Result<(), String> {
     };
 
     let snapshot = snapshot_index()?;
-    let interactive = !options.no_interactive && crate::terminal::is_interactive();
+    let interactive = invocation.is_interactive();
     let preview = if options.dry_run {
         let mut view = CheckoutPreview::new(&snapshot, &common_dir, &parent_oid)?;
         if interactive || options.stage_all || options.stage_update {
@@ -157,7 +158,10 @@ pub(super) fn create(options: Options) -> Result<(), String> {
             "Stage tracked changes",
             "Stage all changes",
         ];
-        match inquire::Select::new("Choose changes to commit", choices).prompt() {
+        match invocation
+            .select("Choose changes to commit", choices)
+            .prompt()
+        {
             Ok("Stage tracked changes") => Some(StageSelection::Update),
             Ok("Stage all changes") => Some(StageSelection::All),
             Ok(_) => None,
@@ -187,7 +191,7 @@ pub(super) fn create(options: Options) -> Result<(), String> {
         if message.is_none() && !interactive {
             return Err("staged changes require -m <message> in non-interactive mode".to_owned());
         }
-        commit_detached(&parent_ref, &parent_oid, message)
+        commit_detached(&parent_ref, &parent_oid, message, invocation.quiet)
             .map_err(|error| format_create_failure(&context, "unavailable", error))?
     } else {
         parent_oid.clone()
@@ -214,7 +218,7 @@ impl StageSelection {
 }
 
 fn usage() -> String {
-    "usage: bs create <branch> [-m <message>] [-a|--all | -u|--update] [--no-interactive] [--dry-run]"
+    "usage: bs create <branch> [-m <message>] [-a|--all | -u|--update] [--dry-run]; see `bs help --all` for global options"
         .to_owned()
 }
 
@@ -236,13 +240,6 @@ pub(super) fn parse_args(args: &[String]) -> Result<Options, String> {
             "--update" => "u",
             "--dry-run" if !options.dry_run => {
                 options.dry_run = true;
-                continue;
-            }
-            "--no-interactive" => {
-                if options.no_interactive {
-                    return Err("duplicate --no-interactive".to_owned());
-                }
-                options.no_interactive = true;
                 continue;
             }
             value if !value.starts_with('-') => {
@@ -1183,6 +1180,7 @@ fn commit_detached(
     parent_ref: &str,
     parent: &str,
     message: Option<&str>,
+    quiet: bool,
 ) -> Result<String, String> {
     validate_operation_and_source(parent_ref, parent)?;
     if current_ref()? != parent_ref || git(&["rev-parse", "HEAD^{commit}"])?.trim() != parent {
@@ -1220,6 +1218,9 @@ fn commit_detached(
     validate_detached_parent(parent_ref, parent)?;
     let mut command = safe_git_command();
     command.arg("commit");
+    if quiet {
+        command.arg("--quiet");
+    }
     if let Some(message) = message {
         command.args(["-m", message]).stdin(Stdio::null());
     } else {
@@ -1518,7 +1519,7 @@ fn publish_and_record(
         child_oid != context.parent_oid,
     )
     .map_err(failure)?;
-    crate::nav::switch_to_branch(context.target_ref)
+    crate::nav::switch_to_branch(context.target_ref, context.invocation)
         .map_err(|error| failure(format!("checkout failed: {error}")))?;
     let current = current_ref();
     let child = crate::git::resolve_reference(context.target_ref);
@@ -1558,11 +1559,11 @@ fn publish_and_record(
         },
     )
     .map_err(|error| failure(format!("stack metadata was not saved: {error}")))?;
-    println!(
+    context.invocation.status(format_args!(
         "Created {} from {}.",
         context.target_ref.trim_start_matches("refs/heads/"),
         context.parent_ref.trim_start_matches("refs/heads/")
-    );
+    ));
     Ok(())
 }
 

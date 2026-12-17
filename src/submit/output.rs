@@ -15,6 +15,13 @@ pub(super) struct Output {
 }
 
 impl Output {
+    pub(super) fn plain() -> Self {
+        Self {
+            width: usize::MAX,
+            label: Label::Url,
+        }
+    }
+
     pub(super) fn stdout(preview: bool) -> Self {
         if !io::stdout().is_terminal() {
             return Self {
