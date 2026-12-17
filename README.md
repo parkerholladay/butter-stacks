@@ -10,7 +10,7 @@ See the [CLI reference](CLI.md) for examples and recovery steps, including
 
 ## Installing
 
-**Linux x86-64 or Apple Silicon macOS**
+**Linux (x86-64 or ARM64) or Apple Silicon macOS**
 ```sh
 curl -fsSL https://github.com/parkerholladay/butter-stacks/releases/latest/download/install.sh | sh
 ```

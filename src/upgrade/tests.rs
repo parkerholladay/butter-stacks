@@ -73,8 +73,12 @@ fn selects_installer_archives_only_for_supported_platforms() {
         target("windows", "x86_64").unwrap(),
         "x86_64-pc-windows-msvc.zip"
     );
+    assert_eq!(
+        target("linux", "aarch64").unwrap(),
+        "aarch64-unknown-linux-musl.tar.gz"
+    );
     assert!(target("windows", "aarch64").is_err());
-    assert!(target("linux", "aarch64").is_err());
+    assert!(target("linux", "arm").is_err());
     assert!(target("macos", "x86_64").is_err());
 }
 

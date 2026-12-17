@@ -18,6 +18,7 @@ API = "https://api.github.com"
 PREFIX = "release-plz-"
 TARGETS = {
     "x86_64-unknown-linux-musl": "tar.gz",
+    "aarch64-unknown-linux-musl": "tar.gz",
     "aarch64-apple-darwin": "tar.gz",
     "x86_64-pc-windows-msvc": "zip",
 }
@@ -390,7 +391,7 @@ def get_assets(root, version):
     if any(path.is_symlink() for path in actual_paths):
         raise ValueError("artifact tree contains a symlink")
     actual_files = [path for path in actual_paths if path.is_file()]
-    if len(actual_files) != 3 or {path.name for path in actual_files} != set(expected):
+    if len(actual_files) != len(expected) or {path.name for path in actual_files} != set(expected):
         raise ValueError("artifact directories contain unexpected files")
     for path in expected.values():
         if path.stat().st_size == 0:

@@ -22,7 +22,13 @@ REF = f"refs/tags/{TAG}"
 NOTES = "private fixture notes"
 DRAFT = dict(id=1, tag_name=TAG, draft=True, name=TAG, body=NOTES, assets=[])
 CREATE = ["POST /git/refs", "POST /releases"]
-UPLOAD = ["POST /releases/1/assets"] * 6
+ARCHIVES = {
+    "x86_64-unknown-linux-musl": "tar.gz",
+    "aarch64-unknown-linux-musl": "tar.gz",
+    "aarch64-apple-darwin": "tar.gz",
+    "x86_64-pc-windows-msvc": "zip",
+}
+UPLOAD = ["POST /releases/1/assets"] * (len(ARCHIVES) + 3)
 PUBLISH = ["PATCH /releases/1"]
 
 
@@ -37,7 +43,7 @@ class PublisherTests(unittest.TestCase):
         self.files = {"install.sh": b"echo install\n", "install.ps1": b"Write-Output install\r\n"}
         for name, content in self.files.items():
             (Path("scripts") / name).write_bytes(content)
-        for target, extension in publisher.TARGETS.items():
+        for target, extension in ARCHIVES.items():
             folder = Path(f"downloaded/release-1-{target}")
             folder.mkdir(parents=True)
             name = f"butter-{TAG}-{target}.{extension}"
@@ -274,6 +280,16 @@ class PublisherTests(unittest.TestCase):
         sums = self.uploads.pop("SHA256SUMS")
         self.assertEqual(self.uploads, self.files)
         self.assertCountEqual(sums.decode("ascii").splitlines(), expected)
+
+    def test_missing_linux_arm64_archive_stops_before_tag_creation(self):
+        target = "aarch64-unknown-linux-musl"
+        archive = f"butter-{TAG}-{target}.tar.gz"
+        (Path(f"downloaded/release-1-{target}") / archive).unlink()
+
+        with self.assertRaisesRegex(ValueError, f"missing/duplicate archive {archive}"):
+            publisher.publish()
+
+        self.assertEqual(self.writes, [])
 
     def test_invalid_installer_stops_before_tag_creation(self):
         path = Path("scripts/install.sh")
