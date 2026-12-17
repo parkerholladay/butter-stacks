@@ -160,15 +160,24 @@ fn color_preserves_quiet_stop_continue_and_abort_context() {
     let retry = f.terminal_error(&["continue", "-q"]);
 
     for error in [&stop, &retry] {
-        let message = error.strip_prefix("\x1b[33mbs:\x1b[0m ").unwrap();
-        let (detail, recovery) = message.split_once("\nFinished: api\n").unwrap();
+        assert_stop(error, 33, 1, 0, "web onto api");
+        let (detail, recovery) = error.split_once("\n\nRecovery:\n").unwrap();
+        let detail = detail.split_once("\nPending: 0").unwrap().1;
+        assert!(detail.is_empty() || detail.starts_with("\n\nGit output:\n"));
         assert!(!detail.contains('\x1b'));
-        assert!(recovery.starts_with("\x1b[33mStopped restacking web onto api\x1b[0m; completed branches stay restacked.\nPending: none\n"));
-        assert!(recovery.contains("Resolve and stage with `\x1b[36mgit add\x1b[0m` or `\x1b[36mgit rm\x1b[0m`, then `\x1b[36mbs continue\x1b[0m`, or `\x1b[36mbs abort\x1b[0m`"));
+        assert!(recovery.starts_with(concat!(
+            "Resolve and stage changes:\n",
+            "  `\x1b[36mgit add\x1b[0m`\n",
+            "  or `\x1b[36mgit rm\x1b[0m`\n",
+            "Then run `\x1b[36mbs continue\x1b[0m`.\n",
+            "Or cancel only this rebase: `\x1b[36mbs abort\x1b[0m`.\n",
+            "Completed branches stay restacked."
+        )));
         assert!(!error.contains("restacked api"));
     }
+    assert!(stop.contains("\n\nGit output:\nGit command failed: "));
     assert_boundary(&f, "api", "trunk");
-    let guidance = "After handling any active rebase, retry this scope: `\x1b[36mgit switch 'web'\x1b[0m` then `\x1b[36mbs restack\x1b[0m`.\n";
+    let guidance = "After handling any active rebase:\nRetry this scope:\n  `\x1b[36mgit switch 'web'\x1b[0m`\n  `\x1b[36mbs restack\x1b[0m`\n";
     assert!(stop.ends_with(guidance));
     let aborted = f.terminal(Stdout(120), &["abort", "-q"], true);
     assert_eq!(
@@ -200,7 +209,7 @@ fn color_treats_an_unsaved_boundary_as_a_fault_even_with_a_retry() {
     assert!(error.starts_with(&format!("{problem}: another butter metadata update is in progress (lock exists). Inspect `\x1b[36mgit status\x1b[0m`")));
     assert!(error.contains("use `\x1b[36mbs track --refresh\x1b[0m` only for stale cutoffs"));
     assert!(error.ends_with(
-        "`\x1b[36mgit switch 'trunk'\x1b[0m` then `\x1b[36mbs restack --stack 'alpha'\x1b[0m`.\n"
+        "Retry from trunk:\n  `\x1b[36mgit switch 'trunk'\x1b[0m`\n  `\x1b[36mbs restack --stack 'alpha'\x1b[0m`\n"
     ));
     assert_eq!(oid(&f, "alpha^"), oid(&f, "trunk"));
 }
@@ -213,10 +222,8 @@ fn global_options_keep_scope_warnings_conflict_progress_and_abort_guidance() {
 
     assert!(!stop.status.success() && stop.stdout.is_empty());
     let error = String::from_utf8(stop.stderr).unwrap();
-    assert!(
-        error.contains("Finished: api") && error.contains("bs abort"),
-        "{error}"
-    );
+    assert!(error.starts_with("bs: Stopped restacking web onto api\nFinished: 1\nPending: 0\n"));
+    assert!(error.contains("bs abort") && !error.contains('\x1b'));
     assert!(!error.contains("restacked api"));
     assert!(!error.contains("switched to"), "{error}");
     assert_boundary(&f, "api", "trunk");
@@ -366,9 +373,14 @@ fn color_only_trusts_a_verified_conflict_after_failed_continue() {
         let error = f.terminal_error(&["continue"]);
         let plain = reject(f, &["continue", "--no-color"]);
 
-        assert_eq!(super::strip_color(&error), plain);
+        let expected = if code == 33 {
+            plain.replacen("bs: ", "bs: Conflict: ", 1)
+        } else {
+            plain
+        };
+        assert_eq!(super::strip_color(&error), expected);
         assert_eq!(fs::read(&marker).unwrap(), saved);
-        assert_stop(&error, code, "\nFinished: a, b\n", "c onto b");
+        assert_stop(&error, code, 2, 1, "c onto b");
         assert!(error.contains("`\x1b[36mbs continue\x1b[0m`"));
     };
 
@@ -417,25 +429,30 @@ fn color_rejects_a_staged_resolution_blocked_by_a_commit_hook() {
 
     let error = assert_uncertain_continue(&f);
 
-    assert!(error.contains(" rejected `git add`\n"), "{error:?}");
+    assert!(
+        error.contains("\nGit output:\nrejected `git add`\n"),
+        "{error:?}"
+    );
 }
 
 #[cfg(unix)]
 fn assert_uncertain_continue(f: &Fixture) -> String {
     let (error, _) = f.assert_color_parity(super::Terminal::Stderr, &["continue", "-q"], false);
 
-    assert_stop(&error, 31, "", "c onto b");
+    assert_stop(&error, 31, 2, 1, "c onto b");
     error
 }
 
 #[cfg(unix)]
-fn assert_stop(error: &str, code: u8, progress: &str, target: &str) {
-    let problem = format!("{progress}\x1b[{code}mStopped restacking {target}\x1b[0m;");
+fn assert_stop(error: &str, code: u8, finished: usize, pending: usize, target: &str) {
+    let prefix = if code == 33 { "Conflict: " } else { "" };
+    let problem = super::expected_problem(code, &format!("{prefix}Stopped restacking {target}"));
     assert!(
-        error.starts_with(&format!("\x1b[{code}mbs:\x1b[0m ")),
+        error.starts_with(&format!(
+            "{problem}\nFinished: {finished}\nPending: {pending}\n"
+        )),
         "{error:?}"
     );
-    assert!(error.contains(&problem), "{error:?}");
 }
 
 #[test]
@@ -455,7 +472,7 @@ fi"#,
 
     let error = f.terminal_error(&["restack"]);
 
-    assert_stop(&error, 31, "", "topic onto trunk");
+    assert_stop(&error, 31, 0, 0, "topic onto trunk");
     assert!(!error.contains("verification unavailable"));
 }
 
@@ -500,7 +517,7 @@ esac"#,
         assert_eq!(out.status.code(), Some(1));
         assert!(out.stdout.is_empty());
         let error = String::from_utf8_lossy(&out.stderr);
-        assert_stop(&error, 33, "", "topic onto trunk");
+        assert_stop(&error, 33, 0, 0, "topic onto trunk");
         assert_eq!(oid(&f, "REBASE_HEAD"), expected);
     };
 

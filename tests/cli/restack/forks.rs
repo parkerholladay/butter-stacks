@@ -266,7 +266,7 @@ fn fork_c_shared_ancestor_pause_keeps_relative_selection() {
     let mobile = oid(&f, "mobile");
 
     let error = reject(&f, &["restack"]);
-    assert!(error.contains("Pending: web, ui"), "{error}");
+    assert!(error.contains("Finished: 0\nPending: 2\n"), "{error}");
     resolve(&f, "api");
     bs(&f, &["continue"]);
 
@@ -297,7 +297,7 @@ fn fork_c_abort_keeps_completed_parent_then_rerun_finishes_both_arms() {
     advance(&f, "mobile", "api");
     let before = [oid(&f, "mobile"), oid(&f, "web")];
     let error = reject(&f, &["restack"]);
-    assert!(error.contains("Pending: web, ui"), "{error}");
+    assert!(error.contains("Finished: 1\nPending: 2\n"), "{error}");
     let api = oid(&f, "api");
 
     let output = bs(&f, &["abort"]);

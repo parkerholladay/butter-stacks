@@ -283,7 +283,7 @@ fn abort_restores_original_branch_and_rerun_uses_saved_order() {
     let message = bs(&f, &["abort"]);
 
     assert!(
-        message.contains("`git switch 'web'` then `bs restack`"),
+        message.contains("Retry this scope:\n  `git switch 'web'`\n  `bs restack`"),
         "{message}"
     );
     assert_eq!(git(&f, &["branch", "--show-current"]), "web");
