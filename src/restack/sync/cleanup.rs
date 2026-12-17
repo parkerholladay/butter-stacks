@@ -1,0 +1,163 @@
+use std::{collections::HashMap, fs, io, path::Path};
+
+use super::{Result, git, short};
+use crate::{Invocation, failure, git::BranchTip, untrack::occupied_branches, warning};
+
+enum LocalRef {
+    Direct(String),
+    Symbolic,
+}
+
+fn inspect_refs(tips: &[&BranchTip]) -> Result<HashMap<String, LocalRef>> {
+    let mut args = vec![
+        "for-each-ref",
+        "--format=%(refname)%09%(objectname)%09%(symref)",
+    ];
+    args.extend(tips.iter().map(|tip| tip.reference.as_str()));
+    let output = git::run_git_output(&args)?;
+    if !output.status.success() || !output.stderr.is_empty() {
+        return Err(failure("cannot verify local branches").stderr(&output.stderr));
+    }
+    Ok(output
+        .stdout
+        .split(|&b| b == b'\n')
+        .filter_map(|row| {
+            let mut fields = std::str::from_utf8(row).ok()?.split('\t');
+            let name = fields.next()?;
+            let oid = fields.next()?;
+            let branch = match fields.next()? {
+                "" => LocalRef::Direct(oid.to_owned()),
+                _ => LocalRef::Symbolic,
+            };
+            Some((name.to_owned(), branch))
+        })
+        .collect())
+}
+
+fn check_candidate(
+    tip: &BranchTip,
+    common: &Path,
+    occupied: &[Vec<u8>],
+    refs: &HashMap<String, LocalRef>,
+) -> Result<()> {
+    if occupied.iter().any(|name| name == tip.reference.as_bytes()) {
+        return Err(warning("in use by a worktree"));
+    }
+    match fs::symlink_metadata(common.join(&tip.reference)) {
+        Ok(entry) if entry.is_symlink() => return Err(warning("not a direct local branch")),
+        Err(error) if error.kind() != io::ErrorKind::NotFound => {
+            return Err(failure("cannot inspect local branch").detail(error));
+        }
+        _ => {}
+    }
+    match refs.get(&tip.reference) {
+        Some(LocalRef::Direct(oid)) if oid == &tip.oid => Ok(()),
+        Some(LocalRef::Direct(_)) => Err(warning("tip changed")),
+        Some(LocalRef::Symbolic) => Err(warning("not a direct local branch")),
+        None => Err(warning("local branch missing")),
+    }
+}
+
+fn delete(tip: &BranchTip, common: &Path, occupied: &[Vec<u8>]) -> Result<()> {
+    // An earlier deletion hook may have moved a later branch.
+    check_candidate(tip, common, occupied, &inspect_refs(&[tip])?)?;
+    let output = git::run_git_output(&["branch", "-D", "--", short(&tip.reference)])?;
+    if !output.status.success() {
+        return Err(warning("Git refused deletion").stderr(&output.stderr));
+    }
+    if !output.stderr.is_empty() {
+        eprint!("{}", String::from_utf8_lossy(&output.stderr));
+    }
+    Ok(())
+}
+
+fn candidates<'a>(
+    tips: &[&'a BranchTip],
+    common: &Path,
+    dry_run: bool,
+    invocation: &Invocation,
+) -> Result<Vec<&'a BranchTip>> {
+    let occupied = occupied_branches(false)?;
+    let refs = inspect_refs(tips)?;
+    let mut eligible = Vec::new();
+    for &tip in tips {
+        match check_candidate(tip, common, &occupied, &refs) {
+            Ok(()) => eligible.push(tip),
+            Err(error) => {
+                let name = short(&tip.reference);
+                if dry_run {
+                    println!(
+                        "{} {name}: {}",
+                        invocation.stdout().bold("Would skip"),
+                        error.render(invocation.stdout())
+                    );
+                } else {
+                    eprintln!(
+                        "{}",
+                        error
+                            .context(format!("Skipped {name}: "))
+                            .report(invocation.stderr())
+                    );
+                }
+            }
+        }
+    }
+    Ok(eligible)
+}
+
+pub(super) fn offer(
+    tips: &[&BranchTip],
+    common: &Path,
+    dry_run: bool,
+    invocation: &Invocation,
+) -> Result<()> {
+    let interactive = !dry_run && invocation.is_interactive();
+    if !interactive && !dry_run && invocation.quiet {
+        return Ok(());
+    }
+    let eligible = candidates(tips, common, dry_run, invocation)?;
+    if eligible.is_empty() {
+        return Ok(());
+    }
+    let count = eligible.len();
+    let noun = if count == 1 { "branch" } else { "branches" };
+    let mut review = format!("{count} local {noun} eligible for deletion:\n");
+    for tip in &eligible {
+        review.push_str(&format!("  {}\n", short(&tip.reference)));
+    }
+    if dry_run {
+        print!(
+            "{}: {review}",
+            invocation.stdout().bold("Would offer local cleanup")
+        );
+        return Ok(());
+    }
+    if !interactive {
+        println!("{review}Kept local branches: non-interactive sync.");
+        return Ok(());
+    }
+    eprint!("{review}Delete these local branches? [y/N] ");
+    let mut answer = String::new();
+    io::stdin()
+        .read_line(&mut answer)
+        .map_err(|error| failure("cannot read confirmation").detail(error))?;
+    let answer = answer.trim();
+    if !answer.eq_ignore_ascii_case("y") && !answer.eq_ignore_ascii_case("yes") {
+        invocation.status("Kept local branches: deletion not confirmed.");
+        return Ok(());
+    }
+    let occupied = occupied_branches(false)?;
+    for tip in eligible {
+        let name = short(&tip.reference);
+        match delete(tip, common, &occupied) {
+            Ok(()) => invocation.status(format_args!("Deleted local branch {name}")),
+            Err(error) => eprintln!(
+                "{}",
+                error
+                    .context(format!("Sync completed. Skipped {name}: "))
+                    .report(invocation.stderr())
+            ),
+        }
+    }
+    Ok(())
+}

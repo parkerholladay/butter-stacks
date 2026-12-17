@@ -648,7 +648,7 @@ trunk. Other stacks are left alone.
 | Option | Purpose | Default |
 | --- | --- | --- |
 | `--stack <root-branch>` | Select a stack from trunk | Required on trunk; elsewhere omit it to check the current stack |
-| `--dry-run` | Preview trunk and remote-tracking updates, landed branches, new parents and replay order | Apply the sync |
+| `--dry-run` | Preview trunk and remote-tracking updates, landed branches, new parents, replay order and local cleanup candidates without prompting | Apply the sync |
 | `-h`, `--help` | Show usage instead of syncing | Off |
 
 Git history identifies tips already in trunk. On GitHub.com, verifying a
@@ -659,9 +659,22 @@ including former stack parents. A single same-repository PR must match the
 local tip exactly, and its merge commit must be in fetched trunk history.
 Ambiguous or unverifiable results stop the sync.
 
-`bs sync` stops tracking confirmed landed layers
-**without deleting their branches**, attaches the first survivors to trunk,
-and restacks their descendants with them. It does not push.
+`bs sync` stops tracking confirmed landed layers, attaches the first survivors
+to trunk and restacks their descendants with them. It does not push.
+
+After a successful sync, review the count and names of local branches you can
+delete together. Only branches confirmed landed in this stack during this sync
+qualify, including verified squash merges. **The default is to keep them.**
+Type `y` or `yes` to delete the listed branches. The review and prompt appear
+on stderr even with `--quiet`. With `--no-interactive` or if stdin or stderr
+isn't a terminal, `bs` keeps the branches without prompting.
+
+`bs` skips branches in use by any worktree and rechecks local tips before
+deletion. It uses Git's forced local branch deletion because a squash merge
+doesn't preserve the original commits on trunk. It never deletes trunk or
+remote branches. If a deletion fails, `bs` reports why and tries the remaining
+branches. The completed sync stands. A stopped sync or a later `bs continue`
+doesn't offer cleanup.
 
 The preview still contacts upstream and may read GitHub, but leaves your
 refs, `FETCH_HEAD` and tracking untouched.

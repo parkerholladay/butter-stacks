@@ -644,8 +644,12 @@ fn replays_only_survivors_and_leaves_other_refs_and_remote_untouched() {
     };
     let before = refs();
 
-    bs(&f, &["sync"]);
+    let output = bs(&f, &["sync"]);
 
+    assert!(
+        output.contains("Kept local branches: non-interactive sync."),
+        "{output}"
+    );
     assert_survivors(&f);
     assert_eq!(refs(), before);
     assert_eq!(git(&f, &["branch", "--show-current"]), "c");
@@ -673,6 +677,283 @@ fn untracks_multiple_or_all_landed_layers_without_deletion() {
         } else {
             assert!(!rows(&f).contains("refs/heads/c\t"));
         }
+    }
+}
+
+#[cfg(unix)]
+mod cleanup {
+    use super::*;
+
+    const QUESTION: &str = "Delete these local branches? [y/N]";
+
+    fn terminal(f: &Fixture, args: &[&str], answer: &str, change: &str, success: bool) -> String {
+        let output = f
+            .terminal_env("python3")
+            .args([
+                "-c",
+                r#"
+import errno, os, pty, select, subprocess, sys, time
+question, answer, change = sys.argv[1:4]
+pid, fd = pty.fork()
+if not pid:
+    os.execv(sys.argv[4], sys.argv[4:])
+seen = b''
+end = time.monotonic() + 15
+while True:
+    if not select.select([fd], [], [], max(0, end-time.monotonic()))[0]:
+        os.kill(pid, 9)
+        os.waitpid(pid, 0)
+        raise TimeoutError(seen)
+    try:
+        data = os.read(fd, 4096)
+    except OSError as error:
+        if error.errno != errno.EIO:
+            raise
+        break
+    if not data:
+        break
+    seen += data
+    if question and question.encode() in seen:
+        if change:
+            subprocess.run(['sh', '-ec', change], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        os.write(fd, answer.encode())
+        question = ''
+sys.stdout.buffer.write(seen)
+sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
+"#,
+                QUESTION,
+                answer,
+                change,
+                env!("CARGO_BIN_EXE_bs"),
+                "sync",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.stderr.is_empty(), "{output:?}");
+        assert_eq!(
+            output.status.code(),
+            Some(i32::from(!success)),
+            "{output:?}"
+        );
+        let text = String::from_utf8(output.stdout).unwrap().replace('\r', "");
+        assert!(text.matches(QUESTION).count() <= 1, "{text}");
+        text
+    }
+
+    #[test]
+    fn previews_and_deletes_only_reviewed_branches_even_in_quiet_mode() {
+        let f = setup();
+        land(&f, "c");
+        land(&f, "other");
+        git(&f, &["branch", "keep", "b"]);
+        git(&f, &["config", "branch.a.description", "landed"]);
+        let upstream = remote(&f, &["show-ref"]);
+        let protected = || ["c", "keep", "other"].map(|name| oid(&f, name));
+        let before = protected();
+        let list = "2 local branches eligible for deletion:\n  a\n  b\n";
+
+        let plan = preview(&f, &["sync", "--dry-run", "-q"], true);
+        let preview_output = terminal(&f, &["--dry-run", "-q"], "y\n", "", true);
+        let output = terminal(&f, &["-q"], "YES\n", "", true);
+
+        assert!(plan.contains(list) && !plan.contains(QUESTION), "{plan}");
+        assert_eq!(preview_output, plan);
+        assert!(output.contains(&format!("{list}{QUESTION}")), "{output}");
+        assert_eq!(protected(), before);
+        assert_eq!(remote(&f, &["show-ref"]), upstream);
+        assert_eq!(oid(&f, "trunk"), remote(&f, &["rev-parse", "trunk"]));
+        assert_eq!(git(&f, &["branch", "--list", "a", "b"]), "");
+        assert!(!git(&f, &["config", "--list"]).contains("branch.a.description"));
+        assert!(rows(&f).contains("refs/heads/other\t"));
+    }
+
+    #[test]
+    fn deletes_literal_option_and_ref_like_names_without_touching_their_aliases() {
+        let f = setup();
+        land(&f, "b");
+        let state = rows(&f)
+            .replace("refs/heads/a\t", "refs/heads/-D\t")
+            .replace("refs/heads/b\t", "refs/heads/refs/heads/a\t");
+        let mut lines: Vec<_> = state.split_inclusive('\n').collect();
+        lines[2..].sort();
+        fs::write(f.root.join("repo/.git/butter-stacks"), lines.concat()).unwrap();
+        git(&f, &["update-ref", "refs/heads/-D", "a"]);
+        git(&f, &["update-ref", "refs/heads/refs/heads/a", "b"]);
+        let aliases = || ["refs/heads/a", "refs/heads/b"].map(|name| oid(&f, name));
+        let before = aliases();
+
+        let output = terminal(&f, &[], "y\n", "", true);
+
+        assert!(output.contains("  -D\n  refs/heads/a\n"), "{output}");
+        assert_eq!(aliases(), before);
+        assert_eq!(
+            git(&f, &["branch", "--list", "--", "-D", "refs/heads/a"]),
+            ""
+        );
+    }
+
+    #[test]
+    fn preserves_synced_branches_without_explicit_consent() {
+        for answer in ["n\n", "\n", "\x04", "yesterday\n", ""] {
+            let f = setup();
+            land(&f, "a");
+            let tip = oid(&f, "a");
+            let args = if answer.is_empty() {
+                &["--no-interactive"][..]
+            } else {
+                &[]
+            };
+
+            let output = terminal(&f, args, answer, "", true);
+
+            assert_eq!(output.contains(QUESTION), !answer.is_empty(), "{output}");
+            assert_eq!(oid(&f, "a"), tip);
+            assert_survivors(&f);
+        }
+    }
+
+    #[test]
+    fn excludes_occupied_branches_and_never_prompts_after_failure() {
+        let f = setup();
+        land(&f, "b");
+        git(&f, &["switch", "b"]);
+        git(&f, &["worktree", "add", "../linked", "a"]);
+
+        let plan = preview(&f, &["sync", "--dry-run"], true);
+        let output = terminal(&f, &[], "y\n", "", true);
+        let failed = terminal(&setup_occupied_fork(), &[], "y\n", "", false);
+
+        for text in [plan, output, failed] {
+            assert!(
+                !text.contains(QUESTION) && !text.contains("eligible for deletion"),
+                "{text}"
+            );
+        }
+        assert_eq!(git(&f, &["branch", "--show-current"]), "b");
+        assert_eq!(oid(&f, "a"), oid(&f, "b^"));
+    }
+
+    #[test]
+    fn rechecks_moved_symbolic_and_occupied_refs_after_confirmation() {
+        let f = setup();
+        land(&f, "c");
+        git(&f, &["switch", "trunk"]);
+        git(&f, &["branch", "alias-target", "b"]);
+        let tip = oid(&f, "b");
+        let change = "git branch -f a other
+                      git symbolic-ref refs/heads/b refs/heads/alias-target
+                      git worktree add ../linked c";
+
+        let output = terminal(&f, &["--stack", "a"], "y\n", change, true);
+
+        assert!(output.contains("Skipped a: tip changed"), "{output}");
+        assert!(output.contains("Skipped b: not a direct"), "{output}");
+        assert!(
+            output.contains("Skipped c: in use by a worktree"),
+            "{output}"
+        );
+        assert_eq!(oid(&f, "a"), oid(&f, "other"));
+        assert_eq!(
+            git(&f, &["symbolic-ref", "refs/heads/b"]),
+            "refs/heads/alias-target"
+        );
+        assert_eq!(oid(&f, "c^"), tip);
+        assert!(!rows(&f).contains("refs/heads/c\t"));
+    }
+
+    #[test]
+    fn never_adds_newly_vacated_branches_to_the_reviewed_list() {
+        let f = setup();
+        land(&f, "b");
+        git(&f, &["worktree", "add", "../linked", "a"]);
+        let tip = oid(&f, "a");
+
+        let output = terminal(
+            &f,
+            &[],
+            "y\n",
+            "git worktree remove ../linked; git branch -D b",
+            true,
+        );
+
+        assert!(
+            output.contains("1 local branch eligible for deletion:\n  b\n"),
+            "{output}"
+        );
+        assert!(
+            output.contains("Skipped b: local branch missing"),
+            "{output}"
+        );
+        assert_eq!(oid(&f, "a"), tip);
+    }
+
+    #[test]
+    fn lets_git_protect_a_branch_reserved_by_a_detached_bisect() {
+        let f = setup();
+        land(&f, "a");
+        let tip = oid(&f, "a");
+        let change = "git worktree add ../linked a
+                      git -C ../linked bisect start a a~2";
+
+        let output = terminal(&f, &[], "y\n", change, true);
+
+        assert!(output.contains("Skipped a: Git"), "{output}");
+        assert_eq!(oid(&f, "a"), tip);
+    }
+
+    #[test]
+    fn keeps_sync_and_continues_after_a_locked_ref() {
+        let f = setup();
+        land(&f, "b");
+        let tip = oid(&f, "a");
+
+        let output = terminal(&f, &[], "y\n", "touch .git/refs/heads/a.lock", true);
+
+        assert!(
+            output.contains("Skipped a: Git") && output.contains("lock"),
+            "{output}"
+        );
+        assert!(output.contains("Deleted local branch b"), "{output}");
+        assert_eq!(oid(&f, "a"), tip);
+        assert_eq!(git(&f, &["branch", "--list", "b"]), "");
+        assert_eq!(oid(&f, "c^"), oid(&f, "trunk"));
+        assert!(!rows(&f).contains("refs/heads/a\t"));
+    }
+
+    #[test]
+    fn rechecks_each_tip_after_prior_deletion_hooks() {
+        let f = setup();
+        land(&f, "b");
+        let hook = "cat > .git/hooks/reference-transaction <<'EOF'
+#!/bin/sh
+if test \"$1\" = committed && grep -q ' refs/heads/a$'; then
+    git update-ref refs/heads/b refs/heads/other
+fi
+EOF
+chmod +x .git/hooks/reference-transaction";
+
+        let output = terminal(&f, &[], "y\n", hook, true);
+
+        assert!(output.contains("Skipped b: tip changed"), "{output}");
+        assert_eq!(oid(&f, "b"), oid(&f, "other"));
+        assert_eq!(git(&f, &["branch", "--list", "a"]), "");
+    }
+
+    #[test]
+    fn deletes_verified_squashes_including_historical_bases() {
+        let f = squash();
+        let answers = [squash_layer(&f, "a", "trunk"), squash_layer(&f, "b", "a")];
+        fs::write(f.root.join("answer"), answers.concat()).unwrap();
+
+        let output = terminal(&f, &[], "y\n", "", true);
+
+        assert!(
+            output.contains("2 local branches eligible for deletion:\n  a\n  b\n"),
+            "{output}"
+        );
+        assert_eq!(git(&f, &["branch", "--list", "a", "b"]), "");
+        assert_eq!(oid(&f, "c^"), oid(&f, "trunk"));
     }
 }
 
@@ -1022,13 +1303,13 @@ fn color_keeps_sync_progress_neutral_before_an_occupied_worktree() {
 
     let error = f.terminal_error(&["sync", "--quiet"]);
 
-    assert!(preview.contains("\x1b[1mWould untrack\x1b[0m landed a; keep local branch"));
+    assert!(preview.contains("\x1b[1mWould untrack\x1b[0m landed a\n"));
     assert!(preview.contains("\x1b[1mWould reparent\x1b[0m b from a to trunk"));
     let (progress, fault) = error.split_once("\x1b[33mbs:\x1b[0m ").unwrap();
     assert_eq!(
         progress,
         format!(
-            "Fast-forwarded trunk to {trunk}\nUntracked landed a; kept local branch\nrestacked b onto trunk\nrestacked c onto b\n"
+            "Fast-forwarded trunk to {trunk}\nUntracked landed a\nrestacked b onto trunk\nrestacked c onto b\n"
         )
     );
     assert!(fault.contains("\x1b[1mGit switch\x1b[0m \x1b[33mfailed\x1b[0m: "));

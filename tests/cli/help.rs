@@ -71,6 +71,22 @@ fn uninstall_help_explains_consent_and_cleanup_scope() {
 }
 
 #[test]
+fn sync_help_explains_optional_local_cleanup() {
+    let f = Fixture::new();
+
+    let page = get_help(&f, &["help", "sync"]);
+
+    for text in [
+        "eligible local branches",
+        "default: No",
+        "non-interactive",
+        "cleanup candidates",
+    ] {
+        assert!(page.contains(text), "{page}");
+    }
+}
+
+#[test]
 fn create_help_explains_short_cluster_messages() {
     let f = Fixture::new();
 

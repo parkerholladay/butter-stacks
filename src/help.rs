@@ -260,14 +260,16 @@ If a rebase stops, resolve and stage conflicts, then run bs continue.",
                 arguments: &["[--stack <root-branch>] [--dry-run]"],
                 purpose: "Update trunk and restack the selected stack.",
                 details: "Start clean. Fetch and fast-forward trunk, then refresh its
-remote-tracking ref. Keep landed branches locally but stop tracking them.
+remote-tracking ref. Stop tracking confirmed landings. After a successful
+sync, review eligible local branches and delete them together (default: No).
+Keep them without a prompt when non-interactive. Never delete remote branches.
 If nothing landed and the root lacks current trunk, restack the whole
 stack, including siblings.
 From trunk only, --stack is required to select a stack root.
 
-  --dry-run  Fetch into temporary storage and preview trunk, tracking
-             and replay changes without applying them. Verifying a
-             landing may require authenticated GitHub CLI reads.",
+  --dry-run  Fetch into temporary storage and preview trunk, tracking,
+             replay and cleanup candidates without prompting or writing
+             refs. Verification may require authenticated GitHub CLI reads.",
                 examples: "bs sync --dry-run\n  bs sync --stack api",
             },
             Command {

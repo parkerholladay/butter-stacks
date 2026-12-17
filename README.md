@@ -107,7 +107,9 @@ Run it from `api` to include both arms.
 stack for landings. Even if nothing lands, syncing from `web` restacks both
 arms when `api` is behind trunk. Other stacks stay put. Once `api` lands,
 syncing from `web` restacks both surviving arms onto trunk, then `ui` onto
-`web`. Landed branches stay local but are no longer tracked.
+`web`. `bs sync` stops tracking landed branches but keeps them locally by
+default. After a successful sync, you can review and delete eligible branches
+together.
 
 ## Shell completion
 
