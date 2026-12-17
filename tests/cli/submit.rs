@@ -1,4 +1,4 @@
-use super::{Fixture, PermissionsExt, fs};
+use super::{Fixture, fs, install_executable};
 use serde_json::{Value, json};
 
 const GH: &str = r#"#!/usr/bin/env python3
@@ -131,9 +131,7 @@ fi
 "#,
         ),
     ] {
-        let path = bin.join(name);
-        fs::write(&path, script).unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        install_executable(&bin.join(name), script, 0o755);
     }
     f.path =
         std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&f.path))).unwrap();

@@ -959,7 +959,6 @@ chmod +x .git/hooks/reference-transaction";
 
 #[cfg(unix)]
 fn squash() -> Fixture {
-    use super::PermissionsExt;
     let mut f = setup();
     remote(&f, &["merge", "--squash", "origin/a"]);
     remote(&f, &["commit", "-m", "squashed"]);
@@ -992,9 +991,7 @@ if [ "$base" = trunk ] && [ -f ../direct ]; then cat ../direct; exit; fi
 awk -F '\t' -v head="$head" -v base="$base" '$3 == head && (base == "any" || $4 == base)' ../answer"#,
         ),
     ] {
-        let path = bin.join(name);
-        fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        super::install_executable(&bin.join(name), &format!("#!/bin/sh\n{script}\n"), 0o755);
     }
     f.path =
         std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&f.path))).unwrap();
