@@ -392,17 +392,21 @@ def get_assets(root, version):
     actual_files = [path for path in actual_paths if path.is_file()]
     if len(actual_files) != 3 or {path.name for path in actual_files} != set(expected):
         raise ValueError("artifact directories contain unexpected files")
-    assets = dict(expected)
-    for name, path in expected.items():
+    for path in expected.values():
         if path.stat().st_size == 0:
             raise ValueError("empty archive")
+    for name in ("install.sh", "install.ps1"):
+        path = pathlib.Path("scripts") / name
+        if path.is_symlink() or not path.is_file() or path.stat().st_size == 0:
+            raise ValueError(f"missing or invalid installer {path}")
+        expected[name] = path
     checksums = root / "SHA256SUMS"
     checksums.write_text("".join(
         f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {name}\n"
         for name, path in expected.items()
     ))
-    assets[checksums.name] = checksums
-    return assets
+    expected[checksums.name] = checksums
+    return expected
 
 
 def publish():

@@ -22,6 +22,63 @@ export PATH="$PWD/target/debug:$PATH"
 source <(bs completion bash --print)
 ```
 
+### Installer and release tests
+
+From the repo root with Python 3.11+ and the pinned Rust toolchain, run:
+
+```sh
+python3 -B -m unittest discover -s tests -p test_installer.py -v
+python3 -B -m unittest discover -s tests -p test_release_publisher.py -v
+```
+
+On Windows, use `python` instead of `python3`. The installer tests run
+`powershell.exe` (Windows PowerShell 5.1) on Windows and `sh` on Linux and
+macOS. They serve releases on loopback and install into temporary homes.
+Set `ARCHIVE` to the path of a native release archive to test it instead of
+a generated fixture. Publisher tests simulate GitHub without publishing.
+
+## Install options
+
+The [one-liners](README.md#installing) run scripts from the latest
+[GitHub release](https://github.com/parkerholladay/butter-stacks/releases). To
+review first, download `install.sh` or `install.ps1`. Both check `SHA256SUMS`
+and the binary version before updating.
+
+- Linux and macOS: `sh`, `curl`, `tar` and either `sha256sum` or `shasum`.
+  Default directory: `$HOME/.local/bin`.
+- Windows: Use PowerShell (`pwsh`) or Windows PowerShell 5.1. The latter
+  requires .NET Framework 4.7.2+ to read ZIP entry attributes.
+  Default directory: `%LOCALAPPDATA%\Butter Stacks\bin`.
+
+Use any of these options with the downloaded script. Replace `1.2.3` with
+a published version or omit the version option for the latest release.
+
+```sh
+sh install.sh --version 1.2.3 --install-dir "$HOME/tools" --non-interactive
+```
+
+```powershell
+.\install.ps1 -Version 1.2.3 -InstallDir "$HOME\tools" -NonInteractive
+```
+
+Keep `.bs-install` beside `bs` for automatic updates on rerun. Replacing an
+unmanaged or modified binary requires confirmation, as does updating `PATH`.
+Unattended installs won't do either. Choose a different directory to avoid
+conflicts and add it to `PATH` yourself.
+
+After a `PATH` change, open a new terminal. On Windows you may need to sign
+out and back in. If `bs --version` shows the wrong version, check `command -v bs`
+or `Get-Command bs` and put the install directory first on `PATH`.
+
+**Manual download:** Verify your release archive against `SHA256SUMS`, extract
+it and copy `bs` (`bs.exe` on Windows) to a directory on `PATH`.
+
+**Cargo:** Set `TAG` to a published release tag, then run:
+
+```sh
+cargo install --locked --git https://github.com/parkerholladay/butter-stacks --tag "$TAG" butter-stacks
+```
+
 ## Pull requests and commits
 
 Pull requests targeting `main` must pass the required **Conventional PR title**
@@ -63,8 +120,12 @@ request title check validates the title, not an edited final squash subject.
    `chore(release): v<version>` as its title. Keep only one release PR open
    at a time, with one commit. Follow the squash-merge and CI rules above.
 
-GitHub Actions tests the Linux, macOS, and Windows archives before publishing.
-Don't edit the tag or draft while CI runs.
+GitHub Actions passes each packaged archive to the installer tests via
+`ARCHIVE` before upload. Relevant PRs run Linux and Windows; release builds
+also run macOS. Linux runs the publisher tests. The publisher includes
+`install.sh` and `install.ps1` from the tested commit alongside the three
+archives and lists all five files in `SHA256SUMS`. Don't edit the tag or
+draft while CI runs.
 
 ### Recovery
 

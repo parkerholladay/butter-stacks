@@ -8,6 +8,21 @@ Run `bs help` for a quick reference or `bs help --all` for the full command list
 See the [CLI reference](CLI.md) for examples and recovery steps, including
 [global options](CLI.md#global-options) for unattended use.
 
+## Installing
+
+**Linux x86-64 or Apple Silicon macOS**
+```sh
+curl -fsSL https://github.com/parkerholladay/butter-stacks/releases/latest/download/install.sh | sh
+```
+
+**Windows x86-64 (PowerShell 5.1+)**
+```powershell
+& ([scriptblock]::Create((Invoke-RestMethod 'https://github.com/parkerholladay/butter-stacks/releases/latest/download/install.ps1')))
+```
+
+Verify with `bs --version`.
+[Install options, manual downloads and Cargo](CONTRIBUTING.md#install-options)
+
 ## Quick start
 
 From a Git checkout where `trunk` and `feature` are existing local branches,
@@ -91,29 +106,7 @@ arms when `api` is behind trunk. Other stacks stay put. Once `api` lands,
 syncing from `web` restacks both surviving arms onto trunk, then `ui` onto
 `web`. Landed branches stay local but are no longer tracked.
 
-## Installing
-
-Download the prebuilt archive for your system from
-[GitHub Releases](https://github.com/parkerholladay/butter-stacks/releases):
-
-- Linux x86-64
-- Apple Silicon macOS
-- Windows x86-64
-
-Verify the archive against `SHA256SUMS`, extract it, and copy `bs` (or
-`bs.exe` on Windows) to a directory on your `PATH`. Verify the installation
-with `bs --version`. Git is required for commands that operate on a
-repository.
-
-Alternatively, set `TAG` to a published GitHub release tag and install with Cargo:
-
-```sh
-cargo install --locked --git https://github.com/parkerholladay/butter-stacks --tag "$TAG" butter-stacks
-```
-
-See [Contributing](CONTRIBUTING.md) for developer setup.
-
-### Shell completion
+## Shell completion
 
 With `bs` on your `PATH`, run the command for your shell once:
 
