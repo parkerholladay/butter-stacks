@@ -1627,9 +1627,11 @@ fn publish_and_record(
         context.invocation.stderr(),
         || {
             let existing = crate::stack::parse_state(context.original_metadata)?;
-            crate::stack::validate_state(&existing)?;
-            let proposed = crate::stack::parse_state(desired.as_bytes())?;
-            crate::stack::validate_state(&proposed)?;
+            crate::stack::validate_create_extension(
+                &existing,
+                desired.as_bytes(),
+                &context.proposed_edge(),
+            )?;
             let current = current_ref()?;
             if current != context.target_ref {
                 return Err("HEAD moved before stack metadata save".into());

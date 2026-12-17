@@ -24,7 +24,7 @@ pub(super) fn read_error(error: std::io::Error) -> Diagnostic {
     reason.detail(error).text("; check ").command("bs init")
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Edge {
     pub(super) child: String,
     pub(super) parent: String,
@@ -92,9 +92,7 @@ pub(super) struct Inspection {
 impl Inspection {
     pub(super) fn require_fresh(&self) -> CliResult<()> {
         if let Some(child) = self.stale.first() {
-            return Err(warning(format!(
-                "stale tracked stacks metadata: cutoff for `{child}` is missing or not reachable from its child"
-            )));
+            return Err(stale_cutoff(child));
         }
         Ok(())
     }
@@ -160,13 +158,62 @@ pub(super) fn validate_state(state: &StackState) -> CliResult<()> {
     inspect_state(state)?.require_fresh()
 }
 
+pub(super) fn validate_create_extension(
+    existing: &StackState,
+    desired: &[u8],
+    added: &Edge,
+) -> CliResult<()> {
+    validate_state(existing)?;
+    let proposed = parse_state(desired)?;
+    if !is_exact_extension(existing, &proposed, added) {
+        return validate_state(&proposed);
+    }
+
+    validate_graph(&proposed)?;
+    let oid_length = get_oid_length()?;
+    let (common, _) = get_state_paths()?;
+    validate_oid(&added.cutoff, oid_length)?;
+    let tip = crate::git::lookup_local(&common, &added.child)?
+        .ok_or_else(|| missing_branch(&added.child))?;
+    if is_stale(added, &tip)? {
+        return Err(stale_cutoff(&added.child));
+    }
+    Ok(())
+}
+
+fn is_exact_extension(existing: &StackState, proposed: &StackState, added: &Edge) -> bool {
+    if existing.trunk != proposed.trunk || proposed.edges.len() != existing.edges.len() + 1 {
+        return false;
+    }
+    let mut expected = HashMap::new();
+    for edge in existing.edges.iter().chain([added]) {
+        if expected.insert(&edge.child, edge).is_some() {
+            return false;
+        }
+    }
+    proposed
+        .edges
+        .iter()
+        .all(|edge| expected.remove(&edge.child) == Some(edge))
+}
+
+fn missing_branch(branch: &str) -> Diagnostic {
+    warning(format!("missing local branch `{branch}`")).inspect("bs ls")
+}
+
+fn stale_cutoff(child: &str) -> Diagnostic {
+    warning(format!(
+        "stale tracked stacks metadata: cutoff for `{child}` is missing or not reachable from its child"
+    ))
+}
+
 pub(super) fn inspect_state(state: &StackState) -> CliResult<Inspection> {
     inspect_inventory(state, inventory(state)?)
 }
 
 pub(super) fn inspect_inventory(state: &StackState, inventory: Inventory) -> CliResult<Inspection> {
     if let Some(branch) = inventory.missing.first() {
-        return Err(warning(format!("missing local branch `{branch}`")).inspect("bs ls"));
+        return Err(missing_branch(branch));
     }
     let stale = find_stale(state, &inventory.tips)?;
     Ok(Inspection {
@@ -181,14 +228,18 @@ pub(super) struct Inventory {
     pub(super) blockers: Vec<String>,
 }
 
+fn get_oid_length() -> CliResult<usize> {
+    let format = crate::git::run_git(&["rev-parse", "--show-object-format=storage"])?;
+    match strip_line_ending(&format) {
+        "sha1" => Ok(40),
+        "sha256" => Ok(64),
+        _ => Err("unsupported Git object storage format".into()),
+    }
+}
+
 pub(super) fn inventory(state: &StackState) -> CliResult<Inventory> {
     validate_graph(state)?;
-    let format = crate::git::run_git(&["rev-parse", "--show-object-format=storage"])?;
-    let oid_length = match strip_line_ending(&format) {
-        "sha1" => 40,
-        "sha256" => 64,
-        _ => return Err("unsupported Git object storage format".into()),
-    };
+    let oid_length = get_oid_length()?;
     let (common, _) = get_state_paths()?;
     let mut tips = HashMap::new();
     tips.insert(
@@ -226,6 +277,11 @@ pub(super) fn inventory(state: &StackState) -> CliResult<Inventory> {
     })
 }
 
+fn is_stale(edge: &Edge, child: &crate::git::BranchTip) -> CliResult<bool> {
+    Ok(!crate::git::has_cutoff_commit(&edge.cutoff)?
+        || !crate::git::is_ancestor(&edge.cutoff, &child.oid)?)
+}
+
 pub(super) fn find_stale(
     state: &StackState,
     tips: &HashMap<String, crate::git::BranchTip>,
@@ -235,9 +291,7 @@ pub(super) fn find_stale(
         let Some(child) = tips.get(&edge.child) else {
             continue;
         };
-        if !crate::git::has_cutoff_commit(&edge.cutoff)?
-            || !crate::git::is_ancestor(&edge.cutoff, &child.oid)?
-        {
+        if is_stale(edge, child)? {
             stale.insert(edge.child.clone());
         }
     }
@@ -345,4 +399,70 @@ fn validate_oid(oid: &str, expected_length: usize) -> GitResult<()> {
 fn strip_line_ending(value: &str) -> &str {
     let value = value.strip_suffix('\n').unwrap_or(value);
     value.strip_suffix('\r').unwrap_or(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Edge, StackState, is_exact_extension};
+
+    fn make_edge(child: &str, parent: &str) -> Edge {
+        Edge {
+            child: child.into(),
+            parent: parent.into(),
+            cutoff: "original".into(),
+        }
+    }
+
+    #[test]
+    fn accepts_only_the_expected_addition_regardless_of_row_order() {
+        let existing = StackState {
+            trunk: "main".into(),
+            edges: vec![make_edge("a", "main"), make_edge("b", "a")],
+        };
+        let added = make_edge("c", "b");
+
+        let mut proposed = existing.clone();
+        proposed.edges.reverse();
+        proposed.edges.insert(1, added.clone());
+
+        assert!(is_exact_extension(&existing, &proposed, &added));
+        let wrong_parent = make_edge("c", "a");
+        assert!(!is_exact_extension(&existing, &proposed, &wrong_parent));
+        assert!(!is_exact_extension(
+            &existing,
+            &proposed,
+            &existing.edges[0]
+        ));
+        for index in 0..proposed.edges.len() {
+            let mut changed = proposed.clone();
+            changed.edges[index].cutoff = "different".into();
+            assert!(!is_exact_extension(&existing, &changed, &added));
+        }
+        proposed.edges[0].parent = "main".into();
+        assert!(!is_exact_extension(&existing, &proposed, &added));
+    }
+
+    #[test]
+    fn rejects_changed_trunk_removed_rows_and_extra_rows() {
+        let existing = StackState {
+            trunk: "main".into(),
+            edges: vec![make_edge("a", "main")],
+        };
+        let added = make_edge("b", "main");
+
+        let mut proposed = existing.clone();
+        proposed.edges.push(added.clone());
+        let mut changed_trunk = proposed.clone();
+        changed_trunk.trunk = "other".into();
+        let mut removed = proposed.clone();
+        removed.edges.remove(0);
+        let mut extra = proposed.clone();
+        extra.edges.push(make_edge("c", "main"));
+        let mut replaced = proposed;
+        replaced.edges[0] = added.clone();
+
+        for changed in [changed_trunk, removed, extra, replaced] {
+            assert!(!is_exact_extension(&existing, &changed, &added));
+        }
+    }
 }
