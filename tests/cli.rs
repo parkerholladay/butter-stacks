@@ -163,8 +163,11 @@ impl Fixture {
 
     fn record_curl_calls(&mut self) {
         let curl = self.root.join("curl");
-        fs::write(&curl, "#!/bin/sh\n: > \"${0%/*}/curl-called\"\nexit 1\n").unwrap();
-        fs::set_permissions(curl, fs::Permissions::from_mode(0o755)).unwrap();
+        install_executable(
+            &curl,
+            "#!/bin/sh\n: > \"${0%/*}/curl-called\"\nexit 1\n",
+            0o755,
+        );
         self.path = std::env::join_paths(
             std::iter::once(self.root.clone()).chain(std::env::split_paths(&self.path)),
         )
@@ -984,20 +987,7 @@ fn ls_long_history_failure_is_atomic_and_compact_never_runs_history() {
         invocations = shell_quote(invocations.as_os_str()),
         real_git = shell_quote(OsStr::new(&real_git)),
     );
-    let write_shim = Command::new("/bin/sh")
-        .args(["-c", "printf '%s' \"$1\" > \"$2\"", "sh"])
-        .arg(script)
-        .arg(&shim)
-        .output()
-        .unwrap();
-    assert!(
-        write_shim.status.success(),
-        "could not write Git shim: {}",
-        String::from_utf8_lossy(&write_shim.stderr)
-    );
-    let mut permissions = fs::metadata(&shim).unwrap().permissions();
-    permissions.set_mode(0o700);
-    fs::set_permissions(&shim, permissions).unwrap();
+    install_executable(&shim, &script, 0o700);
 
     let compact = fixture.run_butter_with_path(&checkout, &["ls"], shim_dir.as_os_str());
     let compact_calls = fs::read_to_string(&invocations).unwrap();
@@ -1086,20 +1076,7 @@ fn ls_long_rejects_malformed_successful_history_output_without_partial_output() 
         invocations = shell_quote(invocations.as_os_str()),
         real_git = shell_quote(OsStr::new(&real_git)),
     );
-    let write_shim = Command::new("/bin/sh")
-        .args(["-c", "printf '%s' \"$1\" > \"$2\"", "sh"])
-        .arg(script)
-        .arg(&shim)
-        .output()
-        .unwrap();
-    assert!(
-        write_shim.status.success(),
-        "could not write Git shim: {}",
-        String::from_utf8_lossy(&write_shim.stderr)
-    );
-    let mut permissions = fs::metadata(&shim).unwrap().permissions();
-    permissions.set_mode(0o700);
-    fs::set_permissions(&shim, permissions).unwrap();
+    install_executable(&shim, &script, 0o700);
 
     let output = fixture.run_butter_with_path(&checkout, &["ls", "--long"], shim_dir.as_os_str());
     let calls = fs::read_to_string(&invocations).unwrap();
@@ -4204,8 +4181,6 @@ fn nav_checkout_preserves_trailing_lf_path_in_escaped_hint() {
 #[cfg(unix)]
 #[test]
 fn nav_checkout_fails_closed_when_current_root_cannot_be_identified() {
-    use std::os::unix::fs::PermissionsExt;
-
     let fixture = Fixture::new();
     let checkout = fixture.root.join("nav-root-lookup");
     fixture.create_checkout(&checkout);
@@ -4249,20 +4224,7 @@ fn nav_checkout_fails_closed_when_current_root_cannot_be_identified() {
          exec {real_git} \"$@\"\n",
         real_git = shell_quote(real_git.as_os_str()),
     );
-    let write_shim = Command::new("/bin/sh")
-        .args(["-c", "printf '%s' \"$1\" > \"$2\"", "sh"])
-        .arg(script)
-        .arg(&shim)
-        .output()
-        .unwrap();
-    assert!(
-        write_shim.status.success(),
-        "could not write Git shim: {}",
-        String::from_utf8_lossy(&write_shim.stderr)
-    );
-    let mut permissions = fs::metadata(&shim).unwrap().permissions();
-    permissions.set_mode(0o700);
-    fs::set_permissions(&shim, permissions).unwrap();
+    install_executable(&shim, &script, 0o700);
 
     let output = fixture.run_butter_with_path(&checkout, &["up"], shim_dir.as_os_str());
 
@@ -4450,16 +4412,15 @@ fn git_requirement_reports_unreadable_git_as_a_prerequisite_error() {
 #[cfg(unix)]
 #[test]
 fn git_requirement_reports_unrecognized_version_safely() {
-    use std::os::unix::fs::PermissionsExt;
-
     let fixture = Fixture::new();
     let shim_dir = fixture.root.join("malformed-git");
     fs::create_dir(&shim_dir).unwrap();
     let shim = shim_dir.join("git");
-    fs::write(&shim, "#!/bin/sh\nprintf 'unexpected `version`\\n'\n").unwrap();
-    let mut permissions = fs::metadata(&shim).unwrap().permissions();
-    permissions.set_mode(0o700);
-    fs::set_permissions(&shim, permissions).unwrap();
+    install_executable(
+        &shim,
+        "#!/bin/sh\nprintf 'unexpected `version`\\n'\n",
+        0o700,
+    );
 
     let output = fixture.run_butter_with_path(&fixture.root, &["ls"], shim_dir.as_os_str());
 
@@ -4587,10 +4548,7 @@ fn local_init_rejects_a_stale_trunk_ref_when_metadata_already_matches() {
         moved_oid = shell_quote(OsStr::new(&moved_oid)),
     );
     let shim = shim_dir.join("git");
-    fs::write(&shim, script).expect("write narrow Git PATH shim");
-    let mut permissions = fs::metadata(&shim).unwrap().permissions();
-    permissions.set_mode(0o700);
-    fs::set_permissions(&shim, permissions).expect("make Git PATH shim executable");
+    install_executable(&shim, &script, 0o700);
 
     let raced = fixture.run_butter_with_path(&checkout, &["init", "trunk"], shim_dir.as_os_str());
 
@@ -4693,10 +4651,7 @@ fn local_track_same_trunk_init_preserves_populated_rows_and_detects_stale_trunk(
         moved_oid = shell_quote(OsStr::new(&moved_oid)),
     );
     let shim = shim_dir.join("git");
-    fs::write(&shim, script).expect("write narrow Git PATH shim");
-    let mut permissions = fs::metadata(&shim).unwrap().permissions();
-    permissions.set_mode(0o700);
-    fs::set_permissions(&shim, permissions).expect("make Git shim executable");
+    install_executable(&shim, &script, 0o700);
 
     let raced = fixture.run_butter_with_path(&checkout, &["init", "trunk"], shim_dir.as_os_str());
 
@@ -5943,10 +5898,7 @@ fn local_track_refuses_a_selected_parent_ref_moved_during_tracking() {
         trunk_oid = shell_quote(OsStr::new(&trunk_oid)),
     );
     let shim = shim_dir.join("git");
-    fs::write(&shim, script).expect("write narrow Git PATH shim");
-    let mut permissions = fs::metadata(&shim).unwrap().permissions();
-    permissions.set_mode(0o700);
-    fs::set_permissions(&shim, permissions).expect("make Git shim executable");
+    install_executable(&shim, &script, 0o700);
 
     let raced = fixture.run_butter_with_path(
         &checkout,
@@ -6799,8 +6751,6 @@ fn create_commits_staged_changes_on_a_detached_child() {
 #[cfg(unix)]
 #[test]
 fn create_refuses_to_commit_if_post_checkout_hook_reattaches_head() {
-    use std::os::unix::fs::PermissionsExt;
-
     for destination in ["trunk", "other"] {
         let fixture = Fixture::new();
         let checkout = fixture.root.join(format!("create-reattach-{destination}"));
@@ -6825,12 +6775,11 @@ fn create_refuses_to_commit_if_post_checkout_hook_reattaches_head() {
         let hook_dir = fixture.root.join(format!("hooks-{destination}"));
         fs::create_dir(&hook_dir).unwrap();
         let hook = hook_dir.join("post-checkout");
-        fs::write(
+        install_executable(
             &hook,
-            format!("#!/bin/sh\n git symbolic-ref HEAD refs/heads/{destination}\n"),
-        )
-        .unwrap();
-        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+            &format!("#!/bin/sh\n git symbolic-ref HEAD refs/heads/{destination}\n"),
+            0o755,
+        );
         fixture.run_git(
             &checkout,
             &["config", "core.hooksPath", hook_dir.to_str().unwrap()],
@@ -6891,8 +6840,6 @@ fn create_refuses_to_commit_if_post_checkout_hook_reattaches_head() {
 #[cfg(unix)]
 #[test]
 fn create_validates_attached_source_after_fsmonitor_before_staging() {
-    use std::os::unix::fs::PermissionsExt;
-
     let fixture = Fixture::new();
     let checkout = fixture.root.join("create-head-changed-by-fsmonitor");
     fixture.create_checkout(&checkout);
@@ -6906,9 +6853,9 @@ fn create_validates_attached_source_after_fsmonitor_before_staging() {
     fs::create_dir(&hook_dir).unwrap();
     let event = fixture.root.join("fsmonitor-head-changed");
     let monitor = hook_dir.join("fsmonitor");
-    fs::write(
+    install_executable(
         &monitor,
-        format!(
+        &format!(
             "#!/bin/sh\n\
              if [ \"$1\" = version ]; then printf 'version 1\\n'; exit 0; fi\n\
              if [ ! -e '{}' ]; then git symbolic-ref HEAD refs/heads/winner && : > '{}'; fi\n\
@@ -6916,9 +6863,8 @@ fn create_validates_attached_source_after_fsmonitor_before_staging() {
             event.display(),
             event.display()
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&monitor, fs::Permissions::from_mode(0o755)).unwrap();
+        0o755,
+    );
     fixture.run_git(
         &checkout,
         &["config", "core.fsmonitor", monitor.to_str().unwrap()],
@@ -7245,8 +7191,6 @@ fn create_preserves_trailing_space_in_linked_worktree_admin_path() {
 #[cfg(unix)]
 #[test]
 fn create_rejected_detached_commit_reattaches_without_publishing_child() {
-    use std::os::unix::fs::PermissionsExt;
-
     let fixture = Fixture::new();
     let checkout = fixture.root.join("create-rejected-commit");
     fixture.create_checkout(&checkout);
@@ -7264,17 +7208,20 @@ fn create_rejected_detached_commit_reattaches_without_publishing_child() {
     fs::create_dir(&hook_dir).unwrap();
     let marker = fixture.root.join("hook-state");
     let hook = hook_dir.join("pre-commit");
-    fs::write(
+    install_executable(
         &hook,
-        format!(
+        &format!(
             "#!/bin/sh\n\
              git symbolic-ref --quiet --no-recurse HEAD > '{}.head' 2>/dev/null || echo detached > '{}.head'\n\
              git show-ref --verify --quiet refs/heads/feature && echo present > '{}.ref' || echo absent > '{}.ref'\n\
              exit 1\n",
-            marker.display(), marker.display(), marker.display(), marker.display()
+            marker.display(),
+            marker.display(),
+            marker.display(),
+            marker.display()
         ),
-    ).unwrap();
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        0o755,
+    );
     fixture.run_git(
         &checkout,
         &["config", "core.hooksPath", hook_dir.to_str().unwrap()],
@@ -7334,8 +7281,6 @@ fn create_rejected_detached_commit_reattaches_without_publishing_child() {
 #[cfg(unix)]
 #[test]
 fn create_commit_failure_diagnostics_report_hook_selected_rollback_head() {
-    use std::os::unix::fs::PermissionsExt;
-
     for retarget_head in [false, true] {
         let fixture = Fixture::new();
         let checkout = fixture.root.join(if retarget_head {
@@ -7370,26 +7315,24 @@ fn create_commit_failure_diagnostics_report_hook_selected_rollback_head() {
         });
         fs::create_dir(&hooks).unwrap();
         let pre_commit = hooks.join("pre-commit");
-        fs::write(
+        install_executable(
             &pre_commit,
             if retarget_head {
                 "#!/bin/sh\nexit 1\n"
             } else {
                 "#!/bin/sh\ngit symbolic-ref HEAD refs/heads/trunk\nexit 1\n"
             },
-        )
-        .unwrap();
-        fs::set_permissions(&pre_commit, fs::Permissions::from_mode(0o755)).unwrap();
+            0o755,
+        );
         if retarget_head {
             let post_checkout = hooks.join("post-checkout");
-            fs::write(
+            install_executable(
                 &post_checkout,
                 "#!/bin/sh\n\
                  ref=$(git symbolic-ref --quiet --no-recurse HEAD 2>/dev/null || true)\n\
                  if [ \"$ref\" = refs/heads/trunk ]; then git symbolic-ref HEAD refs/heads/alternate; fi\n",
-            )
-            .unwrap();
-            fs::set_permissions(&post_checkout, fs::Permissions::from_mode(0o755)).unwrap();
+                0o755,
+            );
         }
         fixture.run_git(
             &checkout,
@@ -7474,8 +7417,6 @@ fn create_commit_failure_diagnostics_report_hook_selected_rollback_head() {
 #[cfg(unix)]
 #[test]
 fn create_initial_detach_failure_reports_hook_selected_head_without_stale_parent_claim() {
-    use std::os::unix::fs::PermissionsExt;
-
     let fixture = Fixture::new();
     let checkout = fixture
         .root
@@ -7503,7 +7444,7 @@ fn create_initial_detach_failure_reports_hook_selected_head_without_stale_parent
     let hooks = fixture.root.join("different-head-detach-hooks");
     fs::create_dir(&hooks).unwrap();
     let post_checkout = hooks.join("post-checkout");
-    fs::write(
+    install_executable(
         &post_checkout,
         "#!/bin/sh\n\
          ref=$(git symbolic-ref --quiet --no-recurse HEAD 2>/dev/null || true)\n\
@@ -7513,9 +7454,8 @@ fn create_initial_detach_failure_reports_hook_selected_head_without_stale_parent
            exit 1\n\
          fi\n\
          exit 0\n",
-    )
-    .unwrap();
-    fs::set_permissions(&post_checkout, fs::Permissions::from_mode(0o755)).unwrap();
+        0o755,
+    );
     fixture.run_git(
         &checkout,
         &["config", "core.hooksPath", hooks.to_str().unwrap()],
@@ -7584,8 +7524,6 @@ fn create_initial_detach_failure_reports_hook_selected_head_without_stale_parent
 #[cfg(unix)]
 #[test]
 fn create_rejected_commit_does_not_claim_hook_selected_head_was_created() {
-    use std::os::unix::fs::PermissionsExt;
-
     let fixture = Fixture::new();
     let checkout = fixture
         .root
@@ -7613,12 +7551,11 @@ fn create_rejected_commit_does_not_claim_hook_selected_head_was_created() {
     let hooks = fixture.root.join("different-head-commit-hooks");
     fs::create_dir(&hooks).unwrap();
     let pre_commit = hooks.join("pre-commit");
-    fs::write(
+    install_executable(
         &pre_commit,
         "#!/bin/sh\ngit symbolic-ref HEAD refs/heads/alternate\nexit 1\n",
-    )
-    .unwrap();
-    fs::set_permissions(&pre_commit, fs::Permissions::from_mode(0o755)).unwrap();
+        0o755,
+    );
     fixture.run_git(
         &checkout,
         &["config", "core.hooksPath", hooks.to_str().unwrap()],
@@ -7689,8 +7626,6 @@ fn create_rejected_commit_does_not_claim_hook_selected_head_was_created() {
 #[cfg(unix)]
 #[test]
 fn create_successful_commit_with_parent_head_readback_does_not_run_failure_rollback() {
-    use std::os::unix::fs::PermissionsExt;
-
     let fixture = Fixture::new();
     let checkout = fixture
         .root
@@ -7716,18 +7651,17 @@ fn create_successful_commit_with_parent_head_readback_does_not_run_failure_rollb
     fs::create_dir(&hooks).unwrap();
     let post_commit = hooks.join("post-commit");
     let created_commit = fixture.root.join("created-commit-from-post-hook");
-    fs::write(
+    install_executable(
         &post_commit,
-        format!(
+        &format!(
             "#!/bin/sh\n\
              set -eu\n\
              git rev-parse HEAD > '{}'\n\
              git update-ref --no-deref HEAD \"$(git rev-parse HEAD^)\"\n",
             created_commit.display()
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&post_commit, fs::Permissions::from_mode(0o755)).unwrap();
+        0o755,
+    );
     fixture.run_git(
         &checkout,
         &["config", "core.hooksPath", hooks.to_str().unwrap()],
@@ -7826,8 +7760,6 @@ fn create_successful_commit_with_parent_head_readback_does_not_run_failure_rollb
 #[cfg(unix)]
 #[test]
 fn create_reports_attached_head_when_rollback_post_checkout_hook_fails() {
-    use std::os::unix::fs::PermissionsExt;
-
     let mut fixture = Fixture::new();
     let checkout = fixture.root.join("create-rollback-hook-failure");
     fixture.create_checkout(&checkout);
@@ -7849,22 +7781,20 @@ fn create_reports_attached_head_when_rollback_post_checkout_hook_fails() {
     let hooks = fixture.root.join("rollback-hook-failure-hooks");
     fs::create_dir(&hooks).unwrap();
     let pre_commit = hooks.join("pre-commit");
-    fs::write(&pre_commit, "#!/bin/sh\nexit 1\n").unwrap();
-    fs::set_permissions(&pre_commit, fs::Permissions::from_mode(0o755)).unwrap();
+    install_executable(&pre_commit, "#!/bin/sh\nexit 1\n", 0o755);
     let rollback_hook = hooks.join("post-checkout");
     let rollback_event = fixture.root.join("rollback-post-checkout-event");
-    fs::write(
+    install_executable(
         &rollback_hook,
-        format!(
+        &format!(
             "#!/bin/sh\n\
              ref=$(git symbolic-ref --quiet --no-recurse HEAD 2>/dev/null || true)\n\
              if [ \"$ref\" = refs/heads/trunk ]; then echo ran >> '{}'; exit 1; fi\n\
              exit 0\n",
             rollback_event.display()
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&rollback_hook, fs::Permissions::from_mode(0o755)).unwrap();
+        0o755,
+    );
     fixture.run_git(
         &checkout,
         &["config", "core.hooksPath", hooks.to_str().unwrap()],
@@ -7877,9 +7807,9 @@ fn create_reports_attached_head_when_rollback_post_checkout_hook_fails() {
     fs::create_dir(&wrapper_dir).unwrap();
     let switch_status = fixture.root.join("rollback-switch-status");
     let wrapper = wrapper_dir.join("git");
-    fs::write(
+    install_executable(
         &wrapper,
-        format!(
+        &format!(
             "#!/bin/sh\n\
              if [ \"$1\" = switch ]; then\n\
                for arg do if [ \"$arg\" = trunk ]; then '{}' \"$@\"; status=$?; echo \"$status\" > '{}'; exit \"$status\"; fi; done\n\
@@ -7889,9 +7819,8 @@ fn create_reports_attached_head_when_rollback_post_checkout_hook_fails() {
             switch_status.display(),
             real_git.display()
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+        0o755,
+    );
     fixture.path = std::env::join_paths(
         std::iter::once(wrapper_dir).chain(std::env::split_paths(&fixture.path)),
     )
@@ -7979,8 +7908,6 @@ fn create_reports_attached_head_when_rollback_post_checkout_hook_fails() {
 #[cfg(unix)]
 #[test]
 fn create_preserves_staged_and_unstaged_changes_made_by_rejecting_hook() {
-    use std::os::unix::fs::PermissionsExt;
-
     let fixture = Fixture::new();
     let checkout = fixture.root.join("create-hook-edits");
     fixture.create_checkout(&checkout);
@@ -8000,16 +7927,15 @@ fn create_preserves_staged_and_unstaged_changes_made_by_rejecting_hook() {
     let hooks = fixture.root.join("reject-with-edits-hooks");
     fs::create_dir(&hooks).unwrap();
     let hook = hooks.join("pre-commit");
-    fs::write(
+    install_executable(
         &hook,
         "#!/bin/sh\n\
          printf 'hook staged edit\\n' > staged.txt\n\
          git add staged.txt\n\
          printf 'hook unstaged edit\\n' > unstaged.txt\n\
          exit 1\n",
-    )
-    .unwrap();
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        0o755,
+    );
     fixture.run_git(
         &checkout,
         &["config", "core.hooksPath", hooks.to_str().unwrap()],
@@ -8075,8 +8001,6 @@ fn create_preserves_staged_and_unstaged_changes_made_by_rejecting_hook() {
 #[cfg(unix)]
 #[test]
 fn create_does_not_force_rollback_when_rejecting_hook_occupies_original_parent() {
-    use std::os::unix::fs::PermissionsExt;
-
     let fixture = Fixture::new();
     let checkout = fixture.root.join("create-occupied-parent-rollback");
     fixture.create_checkout(&checkout);
@@ -8094,9 +8018,9 @@ fn create_does_not_force_rollback_when_rejecting_hook_occupies_original_parent()
     let hook_dir = fixture.root.join("occupied-parent-hooks");
     fs::create_dir(&hook_dir).unwrap();
     let post_checkout = hook_dir.join("post-checkout");
-    fs::write(
+    install_executable(
         &post_checkout,
-        format!(
+        &format!(
             "#!/bin/sh\n\
              ref=$(git symbolic-ref --quiet --no-recurse HEAD 2>/dev/null || true)\n\
              if [ -z \"$ref\" ] && [ ! -e '{}/occupied' ]; then\n\
@@ -8107,12 +8031,10 @@ fn create_does_not_force_rollback_when_rejecting_hook_occupies_original_parent()
             linked.display(),
             hook_dir.display()
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&post_checkout, fs::Permissions::from_mode(0o755)).unwrap();
+        0o755,
+    );
     let pre_commit = hook_dir.join("pre-commit");
-    fs::write(&pre_commit, "#!/bin/sh\nexit 1\n").unwrap();
-    fs::set_permissions(&pre_commit, fs::Permissions::from_mode(0o755)).unwrap();
+    install_executable(&pre_commit, "#!/bin/sh\nexit 1\n", 0o755);
     fixture.run_git(
         &checkout,
         &["config", "core.hooksPath", hook_dir.to_str().unwrap()],
@@ -8197,8 +8119,6 @@ fn create_help_does_not_require_git() {
 #[cfg(unix)]
 #[test]
 fn create_preview_never_calls_fsmonitor_while_holding_live_index_lock() {
-    use std::os::unix::fs::PermissionsExt;
-
     let fixture = Fixture::new();
     let checkout = fixture.root.join("create-fsmonitor");
     fixture.create_checkout(&checkout);
@@ -8214,27 +8134,29 @@ fn create_preview_never_calls_fsmonitor_while_holding_live_index_lock() {
     let hooks = fixture.root.join("hooks");
     fs::create_dir(&hooks).unwrap();
     let monitor = hooks.join("fsmonitor");
-    fs::write(
+    install_executable(
         &monitor,
-        format!(
+        &format!(
             "#!/bin/sh\n\
              if [ \"$1\" = version ]; then printf 'version 1\\n'; exit 0; fi\n\
              if [ -e '{}/.git/index.lock' ]; then echo fsmonitor-locked >> '{}'; else echo fsmonitor-unlocked >> '{}'; fi\n\
              printf 'token\\0'\n",
-            checkout.display(), event_log.display(), event_log.display()
+            checkout.display(),
+            event_log.display(),
+            event_log.display()
         ),
-    ).unwrap();
-    fs::set_permissions(&monitor, fs::Permissions::from_mode(0o755)).unwrap();
+        0o755,
+    );
     let publication = hooks.join("reference-transaction");
-    fs::write(
+    install_executable(
         &publication,
-        format!(
+        &format!(
             "#!/bin/sh\n\
              if [ \"$1\" = prepared ]; then while read old new ref; do if [ \"$ref\" = refs/heads/preview ]; then printf 'child-prepared:%s:%s:%s\\n' \"$old\" \"$new\" \"$ref\" >> '{}'; fi; done; fi\n",
             event_log.display()
         ),
-    ).unwrap();
-    fs::set_permissions(&publication, fs::Permissions::from_mode(0o755)).unwrap();
+        0o755,
+    );
     fixture.run_git(
         &checkout,
         &["config", "core.fsmonitor", monitor.to_str().unwrap()],
@@ -8469,16 +8391,17 @@ fn create_empty_update_with_absent_index_keeps_it_absent_until_checkout() {
     fs::create_dir(&hooks).unwrap();
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
         let hook = hooks.join("reference-transaction");
-        fs::write(
+        install_executable(
             &hook,
-            format!(
+            &format!(
                 "#!/bin/sh\nif [ \"$1\" = prepared ]; then while read old new ref; do if [ \"$ref\" = refs/heads/preview ]; then test -e '{}/.git/index' && echo present > '{}' || echo absent > '{}'; fi; done; fi\n",
-                checkout.display(), events.display(), events.display()
+                checkout.display(),
+                events.display(),
+                events.display()
             ),
-        ).unwrap();
-        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+            0o755,
+        );
         fixture.run_git(
             &checkout,
             &["config", "core.hooksPath", hooks.to_str().unwrap()],
@@ -8525,8 +8448,6 @@ fn create_empty_update_with_absent_index_keeps_it_absent_until_checkout() {
 #[cfg(unix)]
 #[test]
 fn create_drains_noisy_reference_transaction_hook_and_checks_commit_acknowledgment() {
-    use std::os::unix::fs::PermissionsExt;
-
     let fixture = Fixture::new();
     let checkout = fixture.root.join("create-noisy-ref-hook");
     fixture.create_checkout(&checkout);
@@ -8536,16 +8457,15 @@ fn create_drains_noisy_reference_transaction_hook_and_checks_commit_acknowledgme
     let hooks = fixture.root.join("noisy-ref-hooks");
     fs::create_dir(&hooks).unwrap();
     let hook = hooks.join("reference-transaction");
-    fs::write(
+    install_executable(
         &hook,
         "#!/bin/sh\n\
          if [ \"$1\" = prepared ]; then\n\
            head -c 262144 /dev/zero | tr '\\000' x\n\
            head -c 262144 /dev/zero | tr '\\000' y >&2\n\
          fi\n",
-    )
-    .unwrap();
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        0o755,
+    );
     fixture.run_git(
         &checkout,
         &["config", "core.hooksPath", hooks.to_str().unwrap()],
@@ -8594,8 +8514,6 @@ fn create_drains_noisy_reference_transaction_hook_and_checks_commit_acknowledgme
 #[cfg(unix)]
 #[test]
 fn create_reports_aborted_ref_transaction_without_publishing_or_saving_metadata() {
-    use std::os::unix::fs::PermissionsExt;
-
     let fixture = Fixture::new();
     let checkout = fixture.root.join("create-aborted-ref-transaction");
     fixture.create_checkout(&checkout);
@@ -8605,12 +8523,11 @@ fn create_reports_aborted_ref_transaction_without_publishing_or_saving_metadata(
     let hooks = fixture.root.join("abort-ref-hooks");
     fs::create_dir(&hooks).unwrap();
     let hook = hooks.join("reference-transaction");
-    fs::write(
+    install_executable(
         &hook,
         "#!/bin/sh\nif [ \"$1\" = prepared ]; then exit 1; fi\n",
-    )
-    .unwrap();
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        0o755,
+    );
     fixture.run_git(
         &checkout,
         &["config", "core.hooksPath", hooks.to_str().unwrap()],
@@ -8650,8 +8567,11 @@ fn color_create_keeps_verification_advice_and_observed_refs_plain() {
     let f = repair::setup();
     let oid = repair::git(&f, &["rev-parse", "HEAD"]);
     let hook = f.root.join("repo/.git/hooks/post-checkout");
-    fs::write(&hook, "#!/bin/sh\ngit symbolic-ref HEAD refs/heads/trunk\n").unwrap();
-    fs::set_permissions(hook, fs::Permissions::from_mode(0o755)).unwrap();
+    install_executable(
+        &hook,
+        "#!/bin/sh\ngit symbolic-ref HEAD refs/heads/trunk\n",
+        0o755,
+    );
 
     let error = f.terminal_error(&["create", "topic", "--no-interactive"]);
 
@@ -8741,8 +8661,6 @@ fi"#,
 #[cfg(unix)]
 #[test]
 fn create_all_installs_an_empty_candidate_from_an_absent_live_index_before_publish() {
-    use std::os::unix::fs::PermissionsExt;
-
     let fixture = Fixture::new();
     let checkout = fixture.root.join("create-absent-index-present-candidate");
     fixture.create_checkout(&checkout);
@@ -8757,9 +8675,9 @@ fn create_all_installs_an_empty_candidate_from_an_absent_live_index_before_publi
     let event = fixture.root.join("absent-index-event");
     let index = checkout.join(".git/index");
     let hook = hook_dir.join("reference-transaction");
-    fs::write(
+    install_executable(
         &hook,
-        format!(
+        &format!(
             "#!/bin/sh\n\
              if [ \"$1\" = prepared ]; then\n\
                while read old new ref; do\n\
@@ -8773,9 +8691,8 @@ fn create_all_installs_an_empty_candidate_from_an_absent_live_index_before_publi
             event.display(),
             event.display()
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        0o755,
+    );
     fixture.run_git(
         &checkout,
         &["config", "core.hooksPath", hook_dir.to_str().unwrap()],
@@ -8859,8 +8776,6 @@ fn create_no_message_all_uses_exact_staged_result_when_worktree_matches_head() {
 #[cfg(unix)]
 #[test]
 fn create_preserves_detached_commit_when_child_ref_is_won_late() {
-    use std::os::unix::fs::PermissionsExt;
-
     let fixture = Fixture::new();
     let checkout = fixture.root.join("create-late-ref-winner");
     fixture.create_checkout(&checkout);
@@ -8876,15 +8791,14 @@ fn create_preserves_detached_commit_when_child_ref_is_won_late() {
     let hooks = fixture.root.join("late-hooks");
     fs::create_dir(&hooks).unwrap();
     let post_commit = hooks.join("post-commit");
-    fs::write(
+    install_executable(
         &post_commit,
-        format!(
+        &format!(
             "#!/bin/sh\ngit branch feature '{}'\n",
             String::from_utf8_lossy(&parent).trim()
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&post_commit, fs::Permissions::from_mode(0o755)).unwrap();
+        0o755,
+    );
     fixture.run_git(
         &checkout,
         &["config", "core.hooksPath", hooks.to_str().unwrap()],
@@ -8934,8 +8848,6 @@ fn create_preserves_detached_commit_when_child_ref_is_won_late() {
 #[cfg(unix)]
 #[test]
 fn create_preserves_late_dangling_child_and_same_oid_symbolic_source_winners() {
-    use std::os::unix::fs::PermissionsExt;
-
     for mutation in ["dangling-child", "symbolic-source"] {
         let fixture = Fixture::new();
         let checkout = fixture.root.join(format!("create-late-{mutation}"));
@@ -8960,8 +8872,7 @@ fn create_preserves_late_dangling_child_and_same_oid_symbolic_source_winners() {
              git update-ref -d refs/heads/trunk || exit 1\n\
              git symbolic-ref refs/heads/trunk refs/heads/alternate\n"
         };
-        fs::write(&hook, script).unwrap();
-        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        install_executable(&hook, script, 0o755);
         fixture.run_git(
             &checkout,
             &["config", "core.hooksPath", hooks.to_str().unwrap()],
@@ -9058,8 +8969,6 @@ fn create_preserves_late_dangling_child_and_same_oid_symbolic_source_winners() {
 #[cfg(unix)]
 #[test]
 fn create_keeps_published_branch_and_metadata_winner_after_post_checkout_race() {
-    use std::os::unix::fs::PermissionsExt;
-
     let fixture = Fixture::new();
     let checkout = fixture.root.join("create-metadata-winner");
     fixture.create_checkout(&checkout);
@@ -9069,16 +8978,16 @@ fn create_keeps_published_branch_and_metadata_winner_after_post_checkout_race() 
     fs::create_dir(&hooks).unwrap();
     let hook = hooks.join("post-checkout");
     let winner = b"metadata winner bytes\n";
-    fs::write(
+    install_executable(
         &hook,
-        format!(
+        &format!(
             "#!/bin/sh\n\
              ref=$(git symbolic-ref --quiet --no-recurse HEAD 2>/dev/null || true)\n\
              if [ \"$ref\" = refs/heads/feature ]; then printf 'metadata winner bytes\\n' > '{}'; fi\n",
             metadata.display()
         ),
-    ).unwrap();
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        0o755,
+    );
     fixture.run_git(
         &checkout,
         &["config", "core.hooksPath", hooks.to_str().unwrap()],
@@ -9113,8 +9022,6 @@ fn create_keeps_published_branch_and_metadata_winner_after_post_checkout_race() 
 #[cfg(unix)]
 #[test]
 fn create_preserves_metadata_winner_after_real_commit_and_checkout() {
-    use std::os::unix::fs::PermissionsExt;
-
     let fixture = Fixture::new();
     let checkout = fixture.root.join("create-committed-metadata-winner");
     fixture.create_checkout(&checkout);
@@ -9132,16 +9039,15 @@ fn create_preserves_metadata_winner_after_real_commit_and_checkout() {
     let hooks = fixture.root.join("committed-metadata-hooks");
     fs::create_dir(&hooks).unwrap();
     let hook = hooks.join("post-checkout");
-    fs::write(
+    install_executable(
         &hook,
-        format!(
+        &format!(
             "#!/bin/sh\n\
              if [ \"$(git symbolic-ref --quiet --no-recurse HEAD 2>/dev/null || true)\" = refs/heads/feature ]; then printf 'external metadata winner\\n' > '{}'; fi\n",
             metadata.display()
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        0o755,
+    );
     fixture.run_git(
         &checkout,
         &["config", "core.hooksPath", hooks.to_str().unwrap()],
@@ -9346,8 +9252,6 @@ fn assert_create_rejects_stale_graph(should_wait_for_temp: bool) {
 #[cfg(unix)]
 #[test]
 fn create_failed_detach_post_checkout_hook_safely_reattaches() {
-    use std::os::unix::fs::PermissionsExt;
-
     let fixture = Fixture::new();
     let checkout = fixture.root.join("create-failed-detach");
     fixture.create_checkout(&checkout);
@@ -9363,12 +9267,11 @@ fn create_failed_detach_post_checkout_hook_safely_reattaches() {
     let hooks = fixture.root.join("detach-hooks");
     fs::create_dir(&hooks).unwrap();
     let hook = hooks.join("post-checkout");
-    fs::write(
+    install_executable(
         &hook,
         "#!/bin/sh\ngit symbolic-ref --quiet HEAD >/dev/null 2>&1 || exit 1\n",
-    )
-    .unwrap();
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        0o755,
+    );
     fixture.run_git(
         &checkout,
         &["config", "core.hooksPath", hooks.to_str().unwrap()],
@@ -10530,8 +10433,6 @@ fn create_refuses_existing_metadata_lock_before_branch_or_index_changes() {
 #[cfg(unix)]
 #[test]
 fn create_no_message_preview_runs_one_staging_add_process() {
-    use std::os::unix::fs::PermissionsExt;
-
     let mut fixture = Fixture::new();
     let checkout = fixture.root.join("create-one-add");
     fixture.create_checkout(&checkout);
@@ -10550,16 +10451,17 @@ fn create_no_message_preview_runs_one_staging_add_process() {
     fs::create_dir(&wrapper_dir).unwrap();
     let add_log = fixture.root.join("add-count");
     let wrapper = wrapper_dir.join("git");
-    fs::write(
+    install_executable(
         &wrapper,
-        format!(
+        &format!(
             "#!/bin/sh\n\
              case \"$GIT_INDEX_FILE\" in *'.butter-create-'*) for arg do if [ \"$arg\" = add ]; then echo add >> '{}'; break; fi; done;; esac\n\
              exec '{}' \"$@\"\n",
-            add_log.display(), original_path.display()
+            add_log.display(),
+            original_path.display()
         ),
-    ).unwrap();
-    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+        0o755,
+    );
     fixture.path = std::env::join_paths(
         std::iter::once(wrapper_dir).chain(std::env::split_paths(&fixture.path)),
     )
@@ -10581,8 +10483,6 @@ fn create_no_message_preview_runs_one_staging_add_process() {
 #[cfg(unix)]
 #[test]
 fn create_preserves_independent_live_index_winner_during_alternate_preview() {
-    use std::os::unix::fs::PermissionsExt;
-
     let mut fixture = Fixture::new();
     let checkout = fixture.root.join("create-live-index-winner");
     fixture.create_checkout(&checkout);
@@ -10613,9 +10513,9 @@ fn create_preserves_independent_live_index_winner_during_alternate_preview() {
     let wrapper_dir = fixture.root.join("live-winner-wrapper");
     fs::create_dir(&wrapper_dir).unwrap();
     let wrapper = wrapper_dir.join("git");
-    fs::write(
+    install_executable(
         &wrapper,
-        format!(
+        &format!(
             "#!/bin/sh\n\
              case \"${{GIT_INDEX_FILE-}}\" in *'.butter-create-'*)\n\
                for arg do\n\
@@ -10654,9 +10554,8 @@ fn create_preserves_independent_live_index_winner_during_alternate_preview() {
             checkout.display(),
             real_git.display()
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+        0o755,
+    );
     fixture.path = std::env::join_paths(
         std::iter::once(wrapper_dir).chain(std::env::split_paths(&fixture.path)),
     )
@@ -10733,10 +10632,7 @@ fn create_preserves_independent_live_index_winner_during_alternate_preview() {
 #[cfg(unix)]
 #[test]
 fn create_no_message_preview_installs_one_real_clean_filter_result() {
-    use std::{
-        os::unix::fs::PermissionsExt,
-        time::{Duration, UNIX_EPOCH},
-    };
+    use std::time::{Duration, UNIX_EPOCH};
 
     let mut fixture = Fixture::new();
     let checkout = fixture.root.join("create-filter-preview");
@@ -10762,16 +10658,15 @@ fn create_no_message_preview_installs_one_real_clean_filter_result() {
     fs::write(&stage_filter_calls, "").unwrap();
     fs::write(&add_count, "0\n").unwrap();
     fs::write(&add_processes, "").unwrap();
-    fs::write(
+    install_executable(
         &clean_filter,
         "#!/bin/sh\n\
          number=$1\n\
          log=$2\n\
          printf '%s\\n' \"$number\" >> \"$log\"\n\
          if [ \"$number\" = 1 ]; then cat; else cat >/dev/null; printf 'clean-pass-%s\\n' \"$number\"; fi\n",
-    )
-    .unwrap();
-    fs::set_permissions(&clean_filter, fs::Permissions::from_mode(0o755)).unwrap();
+        0o755,
+    );
 
     let controls = [
         fixture.root.join("filter-control-one"),
@@ -10823,9 +10718,9 @@ fn create_no_message_preview_installs_one_real_clean_filter_result() {
     let wrapper_dir = fixture.root.join("filter-git-wrapper");
     fs::create_dir(&wrapper_dir).unwrap();
     let wrapper = wrapper_dir.join("git");
-    fs::write(
+    install_executable(
         &wrapper,
-        format!(
+        &format!(
             "#!/bin/sh\n\
              for arg do\n\
                if [ \"$arg\" = add ]; then\n\
@@ -10850,9 +10745,8 @@ fn create_no_message_preview_installs_one_real_clean_filter_result() {
             candidate_oid.display(),
             real_git.display()
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+        0o755,
+    );
     fixture.path = std::env::join_paths(
         std::iter::once(wrapper_dir).chain(std::env::split_paths(&fixture.path)),
     )
@@ -10904,9 +10798,9 @@ fn create_no_message_preview_installs_one_real_clean_filter_result() {
     fs::create_dir(&hooks).unwrap();
     let prepared_event = fixture.root.join("filter-prepared-result");
     let reference_hook = hooks.join("reference-transaction");
-    fs::write(
+    install_executable(
         &reference_hook,
-        format!(
+        &format!(
             "#!/bin/sh\n\
              if [ \"$1\" = prepared ]; then\n\
                while read old new ref; do\n\
@@ -10922,9 +10816,8 @@ fn create_no_message_preview_installs_one_real_clean_filter_result() {
             candidate_oid.display(),
             prepared_event.display()
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&reference_hook, fs::Permissions::from_mode(0o755)).unwrap();
+        0o755,
+    );
     fixture.run_git(
         &checkout,
         &["config", "core.hooksPath", hooks.to_str().unwrap()],
