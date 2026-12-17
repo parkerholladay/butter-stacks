@@ -110,14 +110,12 @@ fn refreshes_only_the_selected_stack_after_native_autosquash() {
             );
             assert!(!rows.contains(&format!("work on {branch}")));
         }
-        for (affected, target) in [("tip, middle", "tip"), ("other-tip", "other-tip")] {
-            let advice = format!("cutoff for {affected}; run bs track --refresh '{target}'");
-            assert!(
-                errors.lines().any(|line| line.ends_with(&advice)),
-                "{errors}"
-            );
-        }
-        assert_eq!(errors.matches("bs track --refresh").count(), 2);
+        assert!(
+            errors.contains("  - tip\n  - middle\nRun bs track --refresh 'tip'"),
+            "{errors}"
+        );
+        assert!(errors.contains("  - other-tip\nInspect"), "{errors}");
+        assert_eq!(errors.matches("bs track --refresh").count(), 1);
         if args.len() == 2 {
             assert!(rows.contains("work on healthy"));
             assert!(rows.contains("work on base"));
@@ -153,7 +151,9 @@ fn refreshes_only_the_selected_stack_after_native_autosquash() {
         fs::read_to_string(repo.join("untracked")).unwrap(),
         "untouched"
     );
-    assert_eq!(reject(&f, &["ls"]).matches("bs track --refresh").count(), 1);
+    let error = reject(&f, &["ls"]);
+    assert!(error.contains("  - other-tip\nInspect"));
+    assert!(!error.contains("bs track --refresh"));
 
     git(&f, &["branch", "-f", "other-tip", "other"]);
     assert!(bs(&f, &["ls"]).contains("middle"));

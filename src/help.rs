@@ -111,7 +111,13 @@ history to keep their relationships, or deliberately untrack leaves first.",
                 name: "ls",
                 arguments: &["[--long]"],
                 purpose: "List tracked stacks as a tree.",
-                details: "The default view is compact. --long includes commit details.",
+                details:
+                    "The default view is compact. --long includes commit details for known ranges.
+Missing branches and stale cutoffs produce diagnostics and a nonzero exit.
+
+Listing never changes tracking. Restore missing branches from verified Git
+history or, if no live descendants remain, preview cleanup with
+bs untrack --missing --dry-run.",
                 examples: "bs ls\n  bs ls --long",
             },
             Command {

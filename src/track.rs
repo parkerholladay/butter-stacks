@@ -188,6 +188,10 @@ pub(super) fn parse_args(args: &[String]) -> GitResult<ParsedArgs> {
     })
 }
 
+pub(super) fn can_refresh(state: &StackState, inspection: &Inspection, branch: &str) -> bool {
+    build_repair(&inspection.tips[branch], &[], state, inspection).is_ok()
+}
+
 fn build_repair(
     target: &BranchTip,
     parents: &[String],
