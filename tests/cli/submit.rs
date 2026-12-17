@@ -2,7 +2,9 @@ use super::{Fixture, PermissionsExt, fs};
 use serde_json::{Value, json};
 
 const GH: &str = r#"#!/usr/bin/env python3
-import json, os, sys
+import json, os, subprocess, sys
+def remote_tip(branch):
+    return subprocess.check_output(['git','--git-dir=../remote','rev-parse','refs/heads/'+branch], text=True).strip()
 args = sys.argv[1:]
 assert args[:3] == ['api', '--hostname', 'github.com']
 assert os.environ['GH_PROMPT_DISABLED'] == '1'
@@ -26,6 +28,9 @@ if method == 'GET':
     if route == ['pulls']:
         assert fields['state'] == 'all' and fields['head'].startswith('team:')
         result = [p for p in prs if p['head']['ref'] == fields['head'][5:]]
+        for pr in result:
+            if pr['state']=='open':
+                pr['head']['sha'] = None if state.get('missing_sha') else remote_tip(pr['head']['ref'])
     else:
         assert route[0]=='issues' and route[2]=='comments'
         result = [c for c in comments if c['pr']==int(route[1])]
@@ -33,7 +38,7 @@ elif route[0]=='pulls':
     if method == 'POST':
         assert set(fields)=={'title','base','head'}
         result = dict(number=len(prs)+1, title=fields['title'], body='human description',
-            head=dict(ref=fields['head'],repo=dict(full_name='team/example'),sha='abc'),
+            head=dict(ref=fields['head'],repo=dict(full_name='team/example'),sha=remote_tip(fields['head'])),
             base=dict(ref=fields['base']),state='open')
         prs.append(result)
         if result['number'] == 3 and state.get('edit_during_expansion'):
@@ -144,6 +149,104 @@ fn setup_fork() -> Fixture {
     f
 }
 
+fn submit_output(f: &Fixture, width: Option<u16>, term: &str, args: &[&str]) -> String {
+    let mut cmd = if let Some(width) = width {
+        let mut python = std::process::Command::new("python3");
+        python
+            .args([
+                "-c",
+                r#"
+import errno, fcntl, os, struct, subprocess, sys, termios, tty
+master, slave = os.openpty()
+tty.setraw(slave)
+fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 24, int(sys.argv[1]), 0, 0))
+child = subprocess.Popen(sys.argv[2:], stdout=slave)
+os.close(slave)
+try:
+    while data := os.read(master, 4096):
+        sys.stdout.buffer.write(data)
+except OSError as error:
+    if error.errno != errno.EIO:
+        raise
+sys.exit(child.wait())
+"#,
+            ])
+            .arg(width.to_string())
+            .arg(env!("CARGO_BIN_EXE_bs"));
+        python
+    } else {
+        std::process::Command::new(env!("CARGO_BIN_EXE_bs"))
+    };
+    cmd.env_clear()
+        .current_dir(f.root.join("repo"))
+        .env("PATH", &f.path)
+        .env("HOME", &f.home)
+        .env("TMPDIR", &f.root)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("TERM", term);
+    if term == "dumb" || width.is_none() {
+        cmd.env("FORCE_HYPERLINK", "1");
+    }
+    let out = cmd.arg("submit").args(args).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn links_only_known_numbers_and_fits_terminal_cells() {
+    let f = setup();
+    git(&f, &["switch", "trunk"]);
+    run(
+        &f,
+        &["create", "界e\u{301}-middle-end", "--no-interactive"],
+        true,
+    );
+    git(&f, &["commit", "--allow-empty", "-m", "New layer"]);
+    let link = "\x1b]8;;https://github.com/team/example/pull/1\x1b\\#1\x1b]8;;\x1b\\";
+
+    let new = submit_output(&f, Some(80), "xterm-kitty", &["--dry-run"]);
+    let published = submit_output(&f, Some(21), "xterm-kitty", &[]);
+    let preview = submit_output(&f, Some(24), "xterm-kitty", &["--dry-run"]);
+
+    assert_eq!(
+        new,
+        "Dry run (no writes): push to origin\n界e\u{301}-middle-end: (created)\n"
+    );
+    assert_eq!(published, format!("界e\u{301}…end: {link} (created)\n"));
+    assert_eq!(
+        preview,
+        format!("Dry run: origin\n界e\u{301}…end: {link} (up to date)\n")
+    );
+}
+
+#[test]
+fn keeps_plain_terminal_numbers_and_unabridged_pipes_even_when_forced() {
+    let f = setup();
+    git(&f, &["switch", "a"]);
+
+    let pipe = submit_output(&f, None, "xterm-kitty", &[]);
+    let preview = submit_output(&f, None, "xterm-kitty", &["--dry-run"]);
+    let unknown = submit_output(&f, Some(0), "xterm", &["--dry-run"]);
+    let tiny = submit_output(&f, Some(1), "dumb", &[]);
+
+    assert_eq!(
+        pipe,
+        "a: https://github.com/team/example/pull/1 (created)\n"
+    );
+    assert_eq!(
+        preview,
+        "Dry run (no writes): push to origin\na: #1 (up to date)\n"
+    );
+    assert_eq!(unknown, preview);
+    assert_eq!(tiny, "…: #1 (up to date)\n");
+}
+
 #[test]
 fn fork_d_publishes_both_arms_from_root_and_protects_tree_comments() {
     let f = setup_fork();
@@ -205,10 +308,13 @@ fn fork_d_reads_sibling_context_without_publishing_it_from_an_arm() {
     let preview = run(&f, &["submit", "--stack", "--dry-run"], true);
     let log = calls(&f);
 
-    assert!(
-        preview.contains("- #1 ← current\n  - #2\n  - #?\n    - #?"),
-        "{preview}"
+    assert_eq!(
+        preview,
+        "Dry run (no writes): push to origin\na: #1 (up to date)\nb: (created)\nc: (created)\n"
     );
+    assert!(log.contains("'head': 'team:arm'"));
+    assert!(log.contains("GET repos/team/example/issues/1/comments"));
+    assert!(!log.contains("issues/2/"));
     assert!(!log.contains("git push") && !log.contains("POST") && !log.contains("PATCH"));
     assert_eq!(state(&f), before);
 
@@ -256,16 +362,10 @@ fn previews_then_publishes_only_through_current_without_touching_local_work() {
     let preview = run(&f, &["submit", "--dry-run"], true);
     let log = calls(&f);
 
-    for action in [
-        "push",
-        "a -> trunk",
-        "b -> a",
-        "create PR",
-        "create comment",
-        "#?",
-    ] {
-        assert!(preview.contains(action), "{preview}");
-    }
+    assert_eq!(
+        preview,
+        "Dry run (no writes): push to origin\na: (created)\nb: (created)\n"
+    );
     assert!(!log.lines().any(|l| {
         ["POST", "PATCH", "git push", "git fetch"]
             .iter()
@@ -280,7 +380,10 @@ fn previews_then_publishes_only_through_current_without_touching_local_work() {
     let data = state(&f);
     let log = calls(&f);
 
-    assert!(output.contains("https://github.com/team/example/pull/2"));
+    assert_eq!(
+        output,
+        "a: https://github.com/team/example/pull/1 (created)\nb: https://github.com/team/example/pull/2 (created)\n"
+    );
     assert!(log.find("GET ").unwrap() < log.find("git push").unwrap());
     assert!(!log.contains("git fetch"));
     assert!(log.contains("--force-if-includes") && log.contains("--force-with-lease=refs/heads/a"));
@@ -294,6 +397,7 @@ fn previews_then_publishes_only_through_current_without_touching_local_work() {
     );
     assert_eq!(data["prs"][0]["title"], "Add a");
     assert_eq!(data["prs"][0]["base"]["ref"], "trunk");
+    assert_eq!(data["prs"][1]["title"], "Add b");
     assert_eq!(data["prs"][1]["base"]["ref"], "a");
     assert_eq!(data["comments"].as_array().unwrap().len(), 2);
     assert!(
@@ -313,7 +417,8 @@ fn retries_partial_publication_retargets_expands_and_keeps_open_descendants() {
 
     let error = run(&f, &["submit"], false);
 
-    assert!(error.contains("comment") && error.contains("bs submit"));
+    assert!(error.contains("b: https://github.com/team/example/pull/2 (created)"));
+    assert!(error.contains("writing comment for #2") && error.contains("bs submit"));
     let mut data = state(&f);
     assert_eq!(data["comments"].as_array().unwrap().len(), 1);
     data["fail"] = Value::Null;
@@ -328,8 +433,11 @@ fn retries_partial_publication_retargets_expands_and_keeps_open_descendants() {
     let preview = run(&f, &["submit", "--stack", "--dry-run"], true);
     let log = calls(&f);
 
-    assert!(preview.contains("retarget PR #2 to a"));
-    assert!(preview.contains("update comment for a"));
+    assert_eq!(
+        preview,
+        "Dry run (no writes): push to origin\na: #1 (up to date)\nb: #2 (retargeted)\nc: (created)\n"
+    );
+    assert!(log.contains("GET repos/team/example/issues/2/comments"));
     assert_eq!(state(&f), data);
     assert!(!log.lines().any(|line| {
         ["POST", "PATCH", "git push", "git fetch"]
@@ -337,9 +445,13 @@ fn retries_partial_publication_retargets_expands_and_keeps_open_descendants() {
             .any(|prefix| line.starts_with(prefix))
     }));
 
-    run(&f, &["submit", "--stack"], true);
+    let output = run(&f, &["submit", "--stack"], true);
     let data = state(&f);
 
+    assert_eq!(
+        output,
+        "a: https://github.com/team/example/pull/1 (up to date)\nb: https://github.com/team/example/pull/2 (retargeted)\nc: https://github.com/team/example/pull/3 (created)\n"
+    );
     assert_eq!(data["prs"][1]["base"]["ref"], "a");
     assert_eq!(data["prs"][1]["body"], "human description");
     assert_eq!(data["prs"].as_array().unwrap().len(), 3);
@@ -404,6 +516,10 @@ fn refuses_edited_foreign_and_duplicate_navigation_comments() {
         }
         save(&f, &data);
 
+        calls(&f);
+        let preview = run(&f, &["submit", "--dry-run"], false);
+        assert!(preview.contains("conflicting Butter comment on #1"));
+        assert!(!calls(&f).contains("git push"));
         let error = run(&f, &["submit"], false);
 
         assert!(error.contains("comment"));
@@ -457,6 +573,11 @@ fn uses_configured_upstream_and_rejects_unsafe_targets() {
     git(&f, &["push", "source", "trunk:main"]);
     calls(&f);
 
+    let preview = run(&f, &["submit", "--dry-run"], true);
+    assert_eq!(
+        preview,
+        "Dry run (no writes): push to source\na: (created)\nb: (created)\n"
+    );
     run(&f, &["submit"], true);
 
     assert_eq!(state(&f)["prs"][0]["base"]["ref"], "main");
@@ -495,9 +616,22 @@ fn accepts_restack_but_rejects_external_updates_even_after_background_fetch() {
     git(&f, &["switch", "b"]);
     assert!(run(&f, &["submit"], false).contains("restack"));
     run(&f, &["restack"], true);
+    let mut data = state(&f);
+    data["prs"][1]["base"]["ref"] = json!("trunk");
+    save(&f, &data);
 
-    run(&f, &["submit"], true);
+    let preview = run(&f, &["submit", "--dry-run"], true);
+    let output = run(&f, &["submit"], true);
 
+    assert_eq!(
+        preview,
+        "Dry run (no writes): push to origin\na: #1 (updated)\nb: #2 (updated, retargeted)\n"
+    );
+    assert_eq!(
+        output,
+        "a: https://github.com/team/example/pull/1 (updated)\nb: https://github.com/team/example/pull/2 (updated, retargeted)\n"
+    );
+    assert_eq!(state(&f)["prs"][1]["base"]["ref"], "a");
     assert_eq!(
         git(&f, &["rev-parse", "b"]),
         git(&f, &["rev-parse", "origin/b"])
@@ -512,6 +646,8 @@ fn accepts_restack_but_rejects_external_updates_even_after_background_fetch() {
 
         let error = run(&f, &["submit"], false);
 
+        assert!(error.contains("a: https://github.com/team/example/pull/1 (up to date)"));
+        assert!(!error.contains("/pull/2"));
         assert!(
             error.contains("push") && error.contains("bs submit"),
             "{error}"
@@ -522,6 +658,45 @@ fn accepts_restack_but_rejects_external_updates_even_after_background_fetch() {
             git(&f, &["rev-parse", "c"])
         );
     }
+}
+
+#[test]
+fn reports_completed_push_but_not_pr_success_when_retarget_fails() {
+    let f = setup();
+    run(&f, &["submit"], true);
+    let mut data = state(&f);
+    data["prs"][1]["base"]["ref"] = json!("trunk");
+    data["fail"] = json!("PATCH repos/team/example/pulls/2");
+    save(&f, &data);
+
+    let error = run(&f, &["submit"], false);
+
+    assert!(error.contains("a: https://github.com/team/example/pull/1 (up to date)"));
+    assert!(!error.contains("/pull/2"));
+    assert!(error.contains("pushed b") && error.contains("retargeting #2 to a"));
+    assert!(error.contains("rerun `bs submit`"));
+}
+
+#[test]
+fn avoids_claiming_head_changes_without_a_pr_sha() {
+    let f = setup();
+    run(&f, &["submit"], true);
+    let mut data = state(&f);
+    data["missing_sha"] = json!(true);
+    data["prs"][1]["base"]["ref"] = json!("trunk");
+    save(&f, &data);
+
+    let preview = run(&f, &["submit", "--dry-run"], true);
+    let output = run(&f, &["submit"], true);
+
+    assert_eq!(
+        preview,
+        "Dry run (no writes): push to origin\na: #1 (head unknown)\nb: #2 (retargeted)\n"
+    );
+    assert_eq!(
+        output,
+        "a: https://github.com/team/example/pull/1 (head unknown)\nb: https://github.com/team/example/pull/2 (retargeted)\n"
+    );
 }
 
 #[test]

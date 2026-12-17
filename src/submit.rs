@@ -8,6 +8,7 @@ use github::{Entry, Github};
 use std::collections::HashMap;
 
 mod github;
+mod output;
 
 type Result<T> = std::result::Result<T, String>;
 const USAGE: &str = "Usage: bs submit [--stack] [--dry-run]
@@ -46,8 +47,11 @@ struct Layer<'a> {
 
 enum PullAction {
     Create(String),
-    Retarget(u64),
-    Keep(u64),
+    Existing {
+        number: u64,
+        retarget: bool,
+        head_changed: Option<bool>,
+    },
 }
 
 fn submit(include_descendants: bool, preview: bool) -> Result<()> {
@@ -78,29 +82,30 @@ fn submit(include_descendants: bool, preview: bool) -> Result<()> {
         &upstream.base,
         &gh,
     )?;
+    let output = output::Output::stdout(preview);
     if preview {
-        println!("Dry run (no writes):");
+        println!("{}", output.header(&upstream.remote));
     }
     for layer in &layers {
-        entries[layer.index].number = layer.publish(&gh, &upstream.remote, preview)?;
+        let entry = &mut entries[layer.index];
+        if !preview {
+            entry.number = Some(layer.publish(&gh, &upstream.remote)?);
+        }
+        println!("{}", output.result(layer, gh.repo, entry.number));
     }
     for layer in &layers {
-        let body = github::navigation(&entries, layer.index);
-        let number = entries[layer.index].number;
-        let existing = match number {
-            Some(number) => gh.find_comment(number)?,
-            None => None,
+        let Some(number) = entries[layer.index].number else {
+            continue;
         };
-        let action = match &existing {
-            Some(comment) if comment.body == body => "keep",
-            Some(_) => "update",
-            None => "create",
-        };
-        println!("{action} comment for {}", layer.head);
+        let existing = gh
+            .find_comment(number)
+            .map_err(|e| format!("checking comments for {} (#{number}): {e}", layer.head))?;
         if preview {
-            println!("{body}");
-        } else if action != "keep" {
-            gh.write_comment(number.unwrap(), existing.as_ref(), &body)?;
+            continue;
+        }
+        let body = github::navigation(&entries, layer.index);
+        if existing.as_ref().is_none_or(|comment| comment.body != body) {
+            gh.write_comment(number, existing.as_ref(), &body)?;
         }
     }
     Ok(())
@@ -181,8 +186,11 @@ fn prepare<'a>(
             short(&edge.parent)
         };
         let action = match pr {
-            Some(pr) if pr.base != base => PullAction::Retarget(pr.number),
-            Some(pr) => PullAction::Keep(pr.number),
+            Some(pr) => PullAction::Existing {
+                number: pr.number,
+                retarget: pr.base != base,
+                head_changed: pr.head_changed,
+            },
             None => {
                 let title = run_git(&["show", "-s", "--format=%s", tip, "--"])?;
                 if title.trim().is_empty() {
@@ -203,35 +211,45 @@ fn prepare<'a>(
     Ok((layers, entries))
 }
 
-impl Layer<'_> {
-    fn publish(&self, gh: &Github, remote: &str, preview: bool) -> Result<Option<u64>> {
-        let Layer { head, base, .. } = self;
-        println!("push {head} to {remote}; {head} -> {base}");
-        if !preview {
-            push(remote, head)?;
+impl PullAction {
+    fn status(&self) -> &'static str {
+        match self {
+            Self::Create(_) => "created",
+            Self::Existing {
+                retarget,
+                head_changed,
+                ..
+            } => match (head_changed, retarget) {
+                (Some(true), true) => "updated, retargeted",
+                (_, true) => "retargeted",
+                (Some(true), false) => "updated",
+                (Some(false), false) => "up to date",
+                (None, false) => "head unknown",
+            },
         }
+    }
+}
+
+impl Layer<'_> {
+    fn publish(&self, gh: &Github, remote: &str) -> Result<u64> {
+        let Layer { head, base, .. } = self;
+        push(remote, head)?;
         let number = match &self.action {
-            PullAction::Create(title) => {
-                println!("create PR for {head}: {title}");
-                if preview {
-                    return Ok(None);
+            PullAction::Create(title) => gh
+                .create_pr(head, base, title)
+                .map_err(|e| format!("pushed {head}; creating PR against {base}: {e}"))?,
+            PullAction::Existing {
+                number, retarget, ..
+            } => {
+                if *retarget {
+                    gh.retarget(*number, base).map_err(|e| {
+                        format!("pushed {head}; retargeting #{number} to {base}: {e}")
+                    })?;
                 }
-                gh.create_pr(head, base, title)?
-            }
-            PullAction::Retarget(n) => {
-                println!("retarget PR #{n} to {base}");
-                if !preview {
-                    gh.retarget(*n, base)?;
-                }
-                *n
-            }
-            PullAction::Keep(n) => {
-                println!("keep PR #{n}");
-                *n
+                *number
             }
         };
-        println!("https://github.com/{}/pull/{number}", gh.repo);
-        Ok(Some(number))
+        Ok(number)
     }
 }
 

@@ -10,6 +10,7 @@ pub(super) struct Github<'a> {
 pub(super) struct Pull {
     pub number: u64,
     pub base: String,
+    pub head_changed: Option<bool>,
 }
 
 pub(super) struct Comment {
@@ -94,6 +95,10 @@ impl<'a> Github<'a> {
                     open = Some(Pull {
                         number: id(&pr["number"])?,
                         base: pr["base"]["ref"].as_str().ok_or(&invalid)?.to_owned(),
+                        head_changed: tip.zip(source["sha"].as_str()).and_then(|(tip, sha)| {
+                            (sha.len() == tip.len() && sha.bytes().all(|b| b.is_ascii_hexdigit()))
+                                .then(|| !tip.eq_ignore_ascii_case(sha))
+                        }),
                     });
                 }
                 Some("open") => {
@@ -121,8 +126,7 @@ impl<'a> Github<'a> {
             "POST",
             &format!("repos/{}/pulls", self.repo),
             &[("head", head), ("base", base), ("title", title)],
-        )
-        .map_err(|e| format!("creating PR for {head}: {e}"))?;
+        )?;
         id(&response["number"])
     }
 
