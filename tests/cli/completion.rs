@@ -788,7 +788,7 @@ fn loads_zsh_completions_and_tracks_live_refs() {
 
 #[test]
 fn completes_move_names_in_both_orders_without_suggesting_cycles() {
-    use super::repair::{add_layer, git, setup};
+    use super::harness::{add_layer, git, setup};
     let f = setup();
     add_layer(&f, "api", "trunk");
     add_layer(&f, "web", "api");
@@ -823,7 +823,7 @@ fn completes_move_names_in_both_orders_without_suggesting_cycles() {
 
 #[test]
 fn completes_switch_only_for_live_tracked_branches_and_trunk() {
-    use super::repair::{add_layer, git, setup};
+    use super::harness::{add_layer, git, setup};
     let f = setup();
     let repo = f.root.join("repo");
     add_layer(&f, "parent", "trunk");
@@ -860,7 +860,7 @@ fn completes_switch_only_for_live_tracked_branches_and_trunk() {
 
 #[test]
 fn completes_untrack_only_for_available_live_leaves() {
-    use super::repair::{add_layer, git, setup};
+    use super::harness::{add_layer, git, setup};
     let f = setup();
     let repo = f.root.join("repo");
     add_layer(&f, "parent", "trunk");

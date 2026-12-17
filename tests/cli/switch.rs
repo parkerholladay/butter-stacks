@@ -1,6 +1,6 @@
 use super::{
     Fixture, fs, get_navigation_snapshot,
-    repair::{add_layer, bs, git, reject, setup},
+    harness::{add_layer, bs, git, reject_without_changes, setup},
 };
 
 fn current(f: &Fixture) -> String {
@@ -65,11 +65,11 @@ fn refuses_noninteractive_picker_untracked_filter_unknown_missing_and_detached()
     git(&f, &["update-ref", "refs/remotes/origin/gone", "HEAD"]);
 
     for args in [&["switch"][..], &["switch", "--no-interactive"]] {
-        assert!(reject(&f, args).contains("bs switch <branch>"));
+        assert!(reject_without_changes(&f, args).contains("bs switch <branch>"));
     }
-    assert!(reject(&f, &["switch", "--stack"]).contains("tracked"));
+    assert!(reject_without_changes(&f, &["switch", "--stack"]).contains("tracked"));
     for name in ["outside", "refs/heads/trunk", "unknown", "gone", "HEAD"] {
-        assert!(reject(&f, &["switch", name]).contains("bs ls"));
+        assert!(reject_without_changes(&f, &["switch", name]).contains("bs ls"));
     }
     git(&f, &["switch", "--detach"]);
     let out = f.run_butter(&f.root.join("repo"), &["switch", "trunk"]);
@@ -89,11 +89,11 @@ fn preserves_conflicting_edits_and_points_to_occupied_worktrees() {
     git(&f, &["commit", "-m", "saved"]);
     fs::write(&file, "dirty").unwrap();
 
-    assert!(reject(&f, &["switch", "trunk"]).contains("Git switch"));
+    assert!(reject_without_changes(&f, &["switch", "trunk"]).contains("Git switch"));
     assert_eq!(fs::read_to_string(file).unwrap(), "dirty");
     git(&f, &["worktree", "add", "../other", "trunk"]);
 
-    assert!(reject(&f, &["switch", "trunk"]).contains("cd -- "));
+    assert!(reject_without_changes(&f, &["switch", "trunk"]).contains("cd -- "));
 }
 
 #[cfg(unix)]

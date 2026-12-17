@@ -1,6 +1,6 @@
 use super::{
     Fixture, fs, get_navigation_snapshot,
-    repair::{add_layer, bs, git, reject, setup},
+    harness::{add_layer, bs, git, reject_without_changes, setup},
 };
 
 fn configure_editor(f: &Fixture, script: &str) {
@@ -83,8 +83,8 @@ fn cancels_or_rejects_without_saving() {
         "printf 'api\\napi\\n' > \"$2\"",
     ] {
         configure_editor(&f, script);
-        reject(&f, &["reorder", "--dry-run"]);
-        reject(&f, &["reorder"]);
+        reject_without_changes(&f, &["reorder", "--dry-run"]);
+        reject_without_changes(&f, &["reorder"]);
     }
 }
 
@@ -100,7 +100,7 @@ fn checks_the_whole_stack_before_persisting_or_previewing() {
     git(&f, &["worktree", "add", "../linked", "ui"]);
 
     assert!(super::dry_run::check(&f, &repo, &preview, false).contains("another worktree"));
-    assert!(reject(&f, &["reorder"]).contains("another worktree"));
+    assert!(reject_without_changes(&f, &["reorder"]).contains("another worktree"));
 }
 
 #[test]
@@ -181,11 +181,11 @@ fn rejects_checkout_collisions_and_dirty_work_before_saving_links() {
     fs::write(repo.join("notes"), "mine").unwrap();
 
     for args in [&["reorder"][..], &["reorder", "--dry-run"]] {
-        assert!(reject(&f, args).contains("local file collision"));
+        assert!(reject_without_changes(&f, args).contains("local file collision"));
     }
     git(&f, &["add", "notes"]);
 
-    assert!(reject(&f, &["reorder"]).contains("tracked changes"));
+    assert!(reject_without_changes(&f, &["reorder"]).contains("tracked changes"));
     assert_eq!(fs::read_to_string(repo.join("notes")).unwrap(), "mine");
 }
 
@@ -214,7 +214,7 @@ fn bounds_inherited_work_and_rejects_partial_inheritance() {
     git(&f, &["switch", "api"]);
     git(&f, &["commit", "--allow-empty", "-m", "more api"]);
     git(&f, &["switch", "web"]);
-    assert!(reject(&f, &["reorder"]).contains("shared parent work"));
+    assert!(reject_without_changes(&f, &["reorder"]).contains("shared parent work"));
     git(&f, &["branch", "-f", "api", "web"]);
     git(&f, &["commit", "--allow-empty", "-m", "new web"]);
     let inherited = git(&f, &["rev-parse", "api"]);

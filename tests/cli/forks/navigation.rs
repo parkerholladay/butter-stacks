@@ -1,4 +1,4 @@
-use super::{add_layer, bs, git, reject, setup};
+use super::{add_layer, bs, git, reject_without_changes, setup};
 
 #[test]
 fn fork_b_listing_joins_sorted_children_and_uses_independent_cutoffs() {
@@ -62,7 +62,7 @@ fn fork_b_listing_reports_stale_arms_separately_and_keeps_healthy_history() {
 
     git(&f, &["branch", "-f", "api", "trunk"]);
 
-    let errors = reject(&f, &["ls"]);
+    let errors = reject_without_changes(&f, &["ls"]);
 
     for branch in ["mobile", "web"] {
         assert!(errors.contains(&format!("bs track --refresh '{branch}'")));
@@ -79,14 +79,14 @@ fn fork_b_noninteractive_choices_stop_before_switching_even_from_trunk() {
     add_layer(&f, "mobile", "api");
     git(&f, &["switch", "trunk"]);
 
-    let error = reject(&f, &["top", "--stack", "api"]);
+    let error = reject_without_changes(&f, &["top", "--stack", "api"]);
     assert!(
         error.contains("mobile, web") && error.contains("bs top"),
         "{error}"
     );
     bs(&f, &["up", "--stack", "api"]);
     for command in ["up", "top"] {
-        let error = reject(&f, &[command]);
+        let error = reject_without_changes(&f, &[command]);
         assert!(error.contains("mobile, web"), "{error}");
         assert!(error.contains("git switch -- 'mobile'"), "{error}");
     }
@@ -111,7 +111,7 @@ fn fork_b_top_stops_at_nested_fork_and_unique_paths_respect_worktrees() {
         bs(&f, &["ls"]),
         "◯     mobile\n│ ◯   desktop\n│ │ ◯ tablet\n│ ◯─┘ ui\n│ ◉   web\n◯─┘   api\n◯     trunk\n"
     );
-    let error = reject(&f, &["top"]);
+    let error = reject_without_changes(&f, &["top"]);
     assert!(error.contains("desktop, tablet"), "{error}");
     bs(&f, &["up"]);
     assert_eq!(git(&f, &["branch", "--show-current"]), "ui");
@@ -121,5 +121,5 @@ fn fork_b_top_stops_at_nested_fork_and_unique_paths_respect_worktrees() {
     assert_eq!(git(&f, &["branch", "--show-current"]), "api");
     git(&f, &["switch", "web"]);
     git(&f, &["worktree", "add", "../occupied", "ui"]);
-    assert!(reject(&f, &["up"]).contains("already checked out"));
+    assert!(reject_without_changes(&f, &["up"]).contains("already checked out"));
 }

@@ -1,3 +1,4 @@
+use super::harness::git;
 use super::{Fixture, fs, install_executable};
 use serde_json::{Value, json};
 
@@ -60,13 +61,6 @@ if method!='GET':
     json.dump(state,open('../state','w'))
 print(json.dumps(result))
 "#;
-
-fn git(f: &Fixture, args: &[&str]) -> String {
-    String::from_utf8(f.run_git(&f.root.join("repo"), args).stdout)
-        .unwrap()
-        .trim_end()
-        .into()
-}
 
 fn run(f: &Fixture, args: &[&str], success: bool) -> String {
     let out = f.run_butter(&f.root.join("repo"), args);

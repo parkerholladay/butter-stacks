@@ -1,5 +1,11 @@
-use super::*;
-use std::collections::BTreeMap;
+use super::harness::{self, Fixture, commit_empty};
+#[cfg(unix)]
+use super::harness::{Terminal, install_executable};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+};
 
 fn snapshot(dir: &Path) -> BTreeMap<PathBuf, (Vec<u8>, Option<std::time::SystemTime>)> {
     let mut files = BTreeMap::new();
@@ -59,14 +65,14 @@ fn split_index(f: &Fixture, repo: &Path) {
 }
 
 fn moving_stack() -> Fixture {
-    let f = repair::setup();
+    let f = harness::setup();
     let repo = f.root.join("repo");
-    repair::git(&f, &["config", "maintenance.auto", "false"]);
+    harness::git(&f, &["config", "maintenance.auto", "false"]);
     fs::write(repo.join("tracked"), "same").unwrap();
-    repair::git(&f, &["add", "tracked"]);
+    harness::git(&f, &["add", "tracked"]);
     commit_empty(&f, &repo, "tracked");
-    repair::add_layer(&f, "topic", "trunk");
-    repair::git(&f, &["switch", "trunk"]);
+    harness::add_layer(&f, "topic", "trunk");
+    harness::git(&f, &["switch", "trunk"]);
     commit_empty(&f, &repo, "trunk moved");
     f.run_git(&f.root, &["clone", "repo", "remote"]);
     f.run_git(
@@ -74,8 +80,8 @@ fn moving_stack() -> Fixture {
         &["config", "maintenance.auto", "false"],
     );
     commit_empty(&f, &f.root.join("remote"), "upstream moved");
-    repair::git(&f, &["remote", "add", "origin", "../remote"]);
-    repair::git(&f, &["switch", "topic"]);
+    harness::git(&f, &["remote", "add", "origin", "../remote"]);
+    harness::git(&f, &["switch", "topic"]);
     fs::write(repo.join("local"), "untracked").unwrap();
     f
 }
@@ -84,7 +90,7 @@ fn moving_stack() -> Fixture {
 #[cfg(unix)]
 fn color_marks_preview_actions_without_changing_data_or_state() {
     let f = moving_stack();
-    repair::git(&f, &["branch", "api", "trunk"]);
+    harness::git(&f, &["branch", "api", "trunk"]);
     let before = snapshot(&f.root);
 
     for (args, labels) in [
@@ -117,13 +123,13 @@ fn color_marks_preview_actions_without_changing_data_or_state() {
 
 #[test]
 fn create_short_cluster_previews_match_split_flags_without_writes() {
-    let f = repair::setup();
+    let f = harness::setup();
     fs::write(f.root.join("repo/new"), "new").unwrap();
     let before = snapshot(&f.root);
 
-    let split = repair::bs(&f, &["create", "api", "-a", "-m", "Add API", "--dry-run"]);
+    let split = harness::bs(&f, &["create", "api", "-a", "-m", "Add API", "--dry-run"]);
     assert_eq!(snapshot(&f.root), before);
-    let clustered = repair::bs(&f, &["create", "api", "-am", "Add API", "--dry-run"]);
+    let clustered = harness::bs(&f, &["create", "api", "-am", "Add API", "--dry-run"]);
 
     assert_eq!(clustered, split);
     assert_eq!(snapshot(&f.root), before);
@@ -131,7 +137,7 @@ fn create_short_cluster_previews_match_split_flags_without_writes() {
 
 #[test]
 fn create_short_cluster_rejects_invalid_arguments_before_mutation() {
-    let f = repair::setup();
+    let f = harness::setup();
     let repo = f.root.join("repo");
     fs::write(repo.join("new"), "new").unwrap();
     for (args, diagnostic) in [
@@ -174,15 +180,15 @@ fn moving_previews_preserve_split_index_even_during_collision_checks() {
 #[cfg(unix)]
 #[test]
 fn restack_compares_raw_checkout_paths_without_utf8_conversion() {
-    use std::os::unix::ffi::OsStrExt;
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
     let f = moving_stack();
     let repo = f.root.join("repo");
-    repair::git(&f, &["switch", "trunk"]);
+    harness::git(&f, &["switch", "trunk"]);
     let path = repo.join(OsStr::from_bytes(b"local-\xff"));
     fs::write(&path, "incoming").unwrap();
     f.run_git_raw(&repo, &[OsStr::new("add"), path.as_os_str()]);
     commit_empty(&f, &repo, "incoming");
-    repair::git(&f, &["switch", "topic"]);
+    harness::git(&f, &["switch", "topic"]);
     fs::write(repo.join(OsStr::from_bytes(b"local-\xfe")), "unrelated").unwrap();
 
     check(&f, &repo, &["restack", "--dry-run"], true);
@@ -199,8 +205,8 @@ fn moving_previews_never_invoke_fsmonitor_or_external_filters() {
     let repo = f.root.join("repo");
     let monitor = f.root.join("monitor");
     install_executable(&monitor, "#!/bin/sh\ntouch monitor-ran\n", 0o755);
-    repair::git(&f, &["config", "core.fsmonitor", monitor.to_str().unwrap()]);
-    repair::git(
+    harness::git(&f, &["config", "core.fsmonitor", monitor.to_str().unwrap()]);
+    harness::git(
         &f,
         &["config", "filter.side.clean", "touch filter-ran; cat"],
     );
@@ -219,12 +225,12 @@ fn moving_previews_never_invoke_fsmonitor_or_external_filters() {
 fn restack_checks_transient_descendant_paths_even_when_parent_will_move() {
     let f = moving_stack();
     let repo = f.root.join("repo");
-    repair::add_layer(&f, "child", "topic");
+    harness::add_layer(&f, "child", "topic");
     let path = repo.join("transient");
     fs::write(&path, "temporary").unwrap();
-    repair::git(&f, &["add", "transient"]);
+    harness::git(&f, &["add", "transient"]);
     commit_empty(&f, &repo, "add");
-    repair::git(&f, &["rm", "transient"]);
+    harness::git(&f, &["rm", "transient"]);
     commit_empty(&f, &repo, "remove");
     fs::write(&path, "local").unwrap();
 
@@ -236,15 +242,15 @@ fn restack_checks_transient_descendant_paths_even_when_parent_will_move() {
 #[cfg(unix)]
 #[test]
 fn create_previews_protect_populated_submodule_indexes_and_filters() {
-    let f = repair::setup();
+    let f = harness::setup();
     let repo = f.root.join("repo");
     let source = f.root.join("source");
     f.create_checkout(&source);
-    repair::git(&f, &["config", "maintenance.auto", "false"]);
+    harness::git(&f, &["config", "maintenance.auto", "false"]);
     fs::write(source.join("inner"), "inner").unwrap();
     f.run_git(&source, &["add", "inner"]);
     commit_empty(&f, &source, "submodule");
-    repair::git(
+    harness::git(
         &f,
         &[
             "-c",
@@ -256,10 +262,10 @@ fn create_previews_protect_populated_submodule_indexes_and_filters() {
         ],
     );
     commit_empty(&f, &repo, "populate");
-    repair::git(&f, &["branch", "topic"]);
-    repair::bs(&f, &["track", "topic", "--parent", "trunk"]);
+    harness::git(&f, &["branch", "topic"]);
+    harness::bs(&f, &["track", "topic", "--parent", "trunk"]);
     f.run_git(&f.root, &["clone", "--bare", "repo", "remote"]);
-    repair::git(&f, &["remote", "add", "origin", "../remote"]);
+    harness::git(&f, &["remote", "add", "origin", "../remote"]);
     let module = repo.join("module");
     age(&module.join("inner"));
     fs::write(repo.join("outer"), "new").unwrap();
