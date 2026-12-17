@@ -8,7 +8,7 @@ use std::{
     process::Command,
 };
 
-const SHELLS: [&str; 4] = ["bash", "zsh", "fish", "powershell"];
+pub(crate) const SHELLS: [&str; 4] = ["bash", "zsh", "fish", "powershell"];
 
 pub(super) fn run(args: &[String], invocation: &crate::Invocation) -> CliResult<()> {
     let usage = || {
@@ -74,10 +74,10 @@ fn discover_powershell_profile() -> CliResult<PathBuf> {
     Ok(path.into())
 }
 
-fn install(shell: &str, invocation: &crate::Invocation) -> CliResult<()> {
+pub(crate) fn get_destination(shell: &str) -> CliResult<(&'static str, PathBuf, &'static str)> {
     let home = || get_directory("HOME");
     let missing = warning("set HOME to your home directory before installing shell completion");
-    let (name, rc, loader) = match shell {
+    Ok(match shell {
         "bash" => (
             "Bash",
             home().ok_or(missing)?.join(".bashrc"),
@@ -107,7 +107,11 @@ fn install(shell: &str, invocation: &crate::Invocation) -> CliResult<()> {
             "if (Get-Command bs -CommandType Application -ErrorAction SilentlyContinue) { . ([scriptblock]::Create((bs completion powershell --print | Out-String))) }",
         ),
         _ => unreachable!(),
-    };
+    })
+}
+
+fn install(shell: &str, invocation: &crate::Invocation) -> CliResult<()> {
+    let (name, rc, loader) = get_destination(shell)?;
     let result = if matches!(shell, "fish" | "powershell") {
         fs::create_dir_all(rc.parent().unwrap())
     } else {
@@ -283,6 +287,8 @@ fn options_for_command(previous: &[String]) -> Option<Vec<&'static str>> {
         return Some(topics);
     }
     let mut flags = match command.as_str() {
+        "uninstall" if args.is_empty() => vec!["--yes"],
+        "uninstall" if args == ["--yes"] => vec![],
         "upgrade" => {
             let options = crate::upgrade::parse_args(args).ok()?;
             let mut flags = Vec::new();

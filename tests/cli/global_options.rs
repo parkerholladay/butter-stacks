@@ -41,6 +41,25 @@ fn upgrade_rejects_invalid_arguments_before_git_or_downloads() {
 }
 
 #[test]
+fn uninstall_rejects_invalid_arguments_before_installation_checks() {
+    let f = Fixture::new();
+    for args in [
+        &["--yes", "-q", "--yes"][..],
+        &["--dry-run"],
+        &["-y"],
+        &["extra"],
+    ] {
+        let args = [&["--no-interactive", "uninstall"][..], args].concat();
+
+        let out = f.run_butter_without_git(&f.root, &args);
+
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        assert!(out.stdout.is_empty());
+        assert_eq!(out.stderr, b"bs: Usage: bs uninstall [--yes]\n", "{args:?}");
+    }
+}
+
+#[test]
 fn normalizes_before_help_and_version_but_not_after_a_separator() {
     let f = setup();
     let repo = f.root.join("repo");
@@ -377,6 +396,7 @@ mod tty {
             &["help"][..],
             &["help", "--all"],
             &["help", "ls"],
+            &["help", "uninstall"],
             &["--version"],
             &["__complete", "ls", "--"],
             &["completion", "bash", "--print"],
@@ -407,6 +427,11 @@ mod tty {
                 &["continue", "extra"],
                 "Usage:",
                 " \x1b[1mbs continue\x1b[0m",
+            ),
+            (
+                &["uninstall", "--dry-run"],
+                "Usage:",
+                " \x1b[1mbs uninstall [--yes]\x1b[0m",
             ),
             (
                 &["help", "`bs abort`"],

@@ -21,7 +21,8 @@ curl -fsSL https://github.com/parkerholladay/butter-stacks/releases/latest/downl
 ```
 
 Verify with `bs --version`. To check for updates, run
-[`bs upgrade --check`](CLI.md#upgrade).
+[`bs upgrade --check`](CLI.md#upgrade). To review and remove an installer-managed
+copy, run [`bs uninstall`](CLI.md#uninstall).
 
 [Install options, manual downloads and Cargo](CONTRIBUTING.md#install-options)
 

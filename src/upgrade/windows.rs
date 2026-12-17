@@ -54,7 +54,7 @@ fn require_acls(file: &File) -> io::Result<()> {
     }
     if flags & FILE_PERSISTENT_ACLS == 0 {
         return Err(io::Error::other(
-            "reinstall on a volume that supports private file permissions",
+            "volume does not support private file permissions",
         ));
     }
     Ok(())
@@ -113,16 +113,29 @@ fn create_private_directory(path: &Path) -> io::Result<Stage> {
 }
 
 pub(super) fn create_stage(directory: &Path) -> io::Result<Stage> {
-    require_acls(&File::open(directory.join(super::BINARY))?)?;
+    create_private_stage(directory, ".bs-upgrade-")
+}
+
+pub(crate) fn create_private_stage(directory: &Path, prefix: &str) -> io::Result<Stage> {
+    create_stage_for(&directory.join(super::BINARY), prefix)
+}
+
+pub(crate) fn create_profile_stage(profile: &Path) -> io::Result<Stage> {
+    create_stage_for(profile, ".bs-profile-")
+}
+
+fn create_stage_for(file: &Path, prefix: &str) -> io::Result<Stage> {
+    let directory = file.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    require_acls(&File::open(file)?)?;
     // make_in supplies collision-resistant names; Stage owns recursive directory cleanup.
     Ok(tempfile::Builder::new()
-        .prefix(".bs-upgrade-")
+        .prefix(prefix)
         .disable_cleanup(true)
         .make_in(directory, create_private_directory)?
         .into_file())
 }
 
-pub(super) struct Stage(PathBuf);
+pub(crate) struct Stage(PathBuf);
 
 impl Stage {
     pub fn path(&self) -> &Path {

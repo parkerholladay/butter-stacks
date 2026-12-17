@@ -4,15 +4,15 @@ use crate::{CliResult, Diagnostic, Invocation, failure, warning};
 
 mod archive;
 mod install;
-mod ownership;
+pub(crate) mod ownership;
 #[cfg(test)]
 mod tests;
 #[cfg(windows)]
-mod windows;
+pub(crate) mod windows;
 
 const REPOSITORY: &str = "https://github.com/parkerholladay/butter-stacks";
-const INSTALLED: &str = env!("CARGO_PKG_VERSION");
-const BINARY: &str = if cfg!(windows) { "bs.exe" } else { "bs" };
+pub(crate) const INSTALLED: &str = env!("CARGO_PKG_VERSION");
+pub(crate) const BINARY: &str = if cfg!(windows) { "bs.exe" } else { "bs" };
 
 #[derive(Default)]
 pub(super) struct Options {

@@ -316,6 +316,21 @@ can update in place. For package installs, use your package manager.
                 examples: "bs upgrade --check\n  bs upgrade\n  bs upgrade --version v1.2.3",
             },
             Command {
+                name: "uninstall",
+                arguments: &["[--yes]"],
+                purpose: "Remove the running installer-managed copy of Butter Stacks.",
+                details: "Requires a matching .bs-install receipt. Review the plan on stderr
+even with --quiet, then confirm (default: No). For package installs,
+use your package manager.
+
+Exact completion loaders may be shared; reinstall them for other copies.
+Only literal PATH entries for this executable are eligible for removal.
+Directories stay on PATH. Git data is untouched.
+
+  --yes  Skip confirmation. Required without a terminal or with --no-interactive.",
+                examples: "bs uninstall\n  bs uninstall --yes",
+            },
+            Command {
                 name: "completion",
                 arguments: &["<bash|zsh|fish|powershell> [--print]"],
                 purpose: "Install shell completion or print the script.",

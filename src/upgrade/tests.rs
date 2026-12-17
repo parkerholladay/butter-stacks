@@ -286,3 +286,79 @@ fn requires_matching_tap_and_cellar_layout_for_homebrew_advice() {
     fs::rename(&keg, &elsewhere).unwrap();
     assert!(!rejection(&elsewhere.join("bin").join(BINARY)).contains("brew upgrade"));
 }
+
+#[test]
+fn uninstall_refuses_malformed_cargo_bins_even_with_a_valid_receipt() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("bin");
+    fs::create_dir(&dir).unwrap();
+    let binary = dir.join(BINARY);
+    fs::write(&binary, "original").unwrap();
+    fs::write(
+        dir.join(".bs-install"),
+        receipt_for(&binary, INSTALLED).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        root.path().join(".crates2.json"),
+        json!({"installs": {"broken": {"bins": [null]}}}).to_string(),
+    )
+    .unwrap();
+
+    let result = Installation::inspect_for_uninstall(binary);
+
+    assert!(result.is_err());
+}
+
+#[test]
+fn rejects_duplicate_cargo_keys_before_trusting_an_installer_receipt() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("bin");
+    fs::create_dir(&dir).unwrap();
+    let binary = dir.join(BINARY);
+    fs::write(&binary, "original").unwrap();
+    fs::write(
+        dir.join(".bs-install"),
+        receipt_for(&binary, INSTALLED).unwrap(),
+    )
+    .unwrap();
+    let record = root.path().join(".crates2.json");
+    let package = format!("butter-stacks {INSTALLED} (git+{REPOSITORY})");
+    let installs = json!({&package: {"bins": [BINARY]}});
+    for invalid in [
+        format!(r#"{{"installs":{installs},"installs":{{}}}}"#),
+        format!(r#"{{"installs":{{"{package}":{{"bins":["{BINARY}"],"b\u0069ns":[]}}}}}}"#),
+        r#"{"installs":{},"details":[{"key":null,"key":true}]}"#.into(),
+    ] {
+        fs::write(&record, &invalid).unwrap();
+
+        let result = Installation::inspect_for_uninstall(binary.clone());
+
+        assert!(result.is_err(), "accepted {invalid}");
+    }
+    fs::write(
+        &record,
+        r#"{"installs":{},"details":[{"key":null},{"key":true}]}"#,
+    )
+    .unwrap();
+    assert!(Installation::inspect_for_uninstall(binary).is_ok());
+}
+
+#[test]
+fn rejects_conflicting_homebrew_taps_instead_of_recommending_a_package_command() {
+    let root = tempfile::tempdir().unwrap();
+    let keg = root.path().join("Cellar/butter-stacks").join(INSTALLED);
+    let binary = keg.join("bin").join(BINARY);
+    fs::create_dir_all(keg.join("bin")).unwrap();
+    fs::write(&binary, "original").unwrap();
+    fs::write(
+        keg.join("INSTALL_RECEIPT.json"),
+        r#"{"source":{"tap":"other/tap","t\u0061p":"parkerholladay/tap"}}"#,
+    )
+    .unwrap();
+
+    let message = rejection(&binary);
+
+    assert!(message.contains("cannot verify"), "{message}");
+    assert!(!message.contains("brew upgrade"));
+}

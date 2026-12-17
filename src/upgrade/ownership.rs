@@ -7,16 +7,23 @@ use serde_json::Value;
 
 use super::{BINARY, CliResult, Diagnostic, INSTALLED, REPOSITORY, archive, warning};
 
-pub(super) struct Installation {
+mod record;
+
+pub(crate) struct Installation {
     pub binary: PathBuf,
     pub receipt: PathBuf,
     original: String,
 }
 
+#[derive(Clone, Copy)]
+enum Operation<'a> {
+    Upgrade(Option<&'a str>),
+    Uninstall,
+}
+
 fn unmanaged() -> Diagnostic {
-    warning("cannot verify Butter Stacks installer ownership").text(
-        "; update using your original installation method or reinstall in a separate directory",
-    )
+    warning("cannot verify Butter Stacks installer ownership")
+        .text("; use your original installation method")
 }
 
 fn regular_file(path: &Path) -> CliResult<bool> {
@@ -44,20 +51,28 @@ fn regular_file(path: &Path) -> CliResult<bool> {
     Ok(true)
 }
 
-pub(super) fn receipt_for(binary: &Path, version: &str) -> io::Result<String> {
+pub(crate) fn receipt_for(binary: &Path, version: &str) -> io::Result<String> {
     let ending = if cfg!(windows) { "" } else { "\n" };
     Ok(format!("bs {version} {}{ending}", archive::digest(binary)?))
 }
 
 impl Installation {
     pub fn inspect(binary: PathBuf, pin: Option<&str>) -> CliResult<Self> {
+        Self::inspect_for(binary, Operation::Upgrade(pin))
+    }
+
+    pub fn inspect_for_uninstall(binary: PathBuf) -> CliResult<Self> {
+        Self::inspect_for(binary, Operation::Uninstall)
+    }
+
+    fn inspect_for(binary: PathBuf, operation: Operation) -> CliResult<Self> {
         let dir = binary.parent().ok_or_else(unmanaged)?;
-        if binary.file_name().is_none_or(|name| name != BINARY) {
+        if !binary.is_absolute() || binary.file_name().is_none_or(|name| name != BINARY) {
             return Err(unmanaged());
         }
         #[cfg(unix)]
         if binary.is_symlink() {
-            return Err(linked_brew_advice(&binary, dir)?.unwrap_or_else(unmanaged));
+            return Err(linked_brew_advice(&binary, dir, operation)?.unwrap_or_else(unmanaged));
         }
         #[cfg(windows)]
         if super::windows::is_reparse(
@@ -75,8 +90,8 @@ impl Installation {
             .is_some_and(|name| name == "bin" || cfg!(windows) && name.eq_ignore_ascii_case("bin"))
             && let Some(root) = dir.parent()
         {
-            let cargo = cargo_owner(root, pin)?;
-            let brew = brew_owner(root)?;
+            let cargo = cargo_owner(root, operation)?;
+            let brew = brew_owner(root, operation)?;
             match (cargo, brew, has_receipt) {
                 (None, None, _) => {}
                 (Some(advice), None, false) | (None, Some(advice), false) => return Err(advice),
@@ -98,8 +113,23 @@ impl Installation {
     }
 
     pub fn revalidate(&self) -> CliResult<()> {
-        if Self::inspect(self.binary.clone(), None)?.original != self.original {
-            return Err(unmanaged().detail("installation changed during upgrade"));
+        let changed = || unmanaged().detail("installation changed since verification");
+        if Self::inspect(self.binary.clone(), None)
+            .map_err(|_| changed())?
+            .original
+            != self.original
+        {
+            return Err(changed());
+        }
+        Ok(())
+    }
+
+    pub fn revalidate_receipt(&self) -> CliResult<()> {
+        if !regular_file(&self.receipt)?
+            || fs::read_to_string(&self.receipt).map_err(|e| unmanaged().detail(e))?
+                != self.original
+        {
+            return Err(unmanaged().detail("receipt changed since verification"));
         }
         Ok(())
     }
@@ -110,12 +140,12 @@ fn read_record(path: &Path) -> CliResult<Option<Value>> {
         return Ok(None);
     }
     let bytes = fs::read(path).map_err(|e| unmanaged().detail(e))?;
-    serde_json::from_slice(&bytes)
+    record::parse(&bytes)
         .map(Some)
         .map_err(|_| unmanaged().detail(path.display()))
 }
 
-fn cargo_owner(root: &Path, pin: Option<&str>) -> CliResult<Option<Diagnostic>> {
+fn cargo_owner(root: &Path, operation: Operation) -> CliResult<Option<Diagnostic>> {
     let Some(record) = read_record(&root.join(".crates2.json"))? else {
         return Ok(None);
     };
@@ -123,7 +153,17 @@ fn cargo_owner(root: &Path, pin: Option<&str>) -> CliResult<Option<Diagnostic>> 
     let mut owner = None;
     for (id, record) in installs {
         let bins = record["bins"].as_array().ok_or_else(unmanaged)?;
-        if !bins.iter().any(|bin| bin == BINARY) {
+        let mut has_binary = false;
+        for bin in bins {
+            let name = bin.as_str().ok_or_else(unmanaged)?;
+            if name == BINARY || cfg!(windows) && name.eq_ignore_ascii_case(BINARY) {
+                if has_binary {
+                    return Err(unmanaged());
+                }
+                has_binary = true;
+            }
+        }
+        if !has_binary {
             continue;
         }
         let prefix = format!("butter-stacks {INSTALLED} (");
@@ -131,11 +171,19 @@ fn cargo_owner(root: &Path, pin: Option<&str>) -> CliResult<Option<Diagnostic>> 
             .strip_prefix(&prefix)
             .and_then(|id| id.strip_suffix(')'))
             .ok_or_else(unmanaged)?;
-        if owner.is_some() {
+        if owner.is_some() || source.is_empty() {
             return Err(unmanaged());
         }
         let advice = warning("Cargo manages this installation")
             .text(format!("; installation root: {}", root.display()));
+        let Operation::Upgrade(pin) = operation else {
+            owner = Some(
+                advice
+                    .text("; replace <root> with that path and run ")
+                    .command("cargo uninstall --root \"<root>\" butter-stacks"),
+            );
+            continue;
+        };
         let command = "cargo install --locked --root \"<root>\"";
         let url = source.split(['?', '#']).next().unwrap_or_default();
         owner = Some(
@@ -173,7 +221,11 @@ fn cargo_owner(root: &Path, pin: Option<&str>) -> CliResult<Option<Diagnostic>> 
 }
 
 #[cfg(unix)]
-fn linked_brew_advice(binary: &Path, dir: &Path) -> CliResult<Option<Diagnostic>> {
+fn linked_brew_advice(
+    binary: &Path,
+    dir: &Path,
+    operation: Operation,
+) -> CliResult<Option<Diagnostic>> {
     let target = binary.canonicalize().map_err(|e| unmanaged().detail(e))?;
     if !target.ends_with("bin/bs") || !regular_file(&target)? {
         return Ok(None);
@@ -186,15 +238,16 @@ fn linked_brew_advice(binary: &Path, dir: &Path) -> CliResult<Option<Diagnostic>
         }
         if bin.ends_with("bin")
             && let Some(root) = bin.parent()
-            && (cargo_owner(root, None)?.is_some() || root != keg && brew_owner(root)?.is_some())
+            && (cargo_owner(root, operation)?.is_some()
+                || root != keg && brew_owner(root, operation)?.is_some())
         {
             return Err(unmanaged().detail("conflicting installation records"));
         }
     }
-    brew_owner(keg)
+    brew_owner(keg, operation)
 }
 
-fn brew_owner(root: &Path) -> CliResult<Option<Diagnostic>> {
+fn brew_owner(root: &Path, operation: Operation) -> CliResult<Option<Diagnostic>> {
     if !root
         .parent()
         .is_some_and(|dir| dir.ends_with("Cellar/butter-stacks"))
@@ -222,6 +275,9 @@ fn brew_owner(root: &Path) -> CliResult<Option<Diagnostic>> {
     Ok(Some(
         warning("Homebrew manages this installation")
             .text("; run ")
-            .command("brew upgrade parkerholladay/tap/butter-stacks"),
+            .command(match operation {
+                Operation::Upgrade(_) => "brew upgrade parkerholladay/tap/butter-stacks",
+                Operation::Uninstall => "brew uninstall parkerholladay/tap/butter-stacks",
+            }),
     ))
 }
