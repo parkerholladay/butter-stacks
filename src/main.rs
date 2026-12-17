@@ -37,6 +37,7 @@ fn dispatch(args: &[String], invocation: &mut Invocation) -> CliResult<()> {
         }
         [command, rest @ ..] if command == "completion" => completion::run(rest, invocation),
         [command, rest @ ..] if command == "switch" => switch::run(rest, invocation),
+        [command, rest @ ..] if command == "move" => restack::move_branch::run(rest, invocation),
         [command, rest @ ..] if command == "reorder" => {
             let dry_run = match rest {
                 [] => false,

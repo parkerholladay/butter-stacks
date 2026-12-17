@@ -21,6 +21,8 @@ mod global_options;
 mod help;
 #[path = "cli/modify.rs"]
 mod modify;
+#[path = "cli/move.rs"]
+mod move_branch;
 #[cfg(unix)]
 #[path = "cli/reorder.rs"]
 mod reorder;

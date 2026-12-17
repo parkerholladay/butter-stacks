@@ -1,8 +1,14 @@
 use super::{Edge, StackState, nav, short, stack::Inspection};
 
+#[derive(Clone, Copy)]
+pub(super) enum Reparent<'a> {
+    Move,
+    Reorder { start: &'a str },
+}
+
 pub(super) struct Scope<'a> {
     pub branch: &'a str,
-    pub reorder_start: Option<&'a str>,
+    pub reparent: Option<Reparent<'a>>,
     pub landed: Option<&'a str>,
     pub descendants_only: bool,
     // Sync can leave multiple roots.
@@ -13,11 +19,15 @@ impl<'a> Scope<'a> {
     pub fn descendants(branch: &'a str) -> Self {
         Self {
             branch,
-            reorder_start: None,
+            reparent: None,
             landed: None,
             roots: Vec::new(),
             descendants_only: true,
         }
+    }
+
+    pub fn is_move(&self) -> bool {
+        matches!(self.reparent, Some(Reparent::Move))
     }
 
     pub fn edges<'s>(&self, state: &'s StackState) -> Vec<&'s Edge> {
@@ -45,7 +55,17 @@ impl<'a> Scope<'a> {
                 .text(" (also checks and may restack ancestors).");
         }
         let advice = crate::Diagnostic::advice("After handling any active rebase, retry ");
-        if self.roots.is_empty() || self.reorder_start.is_some() {
+        if self.is_move() {
+            let source = self.edges(state)[0];
+            return advice
+                .command(format!(
+                    "bs move --source {} {}",
+                    nav::bash_quote(short(&source.child)),
+                    nav::bash_quote(short(&source.parent))
+                ))
+                .text(".");
+        }
+        if self.roots.is_empty() || self.reparent.is_some() {
             let branch = self.roots.first().map_or(self.branch, String::as_str);
             return advice
                 .text("this scope: ")
@@ -80,7 +100,12 @@ impl<'a> Scope<'a> {
             "{}\n{}\n{index}\n{}\n",
             self.branch,
             self.landed.unwrap_or_default(),
-            if let Some(start) = self.reorder_start {
+            if self.is_move() {
+                format!(
+                    "move\t{}\t{}\t{}",
+                    self.roots[0], self.branch, inspection.tips[self.branch].oid
+                )
+            } else if let Some(Reparent::Reorder { start }) = self.reparent {
                 format!("reorder\t{start}\t{}", self.roots[0])
             } else if self.descendants_only {
                 "descendants".into()
@@ -116,12 +141,35 @@ impl<'a> Scope<'a> {
         let landed = lines.next()?;
         let index = lines.next()?.parse().ok()?;
         let selection = lines.next()?;
+        if let Some(rest) = selection.strip_prefix("move\t") {
+            let (source, rest) = rest.split_once('\t')?;
+            let (start, oid) = rest.split_once('\t')?;
+            if !landed.is_empty()
+                || start != branch
+                || !branch.starts_with("refs/heads/")
+                || !source.starts_with("refs/heads/")
+                || !matches!(oid.len(), 40 | 64)
+                || !oid.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                return None;
+            }
+            return Some((
+                Self {
+                    branch,
+                    reparent: Some(Reparent::Move),
+                    landed: None,
+                    descendants_only: false,
+                    roots: vec![source.into()],
+                },
+                index,
+            ));
+        }
         if selection == "descendants" {
             return landed
                 .is_empty()
                 .then(|| (Self::descendants(branch), index));
         }
-        let (reorder_start, selection) = if let Some(rest) = selection.strip_prefix("reorder\t") {
+        let (reparent, selection) = if let Some(rest) = selection.strip_prefix("reorder\t") {
             let (start, root) = rest.split_once('\t')?;
             if !landed.is_empty()
                 || !start.starts_with("refs/heads/")
@@ -130,7 +178,7 @@ impl<'a> Scope<'a> {
             {
                 return None;
             }
-            (Some(start), root)
+            (Some(Reparent::Reorder { start }), root)
         } else {
             (None, selection)
         };
@@ -144,7 +192,7 @@ impl<'a> Scope<'a> {
         Some((
             Self {
                 branch,
-                reorder_start,
+                reparent,
                 descendants_only: false,
                 landed: (!landed.is_empty()).then_some(landed),
                 roots,
@@ -175,6 +223,21 @@ mod tests {
         StackState {
             trunk: "refs/heads/main".into(),
             edges: edges.into(),
+        }
+    }
+
+    #[test]
+    fn move_recovery_rejects_mixed_or_incomplete_selections() {
+        let oid = "a".repeat(40);
+        for selection in [
+            format!("move\trefs/heads/web\trefs/heads/other\t{oid}"),
+            format!("move\tweb\trefs/heads/api\t{oid}"),
+            format!("move\trefs/heads/web\trefs/heads/api\t{oid}\textra"),
+            "move\trefs/heads/web\trefs/heads/api".into(),
+        ] {
+            let saved = format!("refs/heads/api\n\n0\n{selection}\n");
+
+            assert!(Scope::parse(&saved).is_none());
         }
     }
 

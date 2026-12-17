@@ -1,4 +1,6 @@
-use crate::{CliResult, Diagnostic, create, failure, git, help, stack, track, warning};
+use crate::{
+    CliResult, Diagnostic, create, failure, git, help, restack::move_branch, stack, track, warning,
+};
 use std::{
     env, fs,
     io::{self, Read, Write},
@@ -263,7 +265,7 @@ fn options_for_command(previous: &[String]) -> Option<Vec<&'static str>> {
         return Some(vec![]);
     }
     let can_add_branch_options =
-        args == ["help"] && matches!(command.as_str(), "create" | "track" | "untrack");
+        args == ["help"] && matches!(command.as_str(), "create" | "track" | "untrack" | "move");
     if args.len() == 1
         && !can_add_branch_options
         && help::render(previous).is_ok_and(|page| page.is_some())
@@ -292,6 +294,20 @@ fn options_for_command(previous: &[String]) -> Option<Vec<&'static str>> {
         "ls" if crate::list::parse_args(args).is_ok() => vec![],
         "reorder" if args.is_empty() => vec!["--dry-run"],
         "reorder" if args == ["--dry-run"] => vec![],
+        "move" => {
+            let options = move_branch::parse_args(args).ok()?;
+            let mut flags = Vec::new();
+            if options.source.is_none() {
+                flags.extend(["-s", "--source"]);
+            }
+            if !options.dry_run {
+                flags.push("--dry-run");
+            }
+            if options.destination.is_none() {
+                flags.push("--");
+            }
+            flags
+        }
         "continue" | "abort" | "down" if args.is_empty() => vec![],
         "switch" if args.is_empty() => vec!["--stack", "--"],
         "switch" if args.len() == 1 && (args[0] == "--stack" || !args[0].starts_with('-')) => {
@@ -388,6 +404,7 @@ fn options_for_command(previous: &[String]) -> Option<Vec<&'static str>> {
 
 fn branches(previous: &[String]) -> CliResult<Vec<String>> {
     match previous {
+        [command, args @ ..] if command == "move" => complete_move(args),
         [command, args @ ..] if command == "switch" && (args.is_empty() || args == ["--"]) => {
             let Some(state) = read_state()? else {
                 return Ok(vec![]);
@@ -488,6 +505,56 @@ fn branches(previous: &[String]) -> CliResult<Vec<String>> {
         }
         _ => Ok(vec![]),
     }
+}
+
+fn complete_move(args: &[String]) -> CliResult<Vec<String>> {
+    let (args, is_source) = match args {
+        [before @ .., flag] if matches!(flag.as_str(), "-s" | "--source") => (before, true),
+        [before @ .., separator] if separator == "--" => (before, false),
+        _ => (args, false),
+    };
+    let options = move_branch::parse_args(args)?;
+    if (is_source && options.source.is_some()) || (!is_source && options.destination.is_some()) {
+        return Ok(vec![]);
+    }
+    let Some(state) = read_state()? else {
+        return Ok(vec![]);
+    };
+    let inventory = stack::inventory(&state)?;
+    let excluded = if is_source {
+        if let Some(name) = options.destination {
+            let target = format!("refs/heads/{name}");
+            if !inventory.tips.contains_key(&target) {
+                return Ok(vec![]);
+            }
+            state.path(&target)
+        } else {
+            vec![]
+        }
+    } else {
+        let source = match options.source {
+            Some(name) => {
+                let source = format!("refs/heads/{name}");
+                if source == state.trunk || !inventory.tips.contains_key(&source) {
+                    return Ok(vec![]);
+                }
+                source
+            }
+            None => crate::nav::read_current_branch()?,
+        };
+        state.subtree(&source)
+    };
+    let mut names: Vec<_> = inventory
+        .tips
+        .keys()
+        .filter(|name| {
+            !(is_source && **name == state.trunk)
+                && !excluded.iter().any(|edge| edge.child == **name)
+        })
+        .map(|name| name.strip_prefix("refs/heads/").unwrap().to_owned())
+        .collect();
+    names.sort_unstable();
+    Ok(names)
 }
 
 fn local_names() -> CliResult<Vec<String>> {
