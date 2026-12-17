@@ -98,7 +98,7 @@ fn setup() -> Fixture {
     git(&f, &["push", "origin", "trunk"]);
     run(&f, &["init", "trunk"], true);
     for branch in ["other", "a", "b", "c"] {
-        run(&f, &["create", branch, "--no-interactive"], true);
+        git(&f, &["switch", "-c", branch]);
         fs::write(f.root.join("repo").join(branch), branch).unwrap();
         git(&f, &["add", branch]);
         git(&f, &["commit", "-m", &format!("Add {branch}")]);
@@ -106,6 +106,14 @@ fn setup() -> Fixture {
             git(&f, &["switch", "trunk"]);
         }
     }
+    run(&f, &["track", "other", "--parent", "trunk"], true);
+    run(
+        &f,
+        &[
+            "track", "c", "--parent", "b", "--parent", "a", "--parent", "trunk",
+        ],
+        true,
+    );
     git(&f, &["switch", "b"]);
     save(&f, &json!({"prs":[],"comments":[]}));
     let bin = f.root.join("bin");
