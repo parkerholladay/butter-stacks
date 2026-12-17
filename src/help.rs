@@ -21,6 +21,7 @@ Explore
 
 Update and publish
   bs modify                    Amend this branch and restack its descendants
+  bs reorder                   Edit the order from trunk to this branch
   bs restack                   Rebase branches onto their parents
   bs sync                      Update trunk and reconcile landed changes
   bs submit                    Publish GitHub PRs through the current branch
@@ -206,6 +207,22 @@ bs abort to cancel only the current rebase.",
                 examples: "bs modify --dry-run\n  bs modify -n\n  bs modify -cam \"Add validation\"",
             },
             Command {
+                name: "reorder",
+                arguments: &["[--dry-run]"],
+                purpose: "Reorder the current tracked path in your Git editor.",
+                details: "Start clean, off trunk. Move whole lines, tip first, keeping each branch
+once. Clear the list or leave it unchanged to cancel. Side branches keep
+their parents. Restack the whole affected stack and finish on the new tip.
+
+  --dry-run  Edit and preview links, ranges and checkout without saving.
+             Git may still encounter conflicts during execution.
+
+Both modes need the editor; omit --no-interactive.
+Resolve and stage conflicts, then run bs continue. Use bs abort to return
+to the starting branch, keeping the new order and completed replays.",
+                examples: "bs reorder --dry-run\n  bs reorder",
+            },
+            Command {
                 name: "restack",
                 arguments: &["[--stack <root-branch>] [--dry-run]"],
                 purpose: "Rebase branches onto their saved parents.",
@@ -235,7 +252,7 @@ branches. From trunk only, --stack is required to select a stack root.
             Command {
                 name: "continue",
                 arguments: &[],
-                purpose: "Resume a rebase stopped during modify, restack or sync.",
+                purpose: "Resume a rebase stopped during modify, reorder, restack or sync.",
                 details: "Resolve conflicts and stage the resolutions with git add first.",
                 examples: "git add api.rs\n  bs continue",
             },
@@ -243,7 +260,7 @@ branches. From trunk only, --stack is required to select a stack root.
                 name: "abort",
                 arguments: &[],
                 purpose: "Cancel only the current restack rebase.",
-                details: "The modify commit and earlier completed replay steps are not rolled back.",
+                details: "The modify commit, reordered links and completed replays are not rolled back.",
                 examples: "bs abort",
             },
         ],

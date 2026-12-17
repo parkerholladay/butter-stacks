@@ -716,6 +716,10 @@ pub(super) struct CheckoutPreview {
 }
 
 impl CheckoutPreview {
+    pub(super) fn scratch_dir(&self) -> &Path {
+        self.repo.dir()
+    }
+
     pub(super) fn current(warnings: crate::terminal::Color) -> CliResult<Self> {
         let (common, _) = crate::stack::get_state_paths()?;
         let head = git(&["rev-parse", "--verify", "HEAD^{commit}"])?;

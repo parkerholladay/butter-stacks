@@ -37,6 +37,15 @@ fn dispatch(args: &[String], invocation: &mut Invocation) -> CliResult<()> {
         }
         [command, rest @ ..] if command == "completion" => completion::run(rest, invocation),
         [command, rest @ ..] if command == "switch" => switch::run(rest, invocation),
+        [command, rest @ ..] if command == "reorder" => {
+            let dry_run = match rest {
+                [] => false,
+                [flag] if flag == "--dry-run" => true,
+                _ => return Err(Diagnostic::usage("bs reorder [--dry-run]")),
+            };
+            git::require_supported_version()?;
+            restack::reorder::run(dry_run, invocation)
+        }
         [command, rest @ ..] if matches!(command.as_str(), "restack" | "sync") => {
             let (root, dry_run) = restack::parse_args(command, rest)?;
             git::require_supported_version()?;

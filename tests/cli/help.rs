@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) const COMMANDS: [&str; 18] = [
+pub(super) const COMMANDS: [&str; 19] = [
     "init",
     "create",
     "track",
@@ -12,6 +12,7 @@ pub(super) const COMMANDS: [&str; 18] = [
     "top",
     "bottom",
     "modify",
+    "reorder",
     "restack",
     "sync",
     "continue",
@@ -108,6 +109,7 @@ fn distinguishes_the_quick_reference_from_the_full_index() {
         "up",
         "down",
         "bs modify",
+        "bs reorder",
         "restack",
         "sync",
         "submit",
@@ -180,7 +182,7 @@ fn lists_preview_only_on_supported_command_forms() {
         let page = get_help(&f, &["help", command]);
         let supports_preview = matches!(
             command,
-            "create" | "track" | "untrack" | "modify" | "restack" | "sync" | "submit"
+            "create" | "track" | "untrack" | "modify" | "reorder" | "restack" | "sync" | "submit"
         );
         for usage in page.lines().take_while(|line| !line.is_empty()) {
             let usage = usage.trim().trim_start_matches("Usage: ");

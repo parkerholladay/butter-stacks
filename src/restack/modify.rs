@@ -35,24 +35,7 @@ pub(crate) fn plan_modify(branch: &str, tip: &str, commit: bool) -> Result<Modif
         .inspect("git worktree list"));
     }
     let plan = plan_replay(&state, &chain, &inspection, History::Local, Some(branch))?;
-    for edge in &chain {
-        let parent = &inspection.tips[&edge.parent].oid;
-        let child = &inspection.tips[&edge.child].oid;
-        let base = &plan.rewrites[&edge.child];
-        if parent == base || child == base {
-            continue;
-        }
-        for common in git::run_git(&["merge-base", "--all", parent, child])?.lines() {
-            if common != base && !git::is_ancestor(common, base)? {
-                return Err(warning(format!(
-                    "cutoff for {} includes shared parent work in the replay range",
-                    short(&edge.child)
-                ))
-                .inspect("bs ls --long")
-                .text(" and reconcile shared history before modifying"));
-            }
-        }
-    }
+    plan.validate_ranges(&chain, &inspection, "modifying")?;
     let parent = &inspection.tips[&layer.parent].oid;
     let base = &plan.rewrites[branch];
     if !commit && (tip == base || (parent != base && git::is_ancestor(tip, parent)?)) {
@@ -82,7 +65,7 @@ fn direct_tips(patterns: &[&str]) -> Result<HashMap<String, String>> {
     .concat();
     let output = git::run_git_output(&args)?;
     if !output.status.success() || !output.stderr.is_empty() {
-        return Err(failure("cannot verify branches during modify").stderr(&output.stderr));
+        return Err(failure("cannot verify branches").stderr(&output.stderr));
     }
     Ok(output
         .stdout
@@ -103,10 +86,7 @@ fn verify_tip(
     name: &str,
 ) -> Result<()> {
     if direct.get(name) != Some(&expected.tips[name].oid) {
-        return Err(
-            failure(format!("branch changed during modify: {}", short(name)))
-                .inspect("bs ls --long"),
-        );
+        return Err(failure(format!("branch changed: {}", short(name))).inspect("bs ls --long"));
     }
     Ok(())
 }
@@ -117,16 +97,24 @@ pub(super) fn verify_edge(expected: &stack::Inspection, edge: &stack::Edge) -> R
     verify_tip(expected, &direct, &edge.child)
 }
 
-pub(super) fn verify_selected(
-    expected: &stack::Inspection,
-    state: &StackState,
-    branch: &str,
-) -> Result<()> {
-    let direct = direct_tips(&["refs/heads/"])?;
-    for edge in state.subtree(branch) {
-        verify_tip(expected, &direct, &edge.child)?;
+impl Scope<'_> {
+    pub(super) fn verify_selected(
+        &self,
+        expected: &stack::Inspection,
+        state: &StackState,
+    ) -> Result<()> {
+        let direct = direct_tips(&["refs/heads/"])?;
+        let root = if self.reorder_start.is_some() {
+            verify_tip(expected, &direct, &state.trunk)?;
+            &self.roots[0]
+        } else {
+            self.branch
+        };
+        for edge in state.subtree(root) {
+            verify_tip(expected, &direct, &edge.child)?;
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 impl ModifyPlan {

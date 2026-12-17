@@ -17,7 +17,12 @@ fn snapshot(dir: &Path) -> BTreeMap<PathBuf, (Vec<u8>, Option<std::time::SystemT
     files
 }
 
-fn check(fixture: &Fixture, checkout: &Path, args: &[&str], should_succeed: bool) -> String {
+pub(super) fn check(
+    fixture: &Fixture,
+    checkout: &Path,
+    args: &[&str],
+    should_succeed: bool,
+) -> String {
     let before = snapshot(&fixture.root);
 
     let output = fixture.run_butter(checkout, args);
