@@ -1,0 +1,101 @@
+# Butter Stacks
+
+Use **Butter Stacks** (never shortened) for the product and `bs` for the CLI
+in docs, examples, help, messages and generated content. Build a fast, Git-first
+stacking CLI. Local stacks must work with ordinary Git branches and commits,
+without GitHub authentication, a paid account or a hosted service. Keep GitHub
+integration for PR publishing and verification, not local branch management.
+
+## Start each task with a workflow and an observable result
+
+For example, after a developer amends a parent in Git, restacking should replay
+only the child's own commits onto the new parent. Use Graphite and Charcoal as
+usability references. If a restriction or guarantee makes common work harder,
+name the user problem that justifies it.
+
+- **Trust Git history.** Git is the source of truth. Track the intended parent
+  branch separately from the saved cutoff commit that bounds the next replay.
+- **Use native Git safeguards.** Add checks only for concrete risks of loss or error.
+- **Keep metadata rebuildable** from local branches and explicit user choices.
+  Never guess which commits belong to a branch.
+- **Support ordinary work.** Edits, builds and plain Git amendments should
+  not make a repository unusable.
+- **Cooperate with Git.** Respect active operations and branches checked out in
+  other worktrees. Don't assume arbitrary concurrent filesystem changes.
+- **Preserve work and favor recovery.** Report what completed, where the
+  operation stopped and what the user can do next.
+
+## When adding or changing a command, flag or positional argument
+
+Review all of these and update affected docs, suggestions and tests together
+in the same change:
+
+- `bs help` for everyday workflows, `bs help --all` for every public command
+  and `bs help <command>` for individual usage.
+- [CLI.md](CLI.md) for every argument and option, its purpose and default.
+  Keep [README.md](README.md) high-level, not a command manual.
+- Context-aware, offline completions in every supported shell. See
+  [CONTRIBUTING.md](CONTRIBUTING.md#shell-completion) for the full test run.
+
+Implementation and passing checks aren't **Done**. The change must be merged
+and available to customers.
+
+## Treat Git subprocesses as expensive
+
+- **Minimize Git calls.** Every Git invocation starts a new process. Prefer
+  batch queries over repeated individual lookups, especially inside loops over
+  branches, commits or files.
+- **Reuse what we already know.** Pass resolved information between helpers
+  while it remains valid rather than independently rediscovering it in each
+  helper.
+- **Respect state changes.** Revalidate when an operation may have invalidated
+  earlier observations. Never sacrifice correctness or recovery guarantees for
+  performance.
+- **Consider scaling.** Ask how many Git calls a workflow requires with 1, 10
+  and 100 tracked branches.
+
+## Keep tests fast and representative
+
+- **Test pure logic directly.** Prefer unit tests for parsing, validation,
+  planning, formatting and other deterministic behavior that doesn't require
+  a Git repository.
+- **Use real Git where it matters.** Preserve integration coverage for Git
+  behavior, CLI workflows, state changes and recovery.
+- **Keep fixtures minimal.** Create only the branches, commits, worktrees and
+  remotes required by the behavior under test.
+- **Avoid redundant setup.** Prefer lightweight fixture helpers over exercising
+  unrelated CLI workflows as prerequisites. Preserve test isolation.
+- **Avoid duplicating coverage.** Exercise permutations and edge cases at the
+  lowest appropriate test level rather than repeating entire integration
+  workflows.
+
+## When a new workflow writes state
+
+Add a per-command `--dry-run` if it stages files, creates or rewrites commits,
+creates, moves or deletes branches, changes stack relationships or replay
+cutoffs, or updates remote branches or PRs. Exempt `bs init`, branch navigation
+and shell completion installation.
+
+Use the same plan for preview and execution. Show changes in order and say
+what Git can't verify. Test that both successful and failed previews leave
+local and remote state unchanged.
+
+## Education mode (coming soon)
+
+Teach developers the "secret" Git sauce behind `bs` so they understand what it
+does on their behalf and can reproduce the underlying Git workflows without
+relying on the tool.
+
+- `--explain` would **still execute**. Only in combination with a supported
+  `--dry-run` would it explain a plan without writes. Label planned steps
+  separately from commands actually run.
+- Explain meaningful Git commands in order and why each matters. Label
+  alternatives as such. Explain tracking, recovery, cascading across branches
+  and PR publishing separately from what Git alone does.
+- Teach `rebase.autoSquash` and `rebase.updateRefs` without changing them.
+  Preserve the selected replay range and leave unrelated refs untouched
+  even with those defaults enabled.
+- Keep explanations opt-in and on stderr. Redact sensitive arguments, omit
+  routine plumbing and add no Git calls or changes to the operation.
+
+Source: [Butter Stacks project brief](https://linear.app/hollacraft/project/butter-stacks-0c24a2b65140).
