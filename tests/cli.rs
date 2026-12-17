@@ -24,6 +24,8 @@ mod restack;
 mod submit;
 #[path = "cli/sync.rs"]
 mod sync;
+#[path = "cli/untrack.rs"]
+mod untrack;
 
 static NEXT_FIXTURE: AtomicUsize = AtomicUsize::new(0);
 
@@ -1029,7 +1031,7 @@ fn ls_rejects_cycles_and_missing_saved_refs_without_partial_output() {
     let renamed = fixture.run_butter(&checkout, &["ls"]);
     assert!(!renamed.status.success());
     assert!(renamed.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&renamed.stderr).contains("refs/heads/alpha"));
+    assert!(String::from_utf8_lossy(&renamed.stderr).contains("cycle in graph"));
     assert_eq!(fs::read(&metadata).unwrap(), cycle.as_bytes());
 }
 

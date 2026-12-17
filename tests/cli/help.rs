@@ -1,9 +1,10 @@
 use super::*;
 
-pub(super) const COMMANDS: [&str; 15] = [
+pub(super) const COMMANDS: [&str; 16] = [
     "init",
     "create",
     "track",
+    "untrack",
     "ls",
     "up",
     "down",
@@ -66,6 +67,7 @@ fn distinguishes_the_quick_reference_from_the_full_index() {
     }
     for option in [
         "--refresh",
+        "--missing",
         "--stack",
         "--no-interactive",
         "--dry-run",
