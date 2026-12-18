@@ -8,6 +8,40 @@
 
 Before offline checks, run `cargo fetch --locked`.
 
+### Adding and running Rust tests
+
+Test parsing, validation and planning cases in unit tests beside the code.
+Use real Git for representative CLI workflows. Test no-write and recovery
+guarantees independently: check what stayed unchanged or where work resumed.
+
+Start in [tests/cli.rs](tests/cli.rs) and follow the command module.
+Keep scenario-specific helpers there. The first [switch test](tests/cli/switch.rs)
+uses the shared [harness](tests/cli/harness.rs): `setup()` initializes a repo
+with an isolated home and Git configuration, `add_layer` creates and tracks
+each branch, then the test runs `bs switch` and checks the current branch.
+
+- Build only the history you need. Use Git for prerequisite commits and
+  `bs` for tracking. For an existing chain, use one command like
+  `bs track leaf --parent middle --parent trunk`. Exercise the actual command
+  under test.
+- `bs` expects success and returns stdout. `reject` expects failure and
+  returns stderr. `reject_without_changes` also compares local navigation
+  snapshots. They record untracked paths, not their contents or ignored
+  files. Check those and remote state separately when relevant.
+- On Unix, use `install_executable` for fixture scripts to avoid sharing an
+  open writer with concurrent tests. [Submit tests](tests/cli/submit.rs)
+  build the test-only Rust `gh` on demand through Cargo. Pseudo-terminal
+  tests need `python3` on `PATH`.
+
+From the repo root, run a focused unit test, a command module or the default
+suite. See [Shell completion](#shell-completion) for opt-in tests.
+
+```sh
+cargo test --locked --offline --bin bs has_unique_mapping
+cargo test --locked --offline --test cli restack::
+cargo test --locked --offline
+```
+
 ### Shell completion
 
 Use Bash, Zsh, Fish and PowerShell 7.7+ (`pwsh`) for the full completion
