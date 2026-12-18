@@ -388,6 +388,113 @@ mod tests {
     use super::{format_commit_detail, parse_commit_records};
 
     #[test]
+    fn defaults_to_compact_and_accepts_only_one_long_option() {
+        use super::{ListStyle, parse_args};
+        assert_eq!(parse_args(&[]).unwrap(), ListStyle::Compact);
+        for flag in ["-l", "--long"] {
+            assert_eq!(parse_args(&[flag.into()]).unwrap(), ListStyle::Long);
+        }
+        for args in ["-ll", "-l --long", "--compact", "branch"] {
+            let words = args
+                .split_whitespace()
+                .map(String::from)
+                .collect::<Vec<_>>();
+            assert!(parse_args(&words).is_err(), "{args}");
+        }
+    }
+
+    fn make_inventory(live: &[&str]) -> crate::stack::Inventory {
+        let mut tips = std::collections::HashMap::new();
+        for &branch in live {
+            let tip = crate::git::BranchTip {
+                reference: branch.into(),
+                oid: "tip".into(),
+            };
+            tips.insert(branch.into(), tip);
+        }
+        crate::stack::Inventory {
+            tips,
+            missing: vec![],
+            blockers: vec![],
+        }
+    }
+
+    fn make_edge(child: &str, parent: &str, cutoff: &str) -> crate::stack::Edge {
+        crate::stack::Edge {
+            child: child.into(),
+            parent: parent.into(),
+            cutoff: cutoff.into(),
+        }
+    }
+
+    fn render_rows(rows: &[super::GraphRow<'_>]) -> Vec<String> {
+        rows.iter()
+            .map(|row| row.render(crate::terminal::Color(false), row.branch, false))
+            .collect()
+    }
+
+    #[test]
+    fn lays_out_trunk_and_linear_rows_with_distinct_cutoffs() {
+        let inventory = make_inventory(&["main", "api", "web"]);
+        let web = make_edge("web", "api", "api-base");
+        let api = make_edge("api", "main", "main-base");
+
+        let empty = super::layout_graph("main", vec![], &inventory, Some("main"));
+        let rows = super::layout_graph("main", vec![&web, &api], &inventory, Some("api"));
+
+        assert_eq!(render_rows(&empty), ["◉ main"]);
+        assert_eq!(render_rows(&rows), ["◯ web", "◉ api", "◯ main"]);
+        assert_eq!(
+            rows.iter().map(|row| row.cutoff).collect::<Vec<_>>(),
+            [Some("api-base"), Some("main-base"), None]
+        );
+    }
+
+    #[test]
+    fn closes_nested_fork_lanes_before_joining_independent_roots() {
+        let inventory = make_inventory(&["main", "a", "b", "c", "d", "e", "f"]);
+        let edges = [
+            make_edge("a", "main", "1"),
+            make_edge("c", "b", "2"),
+            make_edge("e", "d", "3"),
+            make_edge("f", "d", "4"),
+            make_edge("d", "b", "5"),
+            make_edge("b", "main", "6"),
+        ];
+
+        let rows = super::layout_graph("main", edges.iter().collect(), &inventory, Some("d"));
+
+        assert_eq!(
+            render_rows(&rows),
+            [
+                "◯       a",
+                "│ ◯     c",
+                "│ │ ◯   e",
+                "│ │ │ ◯ f",
+                "│ │ ◉─┘ d",
+                "│ ◯─┘   b",
+                "◯─┘     main",
+            ]
+        );
+    }
+
+    #[test]
+    fn prunes_missing_leaves_but_keeps_missing_connectors_on_live_paths() {
+        let inventory = make_inventory(&["main", "live"]);
+        let edges = [
+            make_edge("gone", "base", "1"),
+            make_edge("live", "base", "2"),
+            make_edge("base", "main", "3"),
+        ];
+
+        let rows = super::layout_graph("main", edges.iter().collect(), &inventory, None);
+
+        assert_eq!(render_rows(&rows), ["◯ live", "× base", "◯ main"]);
+        assert!(rows[1].is_missing());
+        assert_eq!(rows[1].cutoff, Some("3"));
+    }
+
+    #[test]
     fn parse_commit_records_preserves_framing_and_sanitizes_subject_bytes() {
         let records = b"abc123\tbad\xff\ttext\0def456\t\0";
         let parsed = parse_commit_records(records).unwrap();
