@@ -286,3 +286,33 @@ fn push(remote: &str, head: &str) -> Result<()> {
         ))
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::PullAction;
+
+    #[test]
+    fn reports_publication_changes_without_claiming_an_unknown_head_is_up_to_date() {
+        assert_eq!(PullAction::Create("title".into()).status(), Some("created"));
+        for (head_changed, retarget, expected) in [
+            (Some(true), true, Some("updated, retargeted")),
+            (Some(true), false, Some("updated")),
+            (Some(false), true, Some("retargeted")),
+            (Some(false), false, Some("up to date")),
+            (None, true, Some("retargeted")),
+            (None, false, None),
+        ] {
+            let action = PullAction::Existing {
+                number: 42,
+                retarget,
+                head_changed,
+            };
+
+            assert_eq!(
+                action.status(),
+                expected,
+                "{head_changed:?}, retarget={retarget}"
+            );
+        }
+    }
+}
