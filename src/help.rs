@@ -441,3 +441,114 @@ pub(super) fn render(args: &[String]) -> CliResult<Option<String>> {
     };
     Ok(Some(page))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::render;
+
+    const TOPICS: [&str; 22] = [
+        "init",
+        "create",
+        "track",
+        "untrack",
+        "ls",
+        "switch",
+        "up",
+        "down",
+        "top",
+        "bottom",
+        "modify",
+        "move",
+        "reorder",
+        "restack",
+        "sync",
+        "continue",
+        "abort",
+        "submit",
+        "upgrade",
+        "uninstall",
+        "completion",
+        "help",
+    ];
+
+    #[test]
+    fn routes_every_public_topic_in_both_alias_orders_including_help_itself() {
+        assert_eq!(super::names().collect::<Vec<_>>(), TOPICS);
+        for topic in TOPICS {
+            let expected = render(&["help".into(), topic.into()]).unwrap().unwrap();
+
+            assert!(
+                expected.starts_with(&format!("Usage: bs {topic}")),
+                "{topic}"
+            );
+            assert!(expected.contains("\nExamples:\n"), "{topic}");
+            for alias in ["help", "--help", "-h"] {
+                for words in [[alias, topic], [topic, alias]] {
+                    let page = render(&words.map(String::from)).unwrap();
+
+                    assert_eq!(page.as_deref(), Some(expected.as_str()), "{words:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn distinguishes_quick_reference_from_both_index_spellings() {
+        let quick = render(&[]).unwrap().unwrap();
+        let index = render(&["help".into(), "--all".into()]).unwrap().unwrap();
+
+        assert!(quick.contains("\nStart a stack\n"));
+        assert!(!quick.contains("Butter Stacks commands and options"));
+        assert!(index.contains("Butter Stacks commands and options"));
+        for alias in ["help", "--help", "-h"] {
+            assert_eq!(render(&[alias.into()]).unwrap().unwrap(), quick);
+            for topic in ["all", "--all"] {
+                let page = render(&[alias.into(), topic.into()]).unwrap().unwrap();
+
+                assert_eq!(page, index, "{alias} {topic}");
+            }
+        }
+    }
+
+    #[test]
+    fn leaves_literal_branches_values_and_extra_command_arguments_to_dispatch() {
+        for words in [
+            ["create", "--", "help"],
+            ["move", "--", "help"],
+            ["create", "-m", "help"],
+            ["up", "--stack", "help"],
+            ["submit", "--stack", "help"],
+            ["create", "--help", "name"],
+            ["down", "help", "extra"],
+        ] {
+            let page = render(&words.map(String::from)).unwrap();
+
+            assert_eq!(page, None, "{words:?}");
+        }
+    }
+
+    #[test]
+    fn distinguishes_unknown_topics_from_malformed_help_requests() {
+        for (words, topic) in [
+            (["help", "missing"], "missing"),
+            (["missing", "--help"], "missing"),
+            (["help", "-all"], "-all"),
+            (["-h", "__complete"], "__complete"),
+        ] {
+            let error = render(&words.map(String::from)).unwrap_err();
+
+            assert_eq!(
+                error.to_string(),
+                format!("unknown command `{topic}`; run `bs help --all` for commands")
+            );
+        }
+        for words in [["-h", "ls", "extra"], ["help", "all", "submit"]] {
+            let error = render(&words.map(String::from)).unwrap_err();
+
+            assert_eq!(
+                error.to_string(),
+                "Usage: bs help [<command> | --all | all]"
+            );
+        }
+    }
+}

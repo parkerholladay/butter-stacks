@@ -595,3 +595,156 @@ fn read_state() -> CliResult<Option<stack::StackState>> {
         Err(error) => Err(error.to_string().into()),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::options_for_command;
+
+    fn get_options(input: &str) -> Option<Vec<&'static str>> {
+        let words = input
+            .split_whitespace()
+            .map(String::from)
+            .collect::<Vec<_>>();
+        options_for_command(&words)
+    }
+
+    #[test]
+    fn suppresses_even_globals_for_pending_values_literal_tails_and_invalid_options() {
+        for input in [
+            "create -m",
+            "create api -am",
+            "create api -um",
+            "modify -cam",
+            "modify --message",
+            "move -s",
+            "move --source",
+            "track --parent",
+            "upgrade --version",
+            "top --stack",
+            "restack --stack",
+            "sync --stack",
+            "create --",
+            "track --dry-run -- help",
+            "move -- target",
+            "unknown",
+            "help missing",
+            "create api web",
+            "create -au",
+            "modify --commit -c",
+            "modify --edit -c",
+            "modify -au",
+            "submit --stack --stack",
+            "reorder --dry-run --dry-run",
+            "untrack --missing api",
+        ] {
+            let options = get_options(input);
+
+            assert_eq!(options, None, "{input}");
+        }
+    }
+
+    #[test]
+    fn still_allows_globals_after_local_options_are_exhausted() {
+        for input in [
+            "-V",
+            "--version",
+            "ls -l",
+            "completion bash --print",
+            "uninstall --yes",
+            "upgrade --check --version v1.2.3",
+            "reorder --dry-run",
+            "move api -s web --dry-run",
+            "create api -am message --dry-run",
+            "modify -ucm message --dry-run",
+            "sync --stack api --dry-run",
+            "restack --dry-run --stack api",
+            "top --stack api",
+            "submit --stack --dry-run",
+            "untrack --missing --dry-run",
+            "track --refresh --dry-run",
+            "help help",
+            "help create",
+            "-h all",
+            "down --help",
+            "switch help",
+        ] {
+            let options = get_options(input);
+
+            assert_eq!(options, Some(vec![]), "{input}");
+        }
+    }
+
+    #[test]
+    fn offers_only_compatible_unused_options_after_clusters_and_previews() {
+        for (input, expected) in [
+            ("create api -am message", "--dry-run"),
+            ("create -um help api", "--dry-run"),
+            ("create --dry-run", "-m -a --all -u --update --"),
+            ("modify -ucm help", "--dry-run"),
+            ("modify -an", "--dry-run"),
+            ("modify --edit", "-a --all -u --update --dry-run"),
+            (
+                "modify --commit",
+                "-a --all -u --update -m --message --dry-run",
+            ),
+            ("move -s topic", "--dry-run --"),
+            ("move target --dry-run", "-s --source"),
+            ("track --dry-run", "--parent --refresh --"),
+            ("track --refresh", "--dry-run"),
+            ("untrack --dry-run", "--missing --"),
+            ("restack --stack api", "--dry-run"),
+            ("sync --dry-run", "--stack"),
+            ("submit --stack", "--dry-run"),
+            ("upgrade --check", "--version"),
+            ("completion fish", "--print"),
+        ] {
+            let options = get_options(input).unwrap();
+
+            assert_eq!(
+                options,
+                expected.split_whitespace().collect::<Vec<_>>(),
+                "{input}"
+            );
+        }
+    }
+
+    #[test]
+    fn allows_branch_options_after_bare_help_but_not_explicit_help_flags() {
+        for (command, expected) in [
+            ("create", "-m --dry-run -a --all -u --update"),
+            ("move", "-s --source --dry-run"),
+            ("track", "--dry-run --parent --refresh"),
+            ("untrack", "--dry-run"),
+        ] {
+            let options = get_options(&format!("{command} help")).unwrap();
+
+            assert_eq!(
+                options,
+                expected.split_whitespace().collect::<Vec<_>>(),
+                "{command}"
+            );
+            for flag in ["-h", "--help"] {
+                assert_eq!(get_options(&format!("{command} {flag}")), Some(vec![]));
+            }
+        }
+    }
+
+    #[test]
+    fn distinguishes_command_and_help_topic_choices() {
+        let topics = "init create track untrack ls switch up down top bottom modify move reorder restack sync continue abort submit upgrade uninstall completion help";
+        for (input, suffix) in [
+            ("", "--help -h --version -V"),
+            ("help", "--all all -h --help"),
+            ("--help", "--all all"),
+            ("-h", "--all all"),
+        ] {
+            let options = get_options(input).unwrap();
+
+            assert_eq!(options.join(" "), format!("{topics} {suffix}"), "{input}");
+        }
+        assert_eq!(
+            get_options("reorder"),
+            Some(vec!["--dry-run", "help", "--help", "-h"])
+        );
+    }
+}
