@@ -65,6 +65,82 @@ fn strip_color(text: &str) -> String {
     })
 }
 
+#[cfg(unix)]
+fn install_executable(path: &Path, script: &str, mode: u32) {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => assert!(meta.is_file(), "not a regular fixture file: {path:?}"),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => panic!("inspect fixture executable {path:?}: {error}"),
+    }
+
+    // A writer opened in the harness can be inherited by another test's child, causing ETXTBSY.
+    let output = Command::new("/bin/sh")
+        .env_clear()
+        .args([
+            "-c",
+            r#"printf '%s' "$1" > "$2""#,
+            "install-executable",
+            script,
+        ])
+        .arg(path)
+        .output()
+        .expect("run fixture executable writer");
+    assert!(
+        output.status.success(),
+        "write fixture executable {path:?}: {}: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn install_executable_preserves_literal_scripts_and_replaces_contents_and_mode() {
+    use std::os::unix::fs::MetadataExt;
+
+    let fixture = Fixture::new();
+    let path = fixture.root.join("tool '$1'");
+    let script = "#!/bin/sh\nprintf '%s\\n' \"$0\" \"$1\" '$(exit 1)'\n";
+
+    install_executable(&path, script, 0o700);
+    let output = Command::new(&path).arg("two words").output().unwrap();
+
+    assert_eq!(fs::read(&path).unwrap(), script.as_bytes());
+    assert_eq!(fs::metadata(&path).unwrap().mode() & 0o7777, 0o700);
+    assert!(output.status.success());
+    assert_eq!(
+        output.stdout,
+        format!("{}\ntwo words\n$(exit 1)\n", path.display()).as_bytes()
+    );
+
+    let replacement = "#!/bin/sh\nexit 42";
+
+    install_executable(&path, replacement, 0o755);
+
+    assert_eq!(fs::read(&path).unwrap(), replacement.as_bytes());
+    assert_eq!(fs::metadata(&path).unwrap().mode() & 0o7777, 0o755);
+    assert_eq!(Command::new(path).status().unwrap().code(), Some(42));
+}
+
+#[cfg(unix)]
+#[test]
+fn install_executable_rejects_symlinks_without_changing_the_target() {
+    let fixture = Fixture::new();
+    let target = fixture.root.join("target");
+    let link = fixture.root.join("link");
+    fs::write(&target, "original").unwrap();
+    let mode = fs::metadata(&target).unwrap().permissions().mode();
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+
+    let result = std::panic::catch_unwind(|| install_executable(&link, "#!/bin/sh\n", 0o755));
+
+    assert_eq!(fs::read_link(link).unwrap(), target);
+    assert_eq!(fs::read(&target).unwrap(), b"original");
+    assert_eq!(fs::metadata(target).unwrap().permissions().mode(), mode);
+    assert!(result.is_err());
+}
+
 struct Fixture {
     root: PathBuf,
     home: PathBuf,
@@ -104,12 +180,11 @@ impl Fixture {
             .unwrap();
         std::os::unix::fs::symlink(real_git, bin.join("real-git")).unwrap();
         let wrapper = bin.join("git");
-        fs::write(
+        install_executable(
             &wrapper,
-            format!("#!/bin/sh\n{script}\nexec real-git \"$@\"\n"),
-        )
-        .unwrap();
-        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+            &format!("#!/bin/sh\n{script}\nexec real-git \"$@\"\n"),
+            0o755,
+        );
         self.path =
             std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&self.path)))
                 .unwrap();
@@ -9146,8 +9221,6 @@ fn create_revalidates_existing_metadata_graph_after_temporary_metadata_sync() {
 
 #[cfg(unix)]
 fn assert_create_rejects_stale_graph(should_wait_for_temp: bool) {
-    use std::os::unix::fs::PermissionsExt;
-
     let fixture = Fixture::new();
     let checkout = fixture.root.join("create-stale-metadata-graph");
     fixture.create_checkout(&checkout);
@@ -9197,9 +9270,9 @@ fn assert_create_rejects_stale_graph(should_wait_for_temp: bool) {
         .map(|directory| directory.join("git"))
         .find(|candidate| candidate.is_file())
         .expect("fixture PATH contains real Git");
-    fs::write(
+    install_executable(
         &wrapper,
-        format!(
+        &format!(
             "#!/bin/sh\n\
              if [ -d '{}/.git/butter-stacks.lock' ] && {temp_check} && [ \"$1\" = rev-parse ] && [ \"$2\" = --show-object-format=storage ] && [ ! -e '{}' ]; then\n\
                : > '{}'\n\
@@ -9218,9 +9291,8 @@ fn assert_create_rejects_stale_graph(should_wait_for_temp: bool) {
             real_git.display(),
             real_git.display()
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+        0o755,
+    );
     let mut path = wrapper_dir.as_os_str().to_owned();
     path.push(":");
     path.push(&fixture.path);
