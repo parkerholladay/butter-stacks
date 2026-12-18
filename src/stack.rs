@@ -249,32 +249,36 @@ pub(super) fn inventory(state: &StackState) -> CliResult<Inventory> {
                 .text("; restore it from verified history")
         })?,
     );
-    let mut missing = Vec::new();
     let rows = state.leaf_first();
     for edge in &rows {
         validate_oid(&edge.cutoff, oid_length)?;
         if let Some(tip) = crate::git::lookup_local(&common, &edge.child)? {
             tips.insert(edge.child.clone(), tip);
-        } else {
-            missing.push(edge.child.clone());
         }
     }
+    Ok(classify_inventory(&rows, tips))
+}
+
+fn classify_inventory(rows: &[&Edge], tips: HashMap<String, crate::git::BranchTip>) -> Inventory {
+    let mut missing = Vec::new();
     let mut disconnected = BTreeSet::new();
     let mut blockers = Vec::new();
-    for edge in rows.into_iter().rev() {
-        if !tips.contains_key(&edge.parent) || disconnected.contains(&edge.parent) {
+    for edge in rows.iter().rev() {
+        if !tips.contains_key(&edge.child) {
+            missing.push(edge.child.clone());
             disconnected.insert(&edge.child);
-            if tips.contains_key(&edge.child) {
-                blockers.push(edge.child.clone());
-            }
+        } else if disconnected.contains(&edge.parent) {
+            blockers.push(edge.child.clone());
+            disconnected.insert(&edge.child);
         }
     }
+    missing.reverse();
     blockers.reverse();
-    Ok(Inventory {
+    Inventory {
         tips,
         missing,
         blockers,
-    })
+    }
 }
 
 fn is_stale(edge: &Edge, child: &crate::git::BranchTip) -> CliResult<bool> {
@@ -403,7 +407,7 @@ fn strip_line_ending(value: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::{Edge, StackState, is_exact_extension};
+    use super::{Edge, StackState, classify_inventory, is_exact_extension};
     use super::{parse_state, serialize_state, validate_graph, validate_oid};
 
     fn make_edge(child: &str, parent: &str) -> Edge {
@@ -573,6 +577,39 @@ mod tests {
                 .map(|(child, parent)| make_edge(child, parent))
                 .collect(),
         }
+    }
+
+    #[test]
+    fn classifies_alternating_gaps_and_live_descendants_in_leaf_first_order() {
+        let state = make_stack(&[
+            ("a", "main"),
+            ("b", "a"),
+            ("c", "b"),
+            ("d", "c"),
+            ("e", "d"),
+            ("f", "e"),
+            ("g", "b"),
+            ("h", "a"),
+            ("z", "main"),
+        ]);
+        let tips = ["main", "a", "c", "d", "f", "g", "h", "z"]
+            .into_iter()
+            .map(|name| {
+                let tip = crate::git::BranchTip {
+                    reference: name.into(),
+                    oid: format!("{name}-tip"),
+                };
+                (name.into(), tip)
+            })
+            .collect();
+
+        let inventory = classify_inventory(&state.leaf_first(), tips);
+
+        assert_eq!(inventory.missing, ["e", "b"]);
+        assert_eq!(inventory.blockers, ["f", "d", "c", "g"]);
+        assert_eq!(inventory.tips["d"].oid, "d-tip");
+        assert_eq!(inventory.tips["h"].oid, "h-tip");
+        assert_eq!(inventory.tips["z"].oid, "z-tip");
     }
 
     #[test]
