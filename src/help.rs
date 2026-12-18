@@ -84,6 +84,7 @@ Combine -a or -u with -m as -am or -um. Put the message in a separate argument."
                 purpose: "Adopt a local branch or repair tracked links.",
                 details: "Defaults to the current branch. No branches move.
 Use -- before a branch named help.
+Press Enter to accept the suggested parent or choose another.
 
   --parent <parent>  Name the immediate parent. Repeat toward trunk to
                      adopt a chain, or give one to correct a tracked link.

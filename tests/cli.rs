@@ -42,6 +42,9 @@ mod submit;
 mod switch;
 #[path = "cli/sync.rs"]
 mod sync;
+#[cfg(unix)]
+#[path = "cli/track_order.rs"]
+mod track_order;
 #[path = "cli/untrack.rs"]
 mod untrack;
 

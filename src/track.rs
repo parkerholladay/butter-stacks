@@ -448,13 +448,14 @@ fn build_interactive_selection(
     let mut child = target.clone();
 
     loop {
-        let choices = get_parent_choices(&child, state, &new_edges, trunk_tip)?;
+        let mut choices = get_parent_choices(&child, state, &new_edges, trunk_tip)?;
         if choices.is_empty() {
             return Err(warning(format!(
                 "no eligible local parent is available for `{}`",
                 child.reference
             )));
         }
+        order_parent_choices(&mut choices, &child.oid, &state.trunk)?;
         let selected = invocation
             .select(
                 &format!("Select parent for {}", short_branch_name(&child.reference)),
@@ -477,6 +478,56 @@ fn build_interactive_selection(
         new_edges,
         observed_tips,
     })
+}
+
+fn order_parent_choices(choices: &mut [ParentChoice], child: &str, trunk: &str) -> GitResult<()> {
+    if choices.len() < 2 {
+        return Ok(());
+    }
+    let cutoff = choices
+        .iter()
+        .find(|choice| choice.tip.reference == trunk)
+        .map(|choice| choice.edge.cutoff.as_str());
+    let history = if cutoff == Some(child)
+        || choices
+            .iter()
+            .all(|choice| choice.tip.reference == trunk || choice.tip.oid == child)
+    {
+        String::new()
+    } else {
+        let range = cutoff.map_or_else(|| child.to_owned(), |base| format!("{base}..{child}"));
+        git(&["rev-list", "--first-parent", &range, "--"])?
+    };
+    sort_parent_choices(choices, child, trunk, &history);
+    Ok(())
+}
+
+fn sort_parent_choices(choices: &mut [ParentChoice], child: &str, trunk: &str, history: &str) {
+    #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    enum Rank {
+        FirstParent(usize),
+        Trunk,
+        Other,
+    }
+
+    let mut ranks: BTreeMap<_, _> = choices
+        .iter()
+        .map(|choice| (choice.tip.oid.clone(), Rank::Other))
+        .collect();
+    for (distance, oid) in history.lines().enumerate() {
+        if let Some(rank) = ranks.get_mut(oid) {
+            *rank = Rank::FirstParent(distance);
+        }
+    }
+    ranks.insert(child.to_owned(), Rank::FirstParent(0));
+    // Stable sorting preserves the picker's alphabetical order within each rank.
+    choices.sort_by_key(|choice| {
+        if choice.tip.reference == trunk {
+            Rank::Trunk
+        } else {
+            ranks[&choice.tip.oid]
+        }
+    });
 }
 
 fn get_parent_choices(
@@ -625,7 +676,68 @@ fn strip_line_ending(value: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_args;
+    use super::{
+        BranchTip, Edge, ParentChoice, order_parent_choices, parse_args, sort_parent_choices,
+    };
+
+    fn build_choices(tips: &[(&str, &str)]) -> Vec<ParentChoice> {
+        tips.iter()
+            .map(|&(name, oid)| ParentChoice {
+                tip: BranchTip {
+                    reference: name.into(),
+                    oid: oid.into(),
+                },
+                edge: Edge {
+                    child: "tip".into(),
+                    parent: name.into(),
+                    cutoff: oid.into(),
+                },
+                label: name.into(),
+            })
+            .collect()
+    }
+
+    fn get_labels(choices: &[ParentChoice]) -> Vec<&str> {
+        choices.iter().map(|choice| choice.label.as_str()).collect()
+    }
+
+    #[test]
+    fn groups_tied_tips_before_trunk_and_keeps_other_choices_in_name_order() {
+        let mut choices = build_choices(&[
+            ("base", "1"),
+            ("docs", "2"),
+            ("old", "0"),
+            ("side", "4"),
+            ("ui", "3"),
+            ("web", "2"),
+            ("trunk", "0"),
+        ]);
+
+        sort_parent_choices(&mut choices, "3", "trunk", "3\n2\n1");
+
+        assert_eq!(
+            get_labels(&choices),
+            ["ui", "docs", "web", "base", "trunk", "old", "side"]
+        );
+    }
+
+    #[test]
+    fn prefers_same_tip_branches_even_when_child_equals_trunk_cutoff() {
+        let mut choices = build_choices(&[("old", "0"), ("ui", "1"), ("web", "1"), ("trunk", "1")]);
+
+        order_parent_choices(&mut choices, "1", "trunk").unwrap();
+
+        assert_eq!(get_labels(&choices), ["ui", "web", "trunk", "old"]);
+    }
+
+    #[test]
+    fn ranks_first_parents_then_alternatives_without_an_eligible_trunk() {
+        let mut choices = build_choices(&[("a", "4"), ("b", "1"), ("c", "5"), ("d", "2")]);
+
+        sort_parent_choices(&mut choices, "3", "trunk", "3\n2\n1\n0");
+
+        assert_eq!(get_labels(&choices), ["d", "b", "a", "c"]);
+    }
 
     #[test]
     fn selects_current_or_named_branches_and_preserves_parent_order() {
