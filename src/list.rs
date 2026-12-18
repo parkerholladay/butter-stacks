@@ -2,7 +2,7 @@ use std::{collections::HashMap, fs, io};
 
 use crate::{CliResult, Diagnostic, failure, git, stack, warning};
 
-const LANE_COLORS: [u8; 5] = [36, 32, 33, 34, 35];
+const LANE_COLORS: [u8; 5] = [32, 36, 34, 35, 33];
 
 #[derive(Clone, Copy)]
 enum Segment {
@@ -431,6 +431,21 @@ mod tests {
         rows.iter()
             .map(|row| row.render(crate::terminal::Color(false), row.branch, false))
             .collect()
+    }
+
+    #[test]
+    fn cycles_lane_colors_without_changing_plain_text() {
+        use crate::terminal::Color;
+
+        for (lane, code) in [32, 36, 34, 35, 33, 32].into_iter().enumerate() {
+            let segment = super::Segment::Lane(lane);
+
+            let colored = segment.render(Color(true), "│ ");
+            let plain = segment.render(Color(false), "│ ");
+
+            assert_eq!(colored, format!("\x1b[{code}m│ \x1b[0m"));
+            assert_eq!(plain, "│ ");
+        }
     }
 
     #[test]
