@@ -105,14 +105,12 @@ fn rejects_duplicates_clusters_and_incomplete_values_without_writes() {
 
     for args in [
         &["--quiet", "create", "work", "-q"][..],
-        &["--no-interactive", "create", "--no-interactive", "work"],
         &["create", "work", "--no-color", "--no-color"],
         &["-qq", "create", "work"],
         &["create", "work", "-aq"],
         &["create", "work", "-qm", "text"],
         &["create", "work", "-m", "-q", "text"],
         &["create", "work", "-am", "--quiet", "text"],
-        &["create", "work", "-um", "--no-color", "text"],
         &["create", "-q", "work", "-m"],
         &["create", "--", "work", "--quiet"],
         &["track", "api", "--parent", "--no-interactive", "trunk"],

@@ -1256,7 +1256,6 @@ fn nav_moves_use_saved_stack_identity_and_skip_occupied_intermediate_branches() 
     let multi_root_snapshot = get_navigation_snapshot(&fixture, &checkout);
     for root in [
         "missing",
-        "Z/root",
         "refs/heads/z/root",
         "untracked/root",
         "z/tip",

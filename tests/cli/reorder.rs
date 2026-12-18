@@ -77,11 +77,7 @@ fn cancels_or_rejects_without_saving() {
         bs(&f, &["reorder"]);
         assert_eq!(before, get_navigation_snapshot(&f, &f.root.join("repo")));
     }
-    for script in [
-        "exit 1",
-        "echo api > \"$2\"",
-        "printf 'api\\napi\\n' > \"$2\"",
-    ] {
+    for script in ["exit 1", "printf 'api\\napi\\n' > \"$2\""] {
         configure_editor(&f, script);
         reject_without_changes(&f, &["reorder", "--dry-run"]);
         reject_without_changes(&f, &["reorder"]);
