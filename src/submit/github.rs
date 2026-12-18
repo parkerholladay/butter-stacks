@@ -89,45 +89,7 @@ impl<'a> Github<'a> {
                 &[("state", "all"), ("head", &format!("{owner}:{head}"))],
             )
             .map_err(|e| e.context(format!("reading PRs for {head}: ")))?;
-        let mut open = None;
-        let mut closed = false;
-        for pr in pulls {
-            let source = &pr["head"];
-            let invalid = || failure(format!("cannot verify PR information for {head}"));
-            let branch = source["ref"].as_str().ok_or_else(invalid)?;
-            let repo = source["repo"]["full_name"].as_str().ok_or_else(invalid)?;
-            if branch != head || !repo.eq_ignore_ascii_case(self.repo) {
-                continue;
-            }
-            match pr["state"].as_str() {
-                Some("open") if open.is_none() => {
-                    open = Some(Pull {
-                        number: id(&pr["number"])?,
-                        base: pr["base"]["ref"].as_str().ok_or_else(invalid)?.to_owned(),
-                        head_changed: tip.zip(source["sha"].as_str()).and_then(|(tip, sha)| {
-                            (sha.len() == tip.len() && sha.bytes().all(|b| b.is_ascii_hexdigit()))
-                                .then(|| !tip.eq_ignore_ascii_case(sha))
-                        }),
-                    });
-                }
-                Some("open") => {
-                    return Err(warning(format!("ambiguous open PRs for {head}"))
-                        .text("; resolve duplicate PRs first"));
-                }
-                Some("closed") => {
-                    let sha = source["sha"].as_str().ok_or_else(invalid)?;
-                    closed |= tip.is_some_and(|t| t == sha);
-                }
-                _ => return Err(invalid()),
-            }
-        }
-        if closed && open.is_none() {
-            return Err(
-                warning(format!("a closed or merged PR already covers {head}"))
-                    .text("; inspect it before submitting new work"),
-            );
-        }
-        Ok(open)
+        select_pull(pulls, self.repo, head, tip)
     }
 
     pub fn create_pr(&self, head: &str, base: &str, title: &str) -> Result<u64> {
@@ -183,6 +145,53 @@ impl<'a> Github<'a> {
         .map_err(|e| e.context(format!("writing comment for #{number}: ")))?;
         Ok(())
     }
+}
+
+fn select_pull(
+    pulls: Vec<Value>,
+    expected_repo: &str,
+    head: &str,
+    tip: Option<&str>,
+) -> Result<Option<Pull>> {
+    let mut open = None;
+    let mut has_closed_tip = false;
+    for pr in pulls {
+        let source = &pr["head"];
+        let invalid = || failure(format!("cannot verify PR information for {head}"));
+        let branch = source["ref"].as_str().ok_or_else(invalid)?;
+        let repo = source["repo"]["full_name"].as_str().ok_or_else(invalid)?;
+        if branch != head || !repo.eq_ignore_ascii_case(expected_repo) {
+            continue;
+        }
+        match pr["state"].as_str() {
+            Some("open") if open.is_none() => {
+                open = Some(Pull {
+                    number: id(&pr["number"])?,
+                    base: pr["base"]["ref"].as_str().ok_or_else(invalid)?.to_owned(),
+                    head_changed: tip.zip(source["sha"].as_str()).and_then(|(tip, sha)| {
+                        (sha.len() == tip.len() && sha.bytes().all(|b| b.is_ascii_hexdigit()))
+                            .then(|| !tip.eq_ignore_ascii_case(sha))
+                    }),
+                });
+            }
+            Some("open") => {
+                return Err(warning(format!("ambiguous open PRs for {head}"))
+                    .text("; resolve duplicate PRs first"));
+            }
+            Some("closed") => {
+                let sha = source["sha"].as_str().ok_or_else(invalid)?;
+                has_closed_tip |= tip.is_some_and(|t| t == sha);
+            }
+            _ => return Err(invalid()),
+        }
+    }
+    if has_closed_tip && open.is_none() {
+        return Err(
+            warning(format!("a closed or merged PR already covers {head}"))
+                .text("; inspect it before submitting new work"),
+        );
+    }
+    Ok(open)
 }
 
 const MARKER: &str = "<!-- butter-stacks:navigation:v1 -->";
@@ -286,7 +295,131 @@ fn is_navigation(body: &str, number: u64) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::is_navigation;
+    use super::{is_navigation, select_pull};
+    use serde_json::{Value, json};
+
+    const TIP: &str = "abcdef0123456789abcdef0123456789abcdef01";
+
+    fn make_pull(state: &str) -> Value {
+        json!({
+            "state": state,
+            "number": 17,
+            "head": {"ref": "topic", "repo": {"full_name": "Team/Example"}, "sha": TIP},
+            "base": {"ref": "parent"}
+        })
+    }
+
+    #[test]
+    fn matches_the_exact_branch_and_ignores_repo_case_but_not_forks() {
+        let fork = json!({"head": {"ref": "topic", "repo": {"full_name": "fork/example"}}});
+        let other = json!({"head": {"ref": "Topic", "repo": {"full_name": "team/example"}}});
+        let pulls = vec![fork, make_pull("open"), other];
+
+        let pull = select_pull(pulls, "team/example", "topic", Some(TIP))
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(pull.number, 17);
+        assert_eq!(pull.base, "parent");
+        assert_eq!(pull.head_changed, Some(false));
+    }
+
+    #[test]
+    fn compares_only_well_formed_open_shas_with_a_known_tip() {
+        for (sha, tip, expected) in [
+            (Some(json!(TIP.to_uppercase())), Some(TIP), Some(false)),
+            (Some(json!("b".repeat(40))), Some(TIP), Some(true)),
+            (Some(json!("z".repeat(40))), Some(TIP), None),
+            (Some(json!("abc")), Some(TIP), None),
+            (Some(json!(42)), Some(TIP), None),
+            (None, Some(TIP), None),
+            (Some(json!(TIP)), None, None),
+        ] {
+            let mut item = make_pull("open");
+            item["head"].as_object_mut().unwrap().remove("sha");
+            if let Some(sha) = sha {
+                item["head"]["sha"] = sha;
+            }
+
+            let pull = select_pull(vec![item], "team/example", "topic", tip)
+                .unwrap()
+                .unwrap();
+
+            assert_eq!(pull.head_changed, expected);
+        }
+    }
+
+    #[test]
+    fn blocks_only_an_exact_closed_tip_without_an_open_pull() {
+        let mut closed = make_pull("closed");
+        closed["number"] = json!(16);
+        let select = |pulls| select_pull(pulls, "team/example", "topic", Some(TIP));
+
+        let error = select(vec![closed.clone()]).err().unwrap();
+
+        assert!(
+            error
+                .to_string()
+                .contains("a closed or merged PR already covers topic")
+        );
+        assert!(select(vec![]).unwrap().is_none());
+        assert!(
+            select_pull(vec![closed.clone()], "team/example", "topic", None)
+                .unwrap()
+                .is_none()
+        );
+        for sha in [TIP.to_uppercase(), "b".repeat(40)] {
+            let mut other = closed.clone();
+            other["head"]["sha"] = json!(sha);
+
+            assert!(select(vec![other]).unwrap().is_none());
+        }
+        for pulls in [
+            vec![closed.clone(), make_pull("open")],
+            vec![make_pull("open"), closed],
+        ] {
+            assert_eq!(select(pulls).unwrap().unwrap().number, 17);
+        }
+    }
+
+    #[test]
+    fn validates_identity_before_filtering_and_matching_fields_before_selection() {
+        let mut missing_base = make_pull("open");
+        missing_base["base"] = Value::Null;
+        let mut bad_closed = make_pull("closed");
+        bad_closed["head"]["sha"] = Value::Null;
+        for item in [
+            json!({"head": {"repo": {"full_name": "fork/example"}}}),
+            json!({"head": {"ref": "other"}}),
+            make_pull("unknown"),
+            missing_base,
+            bad_closed,
+        ] {
+            let result = select_pull(vec![item], "team/example", "topic", None);
+
+            assert_eq!(
+                result.err().unwrap().to_string(),
+                "cannot verify PR information for topic"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_a_bad_first_number_before_base_and_a_duplicate_before_its_number() {
+        let mut invalid = make_pull("open");
+        invalid["number"] = json!(0);
+        invalid["base"] = Value::Null;
+        let select = |pulls| select_pull(pulls, "team/example", "topic", Some(TIP));
+
+        let first = select(vec![invalid.clone()]).err().unwrap();
+        let duplicate = select(vec![make_pull("open"), invalid]).err().unwrap();
+
+        assert_eq!(first.to_string(), "invalid GitHub ID or PR number");
+        assert_eq!(
+            duplicate.to_string(),
+            "ambiguous open PRs for topic; resolve duplicate PRs first"
+        );
+    }
 
     #[test]
     fn renders_flat_navigation_tip_first_with_the_current_layer_marked() {
