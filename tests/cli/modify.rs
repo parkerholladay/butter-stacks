@@ -1,24 +1,12 @@
-use super::*;
+use super::harness::{
+    Fixture, NavigationSnapshot, bs, get_navigation_snapshot, git, oid, setup as setup_trunk,
+};
+#[cfg(unix)]
+use super::harness::{Terminal, install_executable};
+use std::fs;
 
 #[path = "modify/replay.rs"]
 mod replay;
-
-fn git(f: &Fixture, args: &[&str]) -> String {
-    String::from_utf8(f.run_git(&f.root.join("repo"), args).stdout)
-        .unwrap()
-        .trim_end()
-        .to_owned()
-}
-
-fn oid(f: &Fixture, name: &str) -> String {
-    git(f, &["rev-parse", name])
-}
-
-fn bs(f: &Fixture, args: &[&str]) -> String {
-    let out = f.run_butter(&f.root.join("repo"), args);
-    assert!(out.status.success(), "{args:?}: {out:?}");
-    String::from_utf8(out.stdout).unwrap()
-}
 
 fn reject(f: &Fixture, args: &[&str]) -> String {
     let out = f.run_butter(&f.root.join("repo"), args);
@@ -40,11 +28,7 @@ fn layer(f: &Fixture, branch: &str, file: &str) {
 }
 
 fn setup() -> Fixture {
-    let f = Fixture::new();
-    f.create_checkout(&f.root.join("repo"));
-    git(&f, &["config", "user.name", "Butter Tests"]);
-    git(&f, &["config", "user.email", "test@example.invalid"]);
-    bs(&f, &["init", "trunk"]);
+    let f = setup_trunk();
     layer(&f, "web", "page");
     f
 }

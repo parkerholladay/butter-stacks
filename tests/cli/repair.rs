@@ -1,48 +1,13 @@
-use super::{Fixture, commit_empty, fs, get_navigation_snapshot};
+use super::{
+    fs,
+    harness::{
+        Fixture, add_layer, bs, commit_empty, get_navigation_snapshot, git, reject_without_changes,
+        setup,
+    },
+};
 
 #[path = "repair/preview.rs"]
 mod preview;
-
-pub(super) fn setup() -> Fixture {
-    let f = Fixture::new();
-    f.create_checkout(&f.root.join("repo"));
-    git(&f, &["config", "user.name", "Butter Tests"]);
-    git(&f, &["config", "user.email", "test@example.invalid"]);
-    bs(&f, &["init", "trunk"]);
-    f
-}
-
-pub(super) fn git(f: &Fixture, args: &[&str]) -> String {
-    String::from_utf8(f.run_git(&f.root.join("repo"), args).stdout)
-        .unwrap()
-        .trim_end()
-        .to_owned()
-}
-
-pub(super) fn bs(f: &Fixture, args: &[&str]) -> String {
-    let output = f.run_butter(&f.root.join("repo"), args);
-    assert!(
-        output.status.success(),
-        "{args:?}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8(output.stdout).unwrap()
-}
-
-pub(super) fn add_layer(f: &Fixture, branch: &str, parent: &str) {
-    git(f, &["checkout", "-b", branch, parent]);
-    commit_empty(f, &f.root.join("repo"), &format!("work on {branch}"));
-    bs(f, &["track", branch, "--parent", parent]);
-}
-
-pub(super) fn reject(f: &Fixture, args: &[&str]) -> String {
-    let repo = f.root.join("repo");
-    let before = get_navigation_snapshot(f, &repo);
-    let output = f.run_butter(&repo, args);
-    assert!(!output.status.success(), "{args:?}");
-    assert_eq!(get_navigation_snapshot(f, &repo), before);
-    String::from_utf8(output.stderr).unwrap()
-}
 
 #[test]
 fn retains_child_range_after_parent_only_amendment() {
@@ -154,7 +119,7 @@ fn refreshes_only_the_selected_stack_after_native_autosquash() {
         fs::read_to_string(repo.join("untracked")).unwrap(),
         "untouched"
     );
-    let error = reject(&f, &["ls"]);
+    let error = reject_without_changes(&f, &["ls"]);
     assert!(error.contains("  - other-tip\nInspect"));
     assert!(!error.contains("bs track --refresh"));
 
@@ -204,10 +169,10 @@ fn corrects_one_parent_and_rejects_invalid_edits() {
         &["track", "child", "--parent", "unknown"],
         &["track", "child", "--parent", "base", "--parent", "trunk"],
     ] {
-        assert!(!reject(&f, args).is_empty());
+        assert!(!reject_without_changes(&f, args).is_empty());
     }
     git(&f, &["branch", "-f", "child", "base"]);
-    assert!(reject(&f, &["track", "base", "--parent", "child"]).contains("cycle"));
+    assert!(reject_without_changes(&f, &["track", "base", "--parent", "child"]).contains("cycle"));
     bs(&f, &["track", "child", "--parent", "trunk"]);
 }
 
@@ -222,12 +187,12 @@ fn rejects_partial_and_non_linear_replacements() {
     git(&f, &["branch", "-f", "b", "a"]);
     git(&f, &["branch", "-f", "c", "trunk"]);
 
-    assert!(reject(&f, &["track", "--refresh"]).contains("not an ancestor"));
+    assert!(reject_without_changes(&f, &["track", "--refresh"]).contains("not an ancestor"));
 
     git(&f, &["checkout", "c"]);
     commit_empty(&f, &f.root.join("repo"), "side");
     git(&f, &["merge", "--no-ff", "-m", "merge", "b"]);
-    assert!(reject(&f, &["track", "--refresh"]).contains("linear"));
+    assert!(reject_without_changes(&f, &["track", "--refresh"]).contains("linear"));
 }
 
 #[test]
@@ -243,7 +208,7 @@ fn refuses_ambiguous_trunk_repair() {
     git(&f, &["checkout", "trunk"]);
     git(&f, &["merge", "--no-ff", "-m", "right first", "left"]);
 
-    let error = reject(&f, &["track", "topic", "--parent", "trunk"]);
+    let error = reject_without_changes(&f, &["track", "topic", "--parent", "trunk"]);
 
     assert!(error.contains("exactly one merge base"), "{error}");
 }
@@ -265,7 +230,7 @@ fn distinguishes_missing_cutoffs_from_corrupt_objects_and_wrong_types() {
     fs::write(&object, "broken").unwrap();
 
     for args in [&["ls"][..], &["track", "--refresh"]] {
-        assert!(!reject(&f, args).contains("bs track --refresh"));
+        assert!(!reject_without_changes(&f, args).contains("bs track --refresh"));
     }
     fs::remove_file(object).unwrap();
     let metadata = f.root.join("repo/.git/butter-stacks");
@@ -275,9 +240,9 @@ fn distinguishes_missing_cutoffs_from_corrupt_objects_and_wrong_types() {
         saved.replace(&old, &git(&f, &["rev-parse", "HEAD^{tree}"])),
     )
     .unwrap();
-    assert!(reject(&f, &["ls"]).contains("not a commit"));
+    assert!(reject_without_changes(&f, &["ls"]).contains("not a commit"));
     fs::write(metadata, saved).unwrap();
-    let error = reject(&f, &["ls"]);
+    let error = reject_without_changes(&f, &["ls"]);
     assert!(
         error.contains("bs track --refresh 'child'\\''$'"),
         "{error}"

@@ -1,12 +1,15 @@
 #[cfg(unix)]
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 use std::{
     ffi::OsStr,
-    fs, io,
+    fs,
     path::{Path, PathBuf},
     process::{Command, Output},
-    sync::atomic::{AtomicUsize, Ordering},
 };
+
+use harness::{Fixture, commit_empty, get_navigation_snapshot};
+#[cfg(unix)]
+use harness::{Terminal, expected_problem, install_executable, strip_color};
 
 #[cfg(unix)]
 #[path = "cli/completion.rs"]
@@ -17,6 +20,8 @@ mod dry_run;
 mod forks;
 #[path = "cli/global_options.rs"]
 mod global_options;
+#[path = "cli/harness.rs"]
+mod harness;
 #[path = "cli/help.rs"]
 mod help;
 #[path = "cli/modify.rs"]
@@ -39,60 +44,6 @@ mod switch;
 mod sync;
 #[path = "cli/untrack.rs"]
 mod untrack;
-
-static NEXT_FIXTURE: AtomicUsize = AtomicUsize::new(0);
-
-#[cfg(unix)]
-#[derive(Clone, Copy)]
-enum Terminal {
-    Stdout(u16),
-    Stderr,
-}
-
-#[cfg(unix)]
-fn expected_problem(code: u8, reason: &str) -> String {
-    format!("\x1b[{code}mbs:\x1b[0m \x1b[{code}m{reason}\x1b[0m")
-}
-
-#[cfg(unix)]
-fn strip_color(text: &str) -> String {
-    [
-        "0", "1", "31", "32", "33", "34", "35", "36", "1;32", "1;33", "1;34", "1;35", "1;36",
-    ]
-    .iter()
-    .fold(text.to_owned(), |s, code| {
-        s.replace(&format!("\x1b[{code}m"), "")
-    })
-}
-
-#[cfg(unix)]
-fn install_executable(path: &Path, script: &str, mode: u32) {
-    match fs::symlink_metadata(path) {
-        Ok(meta) => assert!(meta.is_file(), "not a regular fixture file: {path:?}"),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => panic!("inspect fixture executable {path:?}: {error}"),
-    }
-
-    // A writer opened in the harness can be inherited by another test's child, causing ETXTBSY.
-    let output = Command::new("/bin/sh")
-        .env_clear()
-        .args([
-            "-c",
-            r#"printf '%s' "$1" > "$2""#,
-            "install-executable",
-            script,
-        ])
-        .arg(path)
-        .output()
-        .expect("run fixture executable writer");
-    assert!(
-        output.status.success(),
-        "write fixture executable {path:?}: {}: {}",
-        output.status,
-        String::from_utf8_lossy(&output.stderr)
-    );
-    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
-}
 
 #[cfg(unix)]
 #[test]
@@ -141,328 +92,6 @@ fn install_executable_rejects_symlinks_without_changing_the_target() {
     assert!(result.is_err());
 }
 
-struct Fixture {
-    root: PathBuf,
-    home: PathBuf,
-    path: std::ffi::OsString,
-}
-
-#[cfg(unix)]
-impl Fixture {
-    fn terminal_env(&self, program: &str) -> Command {
-        let mut cmd = Command::new(program);
-        cmd.env_clear()
-            .current_dir(self.root.join("repo"))
-            .env("PATH", &self.path)
-            .env("HOME", &self.home)
-            .env("TMPDIR", &self.root)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null");
-        cmd
-    }
-
-    fn record_curl_calls(&mut self) {
-        let curl = self.root.join("curl");
-        install_executable(
-            &curl,
-            "#!/bin/sh\n: > \"${0%/*}/curl-called\"\nexit 1\n",
-            0o755,
-        );
-        self.path = std::env::join_paths(
-            std::iter::once(self.root.clone()).chain(std::env::split_paths(&self.path)),
-        )
-        .unwrap();
-    }
-
-    fn wrap_git(&mut self, script: &str) {
-        let bin = self.root.join("git-bin");
-        fs::create_dir(&bin).unwrap();
-        let real_git = std::env::split_paths(&self.path)
-            .map(|dir| dir.join("git"))
-            .find(|path| path.is_file())
-            .unwrap();
-        std::os::unix::fs::symlink(real_git, bin.join("real-git")).unwrap();
-        let wrapper = bin.join("git");
-        install_executable(
-            &wrapper,
-            &format!("#!/bin/sh\n{script}\nexec real-git \"$@\"\n"),
-            0o755,
-        );
-        self.path =
-            std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&self.path)))
-                .unwrap();
-    }
-
-    fn terminal_command(&self, terminal: Option<Terminal>) -> Command {
-        let mut cmd = if let Some(terminal) = terminal {
-            let (width, stream) = match terminal {
-                Terminal::Stdout(width) => (width, "stdout"),
-                Terminal::Stderr => (120, "stderr"),
-            };
-            let mut python = self.terminal_env("python3");
-            python
-                .args([
-                    "-c",
-                    r#"
-import errno, fcntl, os, select, struct, subprocess, sys, termios, time, tty
-master, slave = os.openpty()
-tty.setraw(slave)
-fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 24, int(sys.argv[1]), 0, 0))
-stream = sys.argv[2]
-child = subprocess.Popen(sys.argv[3:], **{stream: slave})
-os.close(slave)
-try:
-    end = time.monotonic() + 15
-    while select.select([master], [], [], max(0, end - time.monotonic()))[0]:
-        data = os.read(master, 4096)
-        if not data:
-            break
-        getattr(sys, stream).buffer.write(data)
-    else:
-        child.kill()
-        child.wait()
-        raise TimeoutError()
-except OSError as error:
-    if error.errno != errno.EIO:
-        raise
-sys.exit(child.wait(timeout=2))
-"#,
-                ])
-                .arg(width.to_string())
-                .arg(stream)
-                .arg(env!("CARGO_BIN_EXE_bs"));
-            python
-        } else {
-            self.terminal_env(env!("CARGO_BIN_EXE_bs"))
-        };
-        cmd.env("GIT_TERMINAL_PROMPT", "0");
-        cmd
-    }
-
-    fn terminal_error(&self, args: &[&str]) -> String {
-        self.terminal(Terminal::Stderr, args, false)
-    }
-
-    fn assert_color_parity(
-        &self,
-        stream: Terminal,
-        args: &[&str],
-        success: bool,
-    ) -> (String, String) {
-        let styled = self.terminal(stream, args, success);
-        let plain = self.terminal(stream, &[args, &["--no-color"]].concat(), success);
-        assert_eq!(strip_color(&styled), plain, "{args:?}");
-        (styled, plain)
-    }
-
-    fn terminal_output(&self, stream: Terminal, args: &[&str]) -> Output {
-        self.terminal_command(Some(stream))
-            .env("TERM", "xterm")
-            .args(args)
-            .output()
-            .unwrap()
-    }
-
-    fn terminal(&self, stream: Terminal, args: &[&str], success: bool) -> String {
-        let out = self.terminal_output(stream, args);
-        assert_eq!(
-            out.status.code(),
-            Some(i32::from(!success)),
-            "{args:?}: {out:?}"
-        );
-        String::from_utf8(match stream {
-            Terminal::Stdout(_) => out.stdout,
-            Terminal::Stderr => out.stderr,
-        })
-        .unwrap()
-    }
-}
-
-impl Fixture {
-    fn new() -> Self {
-        let path = std::env::var_os("PATH").expect("test runner must provide PATH");
-        let root = create_fixture_root().expect("create isolated fixture");
-        let home = root.join("home");
-        fs::create_dir(&home).expect("create isolated fixture HOME");
-        Self { root, home, path }
-    }
-
-    fn run_git(&self, cwd: &Path, args: &[&str]) -> Output {
-        assert!(cwd.starts_with(&self.root));
-        let output = Command::new("git")
-            .args(args)
-            .current_dir(cwd)
-            .env_clear()
-            .env("PATH", &self.path)
-            .env("HOME", &self.home)
-            .env("TMPDIR", &self.root)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .output()
-            .expect("run isolated fixture Git command");
-        assert!(
-            output.status.success(),
-            "git {:?} failed: {}",
-            args,
-            String::from_utf8_lossy(&output.stderr)
-        );
-        output
-    }
-
-    fn run_git_output(&self, cwd: &Path, args: &[&str]) -> Output {
-        assert!(cwd.starts_with(&self.root));
-        Command::new("git")
-            .args(args)
-            .current_dir(cwd)
-            .env_clear()
-            .env("PATH", &self.path)
-            .env("HOME", &self.home)
-            .env("TMPDIR", &self.root)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .output()
-            .expect("run isolated fixture Git command")
-    }
-
-    #[cfg(unix)]
-    fn run_git_raw(&self, cwd: &Path, args: &[&OsStr]) -> Output {
-        assert!(cwd.starts_with(&self.root));
-        Command::new("git")
-            .args(args)
-            .current_dir(cwd)
-            .env_clear()
-            .env("PATH", &self.path)
-            .env("HOME", &self.home)
-            .env("TMPDIR", &self.root)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .output()
-            .expect("run isolated fixture Git command with raw path")
-    }
-
-    fn create_checkout(&self, path: &Path) {
-        fs::create_dir(path).expect("create checkout");
-        self.run_git(path, &["init", "--quiet"]);
-        self.run_git(
-            path,
-            &[
-                "-c",
-                "user.name=Butter Tests",
-                "-c",
-                "user.email=butter-tests@example.invalid",
-                "commit",
-                "--allow-empty",
-                "--quiet",
-                "-m",
-                "fixture",
-            ],
-        );
-        self.run_git(path, &["branch", "-m", "trunk"]);
-    }
-
-    fn run_butter(&self, cwd: &Path, args: &[&str]) -> Output {
-        self.run_butter_with_path(cwd, args, &self.path)
-    }
-
-    #[cfg(unix)]
-    fn run_butter_bounded(&self, cwd: &Path, args: &[&str]) -> Output {
-        assert!(cwd.starts_with(&self.root));
-        Command::new("timeout")
-            .args(["--signal=TERM", "--kill-after=2s", "10s"])
-            .arg(env!("CARGO_BIN_EXE_bs"))
-            .args(args)
-            .current_dir(cwd)
-            .env_clear()
-            .env("PATH", &self.path)
-            .env("HOME", &self.home)
-            .env("TMPDIR", &self.root)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .output()
-            .expect("run bounded bs with isolated environment")
-    }
-
-    fn run_butter_without_git(&self, cwd: &Path, args: &[&str]) -> Output {
-        let path = self.root.join("empty-bin");
-        fs::create_dir_all(&path).expect("create empty PATH directory");
-        self.run_butter_with_path(cwd, args, path.as_os_str())
-    }
-
-    fn run_butter_with_path(&self, cwd: &Path, args: &[&str], path: &OsStr) -> Output {
-        assert!(cwd.starts_with(&self.root));
-        Command::new(env!("CARGO_BIN_EXE_bs"))
-            .args(args)
-            .current_dir(cwd)
-            .env_clear()
-            .env("PATH", path)
-            .env("HOME", &self.home)
-            .env("TMPDIR", &self.root)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .output()
-            .expect("run bs with isolated environment")
-    }
-}
-
-fn create_fixture_root() -> io::Result<PathBuf> {
-    let parent = match std::env::var_os("BUTTER_TEST_TMPDIR") {
-        Some(path) => {
-            let path = PathBuf::from(path);
-            if !path.is_dir() {
-                return Err(io::Error::other(format!(
-                    "BUTTER_TEST_TMPDIR must name an existing directory: {}",
-                    path.display()
-                )));
-            }
-            path
-        }
-        None => std::env::temp_dir(),
-    };
-    validate_existing_directory_path(&parent)?;
-    let parent = parent.canonicalize()?;
-    for _ in 0..100 {
-        let name = format!(
-            "butter-fixture-{}-{}",
-            std::process::id(),
-            NEXT_FIXTURE.fetch_add(1, Ordering::Relaxed)
-        );
-        let root = parent.join(name);
-        let mut builder = fs::DirBuilder::new();
-        #[cfg(unix)]
-        builder.mode(0o700);
-        match builder.create(&root) {
-            Ok(()) => return root.canonicalize(),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(error),
-        }
-    }
-    Err(io::Error::other(
-        "could not allocate a unique fixture directory",
-    ))
-}
-
-fn validate_existing_directory_path(path: &Path) -> io::Result<()> {
-    let metadata = fs::symlink_metadata(path)?;
-    if metadata.file_type().is_symlink() || !metadata.is_dir() {
-        return Err(io::Error::other(format!(
-            "scratch ancestor is not a real directory: {}",
-            path.display()
-        )));
-    }
-    Ok(())
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.root).expect("remove this test's fixture only");
-    }
-}
-
 fn assert_no_tracked_stacks(output: &Output) {
     assert!(output.status.success());
     assert_eq!(
@@ -470,49 +99,6 @@ fn assert_no_tracked_stacks(output: &Output) {
         "No tracked stacks.\n"
     );
     assert!(output.stderr.is_empty());
-}
-
-#[derive(Debug, PartialEq, Eq)]
-struct NavigationSnapshot {
-    head: Vec<u8>,
-    reflog: Vec<u8>,
-    refs: Vec<u8>,
-    index: Vec<u8>,
-    metadata: Vec<u8>,
-    worktree_diff: Vec<u8>,
-    untracked_paths: Vec<u8>,
-    has_lock: bool,
-}
-
-fn get_navigation_snapshot(fixture: &Fixture, checkout: &Path) -> NavigationSnapshot {
-    NavigationSnapshot {
-        head: fixture
-            .run_git(
-                checkout,
-                &["symbolic-ref", "--quiet", "--no-recurse", "HEAD"],
-            )
-            .stdout,
-        reflog: fs::read(checkout.join(".git/logs/HEAD")).unwrap(),
-        refs: fixture.run_git(checkout, &["show-ref"]).stdout,
-        index: fs::read(checkout.join(".git/index")).unwrap(),
-        metadata: fs::read(checkout.join(".git/butter-stacks")).unwrap(),
-        worktree_diff: fixture
-            .run_git(checkout, &["diff", "--binary", "HEAD"])
-            .stdout,
-        untracked_paths: fixture
-            .run_git(
-                checkout,
-                &[
-                    "ls-files",
-                    "--others",
-                    "--exclude-standard",
-                    "--full-name",
-                    "-z",
-                ],
-            )
-            .stdout,
-        has_lock: checkout.join(".git/butter-stacks.lock").exists(),
-    }
 }
 
 #[test]
@@ -1755,23 +1341,6 @@ fn nav_moves_use_saved_stack_identity_and_skip_occupied_intermediate_branches() 
             )
             .stdout,
         b"refs/heads/a/middle\n"
-    );
-}
-
-fn commit_empty(fixture: &Fixture, checkout: &Path, message: &str) {
-    fixture.run_git(
-        checkout,
-        &[
-            "-c",
-            "user.name=Butter Tests",
-            "-c",
-            "user.email=butter-tests@example.invalid",
-            "commit",
-            "--allow-empty",
-            "--quiet",
-            "-m",
-            message,
-        ],
     );
 }
 
@@ -5791,16 +5360,9 @@ fn local_track_isolates_inherited_common_dir_from_a_second_repository() {
         fixture.run_git(&checkout, &["branch", "topic"]);
         fixture.run_butter(&checkout, &["init", "trunk"]);
         let common_dir = checkout.join(".git");
-        let mut command = Command::new(env!("CARGO_BIN_EXE_bs"));
+        let mut command = fixture.command(env!("CARGO_BIN_EXE_bs"), &checkout);
         command
             .args(["track", "topic", "--parent", "trunk"])
-            .current_dir(&checkout)
-            .env_clear()
-            .env("PATH", &fixture.path)
-            .env("HOME", &fixture.home)
-            .env("TMPDIR", &fixture.root)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_COMMON_DIR", other.join(".git"));
         if is_combined_override {
             command
@@ -5808,7 +5370,7 @@ fn local_track_isolates_inherited_common_dir_from_a_second_repository() {
                 .env("GIT_WORK_TREE", &other)
                 .env("GIT_INDEX_FILE", other.join(".git/index"));
         }
-        let tracked = command.output().expect("run with controlled selectors");
+        let tracked = fixture.run_command(&mut command);
 
         assert!(
             tracked.status.success(),
@@ -8564,8 +8126,8 @@ fn create_reports_aborted_ref_transaction_without_publishing_or_saving_metadata(
 #[cfg(unix)]
 #[test]
 fn color_create_keeps_verification_advice_and_observed_refs_plain() {
-    let f = repair::setup();
-    let oid = repair::git(&f, &["rev-parse", "HEAD"]);
+    let f = harness::setup();
+    let oid = harness::git(&f, &["rev-parse", "HEAD"]);
     let hook = f.root.join("repo/.git/hooks/post-checkout");
     install_executable(
         &hook,
@@ -9317,20 +8879,20 @@ fn create_short_cluster_commits_selected_changes_like_split_flags() {
         (&["-u", "-m", "help", "api"], "help", "tracked"),
         (&["-um", "help", "api"], "help", "tracked"),
     ] {
-        let f = repair::setup();
+        let f = harness::setup();
         let repo = f.root.join("repo");
         fs::write(repo.join("tracked"), "before").unwrap();
-        repair::git(&f, &["add", "tracked"]);
+        harness::git(&f, &["add", "tracked"]);
         commit_empty(&f, &repo, "base");
         fs::write(repo.join("tracked"), "after").unwrap();
         fs::write(repo.join("new"), "new").unwrap();
 
-        repair::bs(&f, &[&["create"][..], args].concat());
+        harness::bs(&f, &[&["create"][..], args].concat());
 
-        assert_eq!(repair::git(&f, &["branch", "--show-current"]), "api");
-        assert_eq!(repair::git(&f, &["show", "HEAD:tracked"]), "after");
-        assert_eq!(repair::git(&f, &["log", "-1", "--format=%B"]), message);
-        assert_eq!(repair::git(&f, &["ls-tree", "--name-only", "HEAD"]), files);
+        assert_eq!(harness::git(&f, &["branch", "--show-current"]), "api");
+        assert_eq!(harness::git(&f, &["show", "HEAD:tracked"]), "after");
+        assert_eq!(harness::git(&f, &["log", "-1", "--format=%B"]), message);
+        assert_eq!(harness::git(&f, &["ls-tree", "--name-only", "HEAD"]), files);
     }
 }
 
@@ -10049,18 +9611,12 @@ fn create_update_preview_preserves_index_timestamp_for_racy_cache_detection() {
     let fresh_index = fixture.root.join("fresh-index");
     fs::copy(checkout.join(".git/index"), &fresh_index).unwrap();
     let git = |args: &[&str]| {
-        Command::new("git")
-            .args(args)
-            .current_dir(&checkout)
-            .env_clear()
-            .env("PATH", &fixture.path)
-            .env("HOME", &fixture.home)
-            .env("TMPDIR", &fixture.root)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_INDEX_FILE", &fresh_index)
-            .output()
-            .unwrap()
+        fixture.run_command(
+            fixture
+                .command("git", &checkout)
+                .args(args)
+                .env("GIT_INDEX_FILE", &fresh_index),
+        )
     };
     let add = git(&["-c", "splitIndex.sharedIndexExpire=never", "add", "-u"]);
     assert!(

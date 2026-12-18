@@ -1,31 +1,5 @@
+use super::harness::{bs, git, oid, reject, setup_with_user};
 use super::{Fixture, fs};
-
-fn git(f: &Fixture, args: &[&str]) -> String {
-    String::from_utf8(f.run_git(&f.root.join("repo"), args).stdout)
-        .unwrap()
-        .trim_end()
-        .into()
-}
-
-fn bs(f: &Fixture, args: &[&str]) -> String {
-    let output = f.run_butter(&f.root.join("repo"), args);
-    assert!(
-        output.status.success(),
-        "{args:?}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8(output.stdout).unwrap()
-}
-
-fn reject(f: &Fixture, args: &[&str]) -> String {
-    let output = f.run_butter(&f.root.join("repo"), args);
-    assert!(!output.status.success(), "{args:?}");
-    String::from_utf8(output.stderr).unwrap()
-}
-
-fn oid(f: &Fixture, name: &str) -> String {
-    git(f, &["rev-parse", name])
-}
 
 fn rows(f: &Fixture) -> String {
     fs::read_to_string(f.root.join("repo/.git/butter-stacks")).unwrap()
@@ -63,11 +37,7 @@ fn preview(f: &Fixture, args: &[&str], should_succeed: bool) -> String {
 }
 
 fn setup() -> Fixture {
-    let f = Fixture::new();
-    f.create_checkout(&f.root.join("repo"));
-    git(&f, &["config", "user.name", "Butter"]);
-    git(&f, &["config", "user.email", "test@example.invalid"]);
-    bs(&f, &["init", "trunk"]);
+    let f = setup_with_user("Butter");
     for branch in ["other", "a", "b", "c"] {
         bs(&f, &["create", branch, "--no-interactive"]);
         commit(&f, branch, branch);

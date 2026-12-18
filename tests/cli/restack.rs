@@ -1,14 +1,11 @@
+use super::harness::{bs, git, oid, reject, setup as setup_trunk};
 use super::{Fixture, fs};
 
 #[path = "restack/forks.rs"]
 mod forks;
 
 fn setup() -> Fixture {
-    let f = Fixture::new();
-    f.create_checkout(&f.root.join("repo"));
-    git(&f, &["config", "user.name", "Butter Tests"]);
-    git(&f, &["config", "user.email", "test@example.invalid"]);
-    bs(&f, &["init", "trunk"]);
+    let f = setup_trunk();
     fs::write(f.root.join("repo/.git/info/exclude"), "target/\n").unwrap();
     fs::create_dir(f.root.join("repo/target")).unwrap();
     fs::write(f.root.join("repo/target/build"), "binary").unwrap();
@@ -25,29 +22,6 @@ fn assert_local(f: &Fixture) {
     assert_eq!(git(f, &["status", "--porcelain"]), "?? notes");
 }
 
-fn git(f: &Fixture, args: &[&str]) -> String {
-    String::from_utf8(f.run_git(&f.root.join("repo"), args).stdout)
-        .unwrap()
-        .trim_end()
-        .to_owned()
-}
-
-fn bs(f: &Fixture, args: &[&str]) -> String {
-    let output = f.run_butter(&f.root.join("repo"), args);
-    assert!(
-        output.status.success(),
-        "{args:?}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8(output.stdout).unwrap()
-}
-
-fn reject(f: &Fixture, args: &[&str]) -> String {
-    let output = f.run_butter(&f.root.join("repo"), args);
-    assert!(!output.status.success(), "{args:?}");
-    String::from_utf8(output.stderr).unwrap()
-}
-
 fn commit(f: &Fixture, path: &str, text: &str) {
     fs::write(f.root.join("repo").join(path), text).unwrap();
     git(f, &["add", "-f", path]);
@@ -57,10 +31,6 @@ fn commit(f: &Fixture, path: &str, text: &str) {
 fn layer(f: &Fixture, name: &str, path: &str) {
     bs(f, &["create", name, "--no-interactive"]);
     commit(f, path, name);
-}
-
-fn oid(f: &Fixture, name: &str) -> String {
-    git(f, &["rev-parse", name])
 }
 
 fn assert_boundary(f: &Fixture, child: &str, parent: &str) {

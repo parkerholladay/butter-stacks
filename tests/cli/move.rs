@@ -2,7 +2,7 @@ use super::{
     Fixture,
     dry_run::check,
     fs,
-    repair::{add_layer, bs, git, reject, setup},
+    harness::{add_layer, bs, git, reject_without_changes, setup},
 };
 
 #[test]
@@ -129,7 +129,9 @@ fn refuses_noninteractive_picker_cycles_revisions_and_untracked_names() {
     git(&f, &["branch", "outside"]);
     git(&f, &["switch", "api"]);
 
-    assert!(reject(&f, &["move", "--no-interactive"]).contains("bs move <destination>"));
+    assert!(
+        reject_without_changes(&f, &["move", "--no-interactive"]).contains("bs move <destination>")
+    );
     for name in [
         "api",
         "web",
@@ -138,10 +140,10 @@ fn refuses_noninteractive_picker_cycles_revisions_and_untracked_names() {
         "refs/heads/trunk",
         "outside",
     ] {
-        assert!(reject(&f, &["move", name]).contains("bs ls"));
+        assert!(reject_without_changes(&f, &["move", name]).contains("bs ls"));
     }
     for name in ["trunk", "outside", "HEAD"] {
-        assert!(reject(&f, &["move", "-s", name, "web"]).contains("source"));
+        assert!(reject_without_changes(&f, &["move", "-s", name, "web"]).contains("source"));
     }
     git(&f, &["switch", "--detach"]);
     assert!(
@@ -164,7 +166,7 @@ fn records_full_inheritance_but_refuses_partial_inheritance() {
     git(&f, &["switch", "api"]);
     git(&f, &["commit", "--allow-empty", "-m", "more api"]);
     git(&f, &["switch", "web"]);
-    assert!(reject(&f, &["move", "trunk"]).contains("shared parent work"));
+    assert!(reject_without_changes(&f, &["move", "trunk"]).contains("shared parent work"));
     git(&f, &["branch", "-f", "api", "web"]);
     git(&f, &["commit", "--allow-empty", "-m", "new web"]);
     let inherited = git(&f, &["rev-parse", "api"]);
@@ -299,7 +301,7 @@ fn rejects_occupied_and_detached_reserved_descendants_before_saving() {
     add_layer(&f, "ui", "web");
     git(&f, &["switch", "web"]);
     git(&f, &["worktree", "add", "../linked", "ui"]);
-    assert!(reject(&f, &["move", "trunk"]).contains("another worktree"));
+    assert!(reject_without_changes(&f, &["move", "trunk"]).contains("another worktree"));
 
     let pause = f.run_git_output(
         &f.root.join("linked"),
@@ -388,7 +390,7 @@ fn refuses_an_active_operation_or_merge_in_the_selected_range() {
     }
     git(&f, &["commit", "-m", "merge other"]);
 
-    assert!(reject(&f, &["move", "trunk"]).contains("non-linear history"));
+    assert!(reject_without_changes(&f, &["move", "trunk"]).contains("non-linear history"));
 }
 
 #[test]

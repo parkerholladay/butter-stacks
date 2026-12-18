@@ -1,4 +1,7 @@
-use super::*;
+#[cfg(unix)]
+use super::harness::{self, Terminal, expected_problem, install_executable, strip_color};
+use super::harness::{Fixture, get_navigation_snapshot};
+use std::fs;
 
 fn setup() -> Fixture {
     let f = Fixture::new();
@@ -198,7 +201,7 @@ fn quiet_commit_preserves_hook_output_and_message() {
     silent(&f, &["restack", "--stack", "parent", "-q"]);
     silent(&f, &["-q", "untrack", "api"]);
     silent(&f, &["-q", "untrack", "parent"]);
-    assert_no_tracked_stacks(&f.run_butter(&repo, &["-q", "ls"]));
+    super::assert_no_tracked_stacks(&f.run_butter(&repo, &["-q", "ls"]));
 }
 
 #[cfg(unix)]
@@ -207,8 +210,8 @@ mod tty {
 
     #[test]
     fn color_separates_untracked_branch_problems_from_explanations() {
-        let f = repair::setup();
-        repair::git(&f, &["switch", "-c", "other"]);
+        let f = harness::setup();
+        harness::git(&f, &["switch", "-c", "other"]);
 
         for (args, problem, advice) in [
             (
@@ -228,15 +231,18 @@ mod tty {
                 error,
                 format!("{}; {advice}\n", expected_problem(33, problem))
             );
-            assert_eq!(strip_color(&error), repair::reject(&f, args));
+            assert_eq!(
+                strip_color(&error),
+                harness::reject_without_changes(&f, args)
+            );
         }
     }
 
     #[test]
     fn color_distinguishes_proposed_and_stored_tracking_cycles() {
-        let f = repair::setup();
-        repair::bs(&f, &["create", "a"]);
-        repair::bs(&f, &["create", "b"]);
+        let f = harness::setup();
+        harness::bs(&f, &["create", "a"]);
+        harness::bs(&f, &["create", "b"]);
         let path = f.root.join("repo/.git/butter-stacks");
         let original = fs::read_to_string(&path).unwrap();
         let args = ["track", "a", "--parent", "b", "--dry-run"];
@@ -260,8 +266,8 @@ mod tty {
 
     #[test]
     fn color_confirms_only_missing_explicit_track_inputs_and_preserves_git_details() {
-        let f = repair::setup();
-        repair::git(&f, &["branch", "topic"]);
+        let f = harness::setup();
+        harness::git(&f, &["branch", "topic"]);
         fs::write(f.root.join("repo/.git/refs/heads/broken"), "not an oid\n").unwrap();
 
         for (name, color) in [("missing", 33), ("broken", 31)] {
@@ -287,8 +293,8 @@ mod tty {
 
     #[test]
     fn color_does_not_probe_successful_or_implicit_track_inputs_or_completion() {
-        let mut f = repair::setup();
-        repair::git(&f, &["switch", "-c", "topic"]);
+        let mut f = harness::setup();
+        harness::git(&f, &["switch", "-c", "topic"]);
         f.wrap_git("echo \"$*\" >> ../calls");
         let calls = f.root.join("calls");
         let capture = |args: &[&str], success| {
@@ -311,7 +317,7 @@ mod tty {
             true,
         );
         let missing = capture(&["track", "missing"], false);
-        repair::git(&f, &["symbolic-ref", "HEAD", "refs/heads/missing"]);
+        harness::git(&f, &["symbolic-ref", "HEAD", "refs/heads/missing"]);
         let implicit = capture(&["track"], false);
 
         // The proposed graph's inventory already checks the new tip once.
@@ -455,15 +461,15 @@ mod tty {
 
     #[test]
     fn color_separates_graph_and_warning_streams_and_leaves_details_plain() {
-        let f = repair::setup();
-        repair::add_layer(&f, "api", "trunk");
-        repair::add_layer(&f, "web", "api");
-        repair::git(
+        let f = harness::setup();
+        harness::add_layer(&f, "api", "trunk");
+        harness::add_layer(&f, "web", "api");
+        harness::git(
             &f,
             &["commit", "--allow-empty", "-m", "`bs abort` and git status"],
         );
         let repo = f.root.join("repo");
-        repair::git(&f, &["branch", "-D", "api"]);
+        harness::git(&f, &["branch", "-D", "api"]);
         let args = ["ls", "--long", "--quiet"];
         let plain = f.run_butter(&repo, &args);
 
@@ -483,12 +489,12 @@ mod tty {
         assert!(graph.contains("\x1b[33m×\x1b[0m \x1b[33m(missing)\x1b[0m\n"));
         assert!(warning.contains("\x1b[33mMissing local branches:\x1b[0m\n  - api\n\x1b[33mLive descendants block cleanup:\x1b[0m\n  - web\n"));
         assert!(warning.ends_with("\x1b[36mbs untrack --dry-run -- 'web'\x1b[0m\n"));
-        repair::git(&f, &["branch", "api", "web~2"]);
-        repair::git(&f, &["switch", "trunk"]);
+        harness::git(&f, &["branch", "api", "web~2"]);
+        harness::git(&f, &["switch", "trunk"]);
         let long = f.terminal(Terminal::Stdout(120), &args, true);
         assert!(long.contains(" `bs abort` and git status\n"));
         assert!(long.ends_with("\x1b[1m◉\x1b[0m \x1b[1mtrunk\x1b[0m\n"));
-        assert_eq!(strip_color(&long), repair::bs(&f, &args));
+        assert_eq!(strip_color(&long), harness::bs(&f, &args));
     }
 
     #[test]
@@ -507,10 +513,10 @@ mod tty {
         assert!(preview.contains("\x1b[1mWould initialize\x1b[0m tracked stacks"));
         assert!(!repo.join(".git/butter-stacks").exists());
         silent(&f, &["-q", "init", "trunk"]);
-        repair::add_layer(&f, "it's", "trunk");
+        harness::add_layer(&f, "it's", "trunk");
         let metadata = repo.join(".git/butter-stacks");
         let saved = fs::read_to_string(&metadata).unwrap();
-        let trunk = repair::git(&f, &["rev-parse", "trunk"]);
+        let trunk = harness::git(&f, &["rev-parse", "trunk"]);
         fs::write(metadata, saved.replace(&trunk, &"0".repeat(trunk.len()))).unwrap();
         let problem = expected_problem(
             33,

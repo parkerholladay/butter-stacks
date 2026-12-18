@@ -1,6 +1,6 @@
 use super::{
     get_navigation_snapshot,
-    repair::{add_layer, bs, git, reject, setup},
+    harness::{add_layer, bs, git, reject_without_changes, setup},
 };
 
 #[path = "forks/navigation.rs"]
@@ -51,7 +51,7 @@ fn fork_a_track_accepts_equal_tips_and_corrects_only_one_edge() {
     assert!(bs(&f, &["track", "web", "--parent", "api"]).contains("Updated 1"));
 
     assert_eq!(get_navigation_snapshot(&f, &repo), expected);
-    assert!(reject(&f, &["track", "api", "--parent", "ui"]).contains("cycle"));
+    assert!(reject_without_changes(&f, &["track", "api", "--parent", "ui"]).contains("cycle"));
 }
 
 #[test]
@@ -67,7 +67,7 @@ fn fork_a_refresh_is_atomic_and_excludes_stale_siblings() {
     git(&f, &["branch", "-f", "web", "api"]);
     git(&f, &["branch", "-f", "mobile", "trunk"]);
     git(&f, &["branch", "-f", "ui", "trunk"]);
-    assert!(reject(&f, &["track", "--refresh", "web"]).contains("not an ancestor"));
+    assert!(reject_without_changes(&f, &["track", "--refresh", "web"]).contains("not an ancestor"));
     git(&f, &["branch", "-f", "ui", "web"]);
     let mut expected = get_navigation_snapshot(&f, &repo);
     let api = git(&f, &["rev-parse", "api"]);
@@ -81,5 +81,5 @@ fn fork_a_refresh_is_atomic_and_excludes_stale_siblings() {
     bs(&f, &["track", "--refresh", "web"]);
 
     assert_eq!(get_navigation_snapshot(&f, &repo), expected);
-    assert!(reject(&f, &["track", "--refresh", "api"]).contains("not an ancestor"));
+    assert!(reject_without_changes(&f, &["track", "--refresh", "api"]).contains("not an ancestor"));
 }

@@ -1,6 +1,6 @@
 use super::{
     fs, get_navigation_snapshot,
-    repair::{add_layer, bs, git, reject, setup},
+    harness::{add_layer, bs, git, reject_without_changes, setup},
 };
 
 mod missing {
@@ -101,10 +101,12 @@ mod missing {
 
         assert_eq!(applied, "Untracked:\n  - tip\n  - lost\n");
         assert_eq!(fs::read_to_string(path).unwrap(), expected);
-        let error = reject(&f, &["ls"]);
+        let error = reject_without_changes(&f, &["ls"]);
         assert!(error.contains("  - live\nInspect"), "{error}");
         assert!(!error.contains("--refresh"));
-        assert!(reject(&f, &["track", "--refresh", "live"]).contains("not an ancestor"));
+        assert!(
+            reject_without_changes(&f, &["track", "--refresh", "live"]).contains("not an ancestor")
+        );
     }
 
     #[test]
@@ -121,17 +123,17 @@ mod missing {
             &["untrack", "--missing"][..],
             &["untrack", "--dry-run", "--missing"],
         ] {
-            let error = reject(&f, args);
+            let error = reject_without_changes(&f, args);
 
             assert!(error.contains("  - left\n  - right\n"), "{error}");
             assert!(error.contains("Restore"));
             assert!(error.contains("leaves first"));
         }
         bs(&f, &["untrack"]);
-        let error = reject(&f, &["ls"]);
+        let error = reject_without_changes(&f, &["ls"]);
         assert!(error.contains("Restore"));
         assert!(!error.contains("bs untrack"));
-        assert!(reject(&f, &["untrack", "left"]).contains("lost"));
+        assert!(reject_without_changes(&f, &["untrack", "left"]).contains("lost"));
     }
 }
 
@@ -152,7 +154,7 @@ mod leaf {
         assert_eq!(preview, "Would untrack:\n  - leaf\n");
         assert_eq!(bs(&f, &["untrack"]), "Untracked:\n  - leaf\n");
         assert_eq!(bs(&f, &["untrack", "--", "help"]), "Untracked:\n  - help\n");
-        assert!(reject(&f, &["ls"]).contains("  - parent\n"));
+        assert!(reject_without_changes(&f, &["ls"]).contains("  - parent\n"));
     }
 
     #[test]
@@ -164,7 +166,7 @@ mod leaf {
         git(&f, &["switch", "-c", "other"]);
         git(&f, &["branch", "-D", "gone"]);
 
-        let error = reject(&f, &["untrack", "parent"]);
+        let error = reject_without_changes(&f, &["untrack", "parent"]);
 
         assert!(error.contains("  - gone\n  - live\n"), "{error}");
         for args in [
@@ -179,7 +181,7 @@ mod leaf {
             &["untrack", "--"],
             &["untrack", "--force"],
         ] {
-            reject(&f, args);
+            reject_without_changes(&f, args);
         }
         git(&f, &["switch", "--detach"]);
         let out = f.run_butter(&f.root.join("repo"), &["untrack"]);
@@ -246,7 +248,7 @@ mod safety {
         let linked = f.root.join("linked");
         let original = fs::read(linked.join(".git")).unwrap();
 
-        assert!(reject(&f, &["untrack", "leaf"]).contains("worktree"));
+        assert!(reject_without_changes(&f, &["untrack", "leaf"]).contains("worktree"));
         assert_eq!(fs::read(linked.join(".git")).unwrap(), original);
         git(&f, &["worktree", "remove", "../linked"]);
         for name in ["butter-stacks.lock", "rebase-merge", "sequencer"] {
@@ -254,8 +256,8 @@ mod safety {
             fs::create_dir(&marker).unwrap();
             fs::write(marker.join("butter-pause"), "saved").unwrap();
 
-            reject(&f, &["untrack", "leaf"]);
-            reject(&f, &["untrack", "--dry-run", "leaf"]);
+            reject_without_changes(&f, &["untrack", "leaf"]);
+            reject_without_changes(&f, &["untrack", "--dry-run", "leaf"]);
 
             assert_eq!(fs::read(marker.join("butter-pause")).unwrap(), b"saved");
             fs::remove_dir_all(marker).unwrap();
@@ -279,7 +281,7 @@ mod safety {
         add_layer(&f, "leaf", "trunk");
         git(&f, &["switch", "-c", "other"]);
         git(&f, &["branch", "-D", "leaf", "trunk"]);
-        reject(&f, &["untrack", "--missing"]);
+        reject_without_changes(&f, &["untrack", "--missing"]);
         git(&f, &["branch", "trunk"]);
         let repo = f.root.join("repo");
         let path = repo.join(".git/butter-stacks");
@@ -367,7 +369,7 @@ mod inspect {
         git(&f, &["branch", "-D", "base"]);
 
         for args in [&["ls"][..], &["ls", "--long"], &["untrack", "--missing"]] {
-            let error = reject(&f, args);
+            let error = reject_without_changes(&f, args);
 
             assert!(error.contains("  - leaf\n"), "{error}");
             assert!(
@@ -387,7 +389,7 @@ mod inspect {
         git(&f, &["update-ref", "-d", "refs/heads/leaf"]);
 
         for args in [&["ls"][..], &["ls", "--long"]] {
-            let error = reject(&f, args);
+            let error = reject_without_changes(&f, args);
 
             assert!(error.contains("  - leaf\n"), "{error}");
             assert!(
@@ -396,7 +398,7 @@ mod inspect {
             );
             assert!(!error.contains("bs untrack"), "{error}");
         }
-        assert!(reject(&f, &["untrack", "--missing"]).contains("worktree"));
+        assert!(reject_without_changes(&f, &["untrack", "--missing"]).contains("worktree"));
     }
 
     #[test]
@@ -436,7 +438,7 @@ mod inspect {
             assert!(!errors.contains('\x1b'));
             assert_eq!(get_navigation_snapshot(&f, &repo), before);
         }
-        assert!(reject(&f, &["track", "--refresh"]).contains("bs ls"));
+        assert!(reject_without_changes(&f, &["track", "--refresh"]).contains("bs ls"));
     }
 
     #[test]
@@ -447,7 +449,7 @@ mod inspect {
         git(&f, &["switch", "trunk"]);
         git(&f, &["branch", "-D", "base", "tip"]);
 
-        let error = reject(&f, &["ls"]);
+        let error = reject_without_changes(&f, &["ls"]);
 
         assert!(
             error.contains("  - tip\n  - base\nPreview cleanup: bs untrack --missing --dry-run"),
