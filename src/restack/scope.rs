@@ -44,55 +44,46 @@ impl<'a> Scope<'a> {
     }
 
     pub fn rerun(&self, state: &StackState, remaining: &[&Edge]) -> crate::Diagnostic {
+        let advice = crate::Diagnostic::advice("After handling any active rebase:\n");
         if self.descendants_only {
-            return crate::Diagnostic::advice("After handling any active rebase, run ")
+            return advice
+                .text("Run:\n  ")
                 .command(format!(
                     "git switch {}",
                     nav::bash_quote(short(self.branch))
                 ))
-                .text(" then ")
+                .text("\n  ")
                 .command("bs restack")
-                .text(" (also checks and may restack ancestors).");
+                .text("\nThis also checks and may restack ancestors.");
         }
-        let advice = crate::Diagnostic::advice("After handling any active rebase, retry ");
         if self.is_move() {
             let source = self.edges(state)[0];
-            return advice
-                .command(format!(
-                    "bs move --source {} {}",
-                    nav::bash_quote(short(&source.child)),
-                    nav::bash_quote(short(&source.parent))
-                ))
-                .text(".");
+            return advice.text("Retry:\n  ").command(format!(
+                "bs move --source {} {}",
+                nav::bash_quote(short(&source.child)),
+                nav::bash_quote(short(&source.parent))
+            ));
         }
         if self.roots.is_empty() || self.reparent.is_some() {
             let branch = self.roots.first().map_or(self.branch, String::as_str);
             return advice
-                .text("this scope: ")
+                .text("Retry this scope:\n  ")
                 .command(format!("git switch {}", nav::bash_quote(short(branch))))
-                .text(" then ")
-                .command("bs restack")
-                .text(".");
+                .text("\n  ")
+                .command("bs restack");
         }
         let path = state.path(&remaining[0].child);
-        let mut advice = advice.text("from trunk: ").command(format!(
+        let mut advice = advice.text("Retry from trunk:\n  ").command(format!(
             "git switch {}",
             nav::bash_quote(short(&state.trunk))
         ));
-        for (index, root) in self
-            .roots
-            .iter()
-            .skip_while(|root| **root != path[0].child)
-            .enumerate()
-        {
-            advice = advice
-                .text(if index == 0 { " then " } else { ", then " })
-                .command(format!(
-                    "bs restack --stack {}",
-                    nav::bash_quote(short(root))
-                ));
+        for root in self.roots.iter().skip_while(|root| **root != path[0].child) {
+            advice = advice.text("\n  ").command(format!(
+                "bs restack --stack {}",
+                nav::bash_quote(short(root))
+            ));
         }
-        advice.text(".")
+        advice
     }
 
     pub fn marker(&self, state: &StackState, inspection: &Inspection, index: usize) -> String {

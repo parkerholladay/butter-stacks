@@ -338,7 +338,7 @@ fn replay(
     mut expected: Option<stack::Inspection>,
     invocation: &mut crate::Invocation,
 ) -> Result<()> {
-    // A stopped rebase already lists finished layers, including the one just continued.
+    // A stopped rebase already counts finished layers, including the one just continued.
     let checkpoint = if start == 0 {
         invocation.checkpoint()
     } else {
@@ -594,38 +594,32 @@ fn has_verified_conflict(marker: &[u8], oid_len: usize) -> bool {
 
 fn stopped(edges: &[&Edge], index: usize, error: &str, is_verified: bool) -> Diagnostic {
     let edge = edges[index];
-    let names = |list: &[&Edge]| {
-        if list.is_empty() {
-            return "none".to_owned();
-        }
-        list.iter()
-            .map(|e| short(&e.child))
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
+    let pending = edges.len() - index - 1;
     let problem = format!(
         "Stopped restacking {} onto {}",
         short(&edge.child),
         short(&edge.parent)
     );
-    if is_verified {
-        warning(problem)
+    let mut diagnostic = if is_verified {
+        warning(format!("Conflict: {problem}"))
     } else {
         failure(problem)
     }
-    .context(format!("{error}\nFinished: {}\n", names(&edges[..index])))
-    .text(format!(
-        "; completed branches stay restacked.\nPending: {}\nResolve and stage with ",
-        names(&edges[index + 1..])
-    ))
-    .command("git add")
-    .text(" or ")
-    .command("git rm")
-    .text(", then ")
-    .command("bs continue")
-    .text(", or ")
-    .command("bs abort")
-    .text(" to cancel this branch only.")
+    .text(format!("\nFinished: {index}\nPending: {pending}"));
+    if !error.is_empty() {
+        diagnostic = diagnostic.text("\n\nGit output:\n").text(error);
+    }
+    diagnostic
+        .text(if error.ends_with('\n') { "\n" } else { "\n\n" })
+        .text("Recovery:\nResolve and stage changes:\n  ")
+        .command("git add")
+        .text("\n  or ")
+        .command("git rm")
+        .text("\nThen run ")
+        .command("bs continue")
+        .text(".\nOr cancel only this rebase: ")
+        .command("bs abort")
+        .text(".\nCompleted branches stay restacked.")
 }
 
 pub(super) fn resume(command: &str, invocation: &mut crate::Invocation) -> Result<()> {

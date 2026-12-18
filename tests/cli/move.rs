@@ -364,8 +364,7 @@ fn pause_on_descendant() -> Fixture {
     assert!(!result.status.success());
     for text in [
         "Stopped restacking ui onto web",
-        "Finished: web",
-        "Pending: widget",
+        "Finished: 1\nPending: 1\n",
         "bs move --source 'web' 'trunk'",
     ] {
         assert!(error.contains(text), "{error}");

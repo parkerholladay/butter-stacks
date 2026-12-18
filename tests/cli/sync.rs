@@ -1317,7 +1317,7 @@ fn color_keeps_sync_progress_neutral_before_an_occupied_worktree() {
         "Bash: \x1b[36mcd -- '{}'\x1b[0m",
         f.root.join("linked").display()
     )));
-    assert!(fault.ends_with("`\x1b[36mbs restack --stack 'mobile'\x1b[0m`.\n"));
+    assert!(fault.ends_with("\n  `\x1b[36mbs restack --stack 'mobile'\x1b[0m`\n"));
     assert_survivors(&f);
 }
 
@@ -1383,7 +1383,11 @@ fn fork_c_split_conflict_resumes_or_prints_each_unfinished_root() {
         git(&f, &["switch", "a"]);
         let before = [oid(&f, "b"), oid(&f, "mobile")];
         let error = reject(&f, &["sync"]);
-        assert!(error.contains("Pending: c, mobile"), "{error}");
+        assert!(error.contains("Finished: 0\nPending: 2\n"), "{error}");
+        assert!(error.ends_with(concat!(
+            "Retry from trunk:\n  `git switch 'trunk'`\n",
+            "  `bs restack --stack 'b'`\n  `bs restack --stack 'mobile'`\n"
+        )));
         if action == "continue" {
             fs::write(f.root.join("repo/b"), "resolution").unwrap();
             git(&f, &["add", "b"]);
