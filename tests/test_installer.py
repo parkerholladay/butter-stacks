@@ -2,6 +2,7 @@ import hashlib
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import os
 from pathlib import Path
+import platform
 import re
 import shutil
 import subprocess
@@ -18,7 +19,8 @@ RELEASES = "https://github.com/parkerholladay/butter-stacks/releases"
 WINDOWS = os.name == "nt"
 BINARY = "bs.exe" if WINDOWS else "bs"
 TARGET = {
-    "linux": "x86_64-unknown-linux-musl.tar.gz",
+    "linux": ("aarch64-unknown-linux-musl.tar.gz" if platform.machine() in ("aarch64", "arm64")
+              else "x86_64-unknown-linux-musl.tar.gz"),
     "darwin": "aarch64-apple-darwin.tar.gz",
     "win32": "x86_64-pc-windows-msvc.zip",
 }[sys.platform]
@@ -212,6 +214,24 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(binary.read_bytes(), b"changed")
 
     if not WINDOWS:
+        def test_linux_arm64_aliases_select_the_same_archive(self):
+            uname = self.home / "uname"
+            uname.write_text('#!/bin/sh\ncase "$1" in -s) echo Linux;; -m) echo "$ARCH";; esac\n')
+            uname.chmod(0o755)
+            self.env["PATH"] = f"{self.home}:{os.environ['PATH']}"
+            archive = f"butter-v{self.version}-aarch64-unknown-linux-musl.tar.gz"
+            self.archive.with_name(archive).write_bytes(b"invalid")
+            self.latest.write_bytes(f"{'0' * 64}  {archive}\n".encode())
+            for arch in ("aarch64", "arm64"):
+                with self.subTest(arch=arch):
+                    self.env["ARCH"] = arch
+
+                    output = self.install(succeeds=False)
+
+                    self.assertEqual(self.requests, ["/latest/download/SHA256SUMS",
+                                                     f"/download/v{self.version}/{archive}"])
+                    self.assertIn("SHA256 mismatch", output)
+
         def test_warns_about_old_git_and_earlier_bs(self):
             git = self.home / "git"
             git.write_text("#!/bin/sh\necho git version 2.38.0\n")

@@ -34,6 +34,11 @@ jobs:
           - os: linux
             runner: ubuntu-24.04
             target: x86_64-unknown-linux-musl
+            machine: X86-64
+          - os: linux
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            machine: AArch64
           - os: windows
             runner: windows-2025
             target: x86_64-pc-windows-msvc
@@ -62,6 +67,7 @@ jobs:
       - name: Package and smoke-test Unix archive
         env:
           TARGET: ${{ matrix.target }}
+          ELF_MACHINE: ${{ matrix.machine }}
         if: runner.os != 'Windows'
         shell: bash
         run: |
@@ -83,13 +89,14 @@ jobs:
           grep -q '^Usage: bs ' "$RUNNER_TEMP/help.txt"
           "$binary" ls > "$RUNNER_TEMP/ls.txt"
           grep -q 'No tracked stacks\.' "$RUNNER_TEMP/ls.txt"
-          if [ "$TARGET" = x86_64-unknown-linux-musl ]; then
+          if [ "$RUNNER_OS" = Linux ]; then
+            test -n "$ELF_MACHINE"
             readelf -h "$binary" > "$RUNNER_TEMP/elf-header.txt"
-            grep -q 'Machine:.*X86-64' "$RUNNER_TEMP/elf-header.txt"
+            grep -q "Machine:.*${ELF_MACHINE}$" "$RUNNER_TEMP/elf-header.txt"
             readelf -lW "$binary" > "$RUNNER_TEMP/elf-programs.txt"
-            ! grep -q INTERP "$RUNNER_TEMP/elf-programs.txt"
-            readelf -dW "$binary" > "$RUNNER_TEMP/elf-dynamic.txt" || grep -q 'There is no dynamic section' "$RUNNER_TEMP/elf-dynamic.txt"
-            ! grep -q NEEDED "$RUNNER_TEMP/elf-dynamic.txt"
+            readelf -dW "$binary" > "$RUNNER_TEMP/elf-dynamic.txt"
+            awk '/INTERP|NEEDED/ { print "Expected static binary:", $0; exit 1 }' \
+              "$RUNNER_TEMP/elf-programs.txt" "$RUNNER_TEMP/elf-dynamic.txt"
           else
             lipo "$binary" -verify_arch arm64
           fi

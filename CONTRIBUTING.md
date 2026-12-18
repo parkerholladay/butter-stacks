@@ -130,11 +130,12 @@ request title check validates the title, not an edited final squash subject.
    `chore(release): v<version>` as its title. Keep only one release PR open
    at a time, with one commit. Follow the squash-merge and CI rules above.
 
-GitHub Actions passes each packaged archive to the installer tests via
-`ARCHIVE` before upload. Relevant PRs run Linux and Windows; release builds
-also run macOS. Linux runs the publisher tests. The publisher includes
-`install.sh` and `install.ps1` from the tested commit alongside the three
-archives and lists all five files in `SHA256SUMS`. Don't edit the tag or
+GitHub Actions passes each packaged archive to the installer, upgrade and
+uninstall tests via `ARCHIVE` before upload. Relevant PRs run Linux (x86-64
+and ARM64) and Windows x86-64; release builds also run Apple Silicon macOS.
+Linux runs the publisher tests. The publisher includes `install.sh` and
+`install.ps1` from the tested commit alongside the four archives and lists
+all six files in `SHA256SUMS`. Don't edit the tag or
 draft while CI runs.
 
 ### Recovery

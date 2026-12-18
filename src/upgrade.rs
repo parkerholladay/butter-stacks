@@ -57,6 +57,7 @@ fn parse_version(version: &str) -> Option<[u64; 3]> {
 fn target(os: &str, arch: &str) -> CliResult<&'static str> {
     match (os, arch) {
         ("linux", "x86_64") => Ok("x86_64-unknown-linux-musl.tar.gz"),
+        ("linux", "aarch64") => Ok("aarch64-unknown-linux-musl.tar.gz"),
         ("macos", "aarch64") => Ok("aarch64-apple-darwin.tar.gz"),
         ("windows", "x86_64") => Ok("x86_64-pc-windows-msvc.zip"),
         _ => Err(

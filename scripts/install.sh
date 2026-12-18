@@ -19,12 +19,13 @@ select_target() {
   host="$(uname -s)/$(uname -m)"
   case "$host" in
     Linux/x86_64) target=x86_64-unknown-linux-musl ;;
+    Linux/aarch64|Linux/arm64) target=aarch64-unknown-linux-musl ;;
     Darwin/arm64) target=aarch64-apple-darwin ;;
     Darwin/x86_64)
       [ "$(sysctl -n sysctl.proc_translated 2>/dev/null)" = 1 ] ||
         fail "unsupported host: $host (macOS requires Apple Silicon)"
       target=aarch64-apple-darwin ;;
-    *) fail "unsupported host: $host (requires Linux x86_64 or Apple Silicon macOS)" ;;
+    *) fail "unsupported host: $host (requires Linux x86_64, Linux ARM64 or Apple Silicon macOS)" ;;
   esac
 }
 
