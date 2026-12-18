@@ -111,25 +111,8 @@ impl<'a> Github<'a> {
     }
 
     pub fn find_comment(&self, number: u64) -> Result<Option<Comment>> {
-        let mut found = None;
-        for item in self.list(&format!("issues/{number}/comments"), &[])? {
-            let body = item["body"].as_str().ok_or("invalid GitHub comment body")?;
-            if !body.contains(MARKER) {
-                continue;
-            }
-            if found.is_some()
-                || id(&item["user"]["id"])? != self.viewer
-                || !is_navigation(body, number)
-            {
-                return Err(warning(format!("conflicting Butter comment on #{number}"))
-                    .text("; review edited, foreign or duplicate comments before retrying"));
-            }
-            found = Some(Comment {
-                id: id(&item["id"])?,
-                body: body.to_owned(),
-            });
-        }
-        Ok(found)
+        let items = self.list(&format!("issues/{number}/comments"), &[])?;
+        select_comment(items, self.viewer, number)
     }
 
     pub fn write_comment(&self, number: u64, existing: Option<&Comment>, body: &str) -> Result<()> {
@@ -192,6 +175,25 @@ fn select_pull(
         );
     }
     Ok(open)
+}
+
+fn select_comment(items: Vec<Value>, viewer: u64, number: u64) -> Result<Option<Comment>> {
+    let mut found = None;
+    for item in items {
+        let body = item["body"].as_str().ok_or("invalid GitHub comment body")?;
+        if !body.contains(MARKER) {
+            continue;
+        }
+        if found.is_some() || id(&item["user"]["id"])? != viewer || !is_navigation(body, number) {
+            return Err(warning(format!("conflicting Butter comment on #{number}"))
+                .text("; review edited, foreign or duplicate comments before retrying"));
+        }
+        found = Some(Comment {
+            id: id(&item["id"])?,
+            body: body.to_owned(),
+        });
+    }
+    Ok(found)
 }
 
 const MARKER: &str = "<!-- butter-stacks:navigation:v1 -->";
@@ -295,7 +297,7 @@ fn is_navigation(body: &str, number: u64) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_navigation, select_pull};
+    use super::{is_navigation, select_comment, select_pull};
     use serde_json::{Value, json};
 
     const TIP: &str = "abcdef0123456789abcdef0123456789abcdef01";
@@ -419,6 +421,66 @@ mod tests {
             duplicate.to_string(),
             "ambiguous open PRs for topic; resolve duplicate PRs first"
         );
+    }
+
+    const BODY: &str = "<!-- butter-stacks:navigation:v1 -->\n**Butter Stacks**\n\n- #17 ← current";
+
+    #[test]
+    fn selects_only_the_viewers_navigation_among_unrelated_notes() {
+        let note = json!({"body": "Review notes"});
+        let navigation = json!({"id": 81, "user": {"id": 9}, "body": BODY});
+        let items = vec![note.clone(), navigation, note.clone()];
+
+        let comment = select_comment(items, 9, 17).unwrap().unwrap();
+
+        assert_eq!(comment.id, 81);
+        assert_eq!(comment.body, BODY);
+        assert!(select_comment(vec![note], 9, 17).unwrap().is_none());
+        assert!(select_comment(vec![], 9, 17).unwrap().is_none());
+    }
+
+    #[test]
+    fn rejects_foreign_edited_or_duplicate_navigation_before_reading_comment_ids() {
+        let valid = json!({"id": 81, "user": {"id": 9}, "body": BODY});
+        for items in [
+            vec![json!({"user": {"id": 8}, "body": BODY})],
+            vec![json!({"user": {"id": 9}, "body": format!("notes\n{BODY}")})],
+            vec![json!({"user": {"id": 9}, "body": BODY.replace("#17", "#18")})],
+            vec![valid.clone(), valid.clone()],
+            vec![valid.clone(), json!({"body": BODY})],
+        ] {
+            let error = select_comment(items, 9, 17).err().unwrap();
+
+            assert_eq!(
+                error.to_string(),
+                "conflicting Butter comment on #17; review edited, foreign or duplicate comments before retrying"
+            );
+        }
+    }
+
+    #[test]
+    fn validates_each_body_then_the_marked_author_then_the_navigation_id() {
+        let valid = json!({"id": 81, "user": {"id": 9}, "body": BODY});
+        let invalid_id = "invalid GitHub ID or PR number";
+        for (items, expected) in [
+            (vec![json!({})], "invalid GitHub comment body"),
+            (
+                vec![valid, json!({"body": 42})],
+                "invalid GitHub comment body",
+            ),
+            (
+                vec![json!({"id": 81, "body": format!("{BODY}\nedited")})],
+                invalid_id,
+            ),
+            (
+                vec![json!({"body": BODY, "user": {"id": 9}, "id": 0})],
+                invalid_id,
+            ),
+        ] {
+            let error = select_comment(items, 9, 17).err().unwrap();
+
+            assert_eq!(error.to_string(), expected);
+        }
     }
 
     #[test]
