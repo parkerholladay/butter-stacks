@@ -184,15 +184,13 @@ fn create_preview_uses_indexed_crlf_content_when_staging_cancels_an_edit() {
 #[cfg(unix)]
 #[test]
 fn create_preview_skips_editor_hooks_and_external_filters() {
-    use std::os::unix::fs::PermissionsExt;
     let f = setup();
     let repo = f.root.join("repo");
     let hooks = repo.join(".git/hooks");
     fs::create_dir_all(&hooks).unwrap();
     for hook in ["pre-commit", "post-index-change", "post-checkout"] {
         let path = hooks.join(hook);
-        fs::write(&path, "#!/bin/sh\ntouch unexpected-hook\nexit 1\n").unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::install_executable(&path, "#!/bin/sh\ntouch unexpected-hook\nexit 1\n", 0o755);
     }
     git(&f, &["config", "core.editor", "touch unexpected-editor"]);
     git(

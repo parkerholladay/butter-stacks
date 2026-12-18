@@ -198,8 +198,7 @@ fn moving_previews_never_invoke_fsmonitor_or_external_filters() {
     let f = moving_stack();
     let repo = f.root.join("repo");
     let monitor = f.root.join("monitor");
-    fs::write(&monitor, "#!/bin/sh\ntouch monitor-ran\n").unwrap();
-    fs::set_permissions(&monitor, fs::Permissions::from_mode(0o755)).unwrap();
+    install_executable(&monitor, "#!/bin/sh\ntouch monitor-ran\n", 0o755);
     repair::git(&f, &["config", "core.fsmonitor", monitor.to_str().unwrap()]);
     repair::git(
         &f,

@@ -18,6 +18,32 @@ suite. Installation still supports PowerShell 7.3+, but older versions can
 cargo test --locked --offline --test cli completion -- --include-ignored
 ```
 
+On Linux with `/bin/bash`, GNU coreutils, GNU tar and `flock`, you can prepare
+the full suite without changing your profile or installing system packages:
+
+```sh
+shell_bin=$(./scripts/setup-test-shells.sh) &&
+  PATH="$shell_bin:$PATH" POWERSHELL_TELEMETRY_OPTOUT=1 \
+  cargo test --locked --offline --test cli completion -- --include-ignored
+```
+
+The helper probes Fish, Zsh with `zpty` and PowerShell in an isolated home.
+It prints one private directory containing only the missing or incompatible
+shells. If all are installed, it needs no APT or network access.
+
+On **Ubuntu 22.04 amd64 only**, the fallback uses `apt-get download` and
+`dpkg-deb` with already configured, authenticated APT sources and current
+package lists. It checks package identity and SHA256 before extraction.
+The pins are Jammy Fish `3.3.1+ds-3` (Universe, no Ubuntu Pro credentials),
+Zsh `5.8.1-1` and Microsoft PowerShell `7.7.1-1.deb`. Runtime libraries must
+already be present. If unavailable, put compatible shells on `PATH` instead.
+
+The test-only cache is `${XDG_CACHE_HOME:-$HOME/.cache}/butter-stacks/test-shells`.
+Use a user-owned absolute cache path without symlinks, colons or control
+characters. The helper checks cached contents before reuse. To rebuild, move
+the cache aside when no tests are running and rerun the helper. Setup errors
+go to stderr and return nonzero. Neither setup nor downloads run in `cargo test`.
+
 Use completions with locally built `bs` by running the following in the repo root:
 
 ```sh

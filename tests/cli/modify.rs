@@ -478,8 +478,7 @@ fn resumes_or_aborts_only_descendants_keeping_completed_work() {
 #[cfg(unix)]
 fn install_hook(f: &Fixture, name: &str, script: &str) {
     let path = f.root.join("repo/.git/hooks").join(name);
-    fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    install_executable(&path, &format!("#!/bin/sh\n{script}\n"), 0o700);
 }
 
 #[cfg(unix)]

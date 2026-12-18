@@ -420,12 +420,14 @@ fn color_rejects_null_and_mismatched_stopped_commits() {
 #[test]
 #[cfg(unix)]
 fn color_rejects_a_staged_resolution_blocked_by_a_commit_hook() {
-    use std::os::unix::fs::PermissionsExt;
     let f = conflict(false);
     resolve(&f, "third");
     let hook = f.root.join("repo/.git/hooks/prepare-commit-msg");
-    fs::write(&hook, "#!/bin/sh\necho 'rejected `git add`' >&2\nexit 1\n").unwrap();
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    super::install_executable(
+        &hook,
+        "#!/bin/sh\necho 'rejected `git add`' >&2\nexit 1\n",
+        0o755,
+    );
 
     let error = assert_uncertain_continue(&f);
 

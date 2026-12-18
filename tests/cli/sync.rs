@@ -209,7 +209,6 @@ fn preview_preserves_loose_blob_mtime_on_success_and_after_fetch_failure() {
 #[cfg(unix)]
 #[test]
 fn preview_applies_only_one_rewrite_across_local_and_global_config() {
-    use super::PermissionsExt;
     let mut f = setup();
     git(&f, &["clone", "-q", "-b", "trunk", ".", "../wrong"]);
     land(&f, "a");
@@ -227,15 +226,14 @@ fn preview_applies_only_one_rewrite_across_local_and_global_config() {
     let bin = f.root.join("bin");
     fs::create_dir(&bin).unwrap();
     let wrapper = bin.join("git");
-    fs::write(
+    super::install_executable(
         &wrapper,
         r#"#!/bin/sh
 export GIT_CONFIG_GLOBAL="$HOME/global" GIT_ALLOW_PROTOCOL=file
 PATH=${PATH#*:} exec git "$@"
 "#,
-    )
-    .unwrap();
-    fs::set_permissions(wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+        0o755,
+    );
     f.path =
         std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&f.path))).unwrap();
 
@@ -498,14 +496,12 @@ fn rejects_trunk_work_reverted_upstream_inside_a_child_of_an_empty_root() {
 
 #[cfg(unix)]
 fn install_pending_branch_hook(f: &Fixture, hook: &str) {
-    use super::PermissionsExt;
     let path = f.root.join("repo/.git/hooks").join(hook);
-    fs::write(
+    super::install_executable(
         &path,
         "#!/bin/sh\ngit update-ref refs/heads/b other && rm \"$0\"\n",
-    )
-    .unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        0o755,
+    );
 }
 
 #[cfg(unix)]
@@ -1230,17 +1226,15 @@ fn global_options_keep_successful_sync_and_no_op_silent() {
 #[cfg(unix)]
 #[test]
 fn global_options_report_switch_before_sync_clean_check_fails() {
-    use std::os::unix::fs::PermissionsExt;
     let f = setup();
     land(&f, "a");
     let trunk = oid(&f, "trunk");
     let hook = f.root.join("repo/.git/hooks/post-checkout");
-    fs::write(
+    super::install_executable(
         &hook,
         "#!/bin/sh\necho changed > generated\ngit add generated\n",
-    )
-    .unwrap();
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        0o755,
+    );
 
     let out = f.run_butter(&f.root.join("repo"), &["sync", "-q"]);
 
@@ -1257,13 +1251,11 @@ fn global_options_report_switch_before_sync_clean_check_fails() {
 #[cfg(unix)]
 #[test]
 fn global_options_confirm_fast_forward_even_if_restore_fails() {
-    use std::os::unix::fs::PermissionsExt;
     let f = setup();
     land(&f, "a");
     let trunk = remote(&f, &["rev-parse", "trunk"]);
     let hook = f.root.join("repo/.git/hooks/post-merge");
-    fs::write(&hook, "#!/bin/sh\necho changed >> a\n").unwrap();
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    super::install_executable(&hook, "#!/bin/sh\necho changed >> a\n", 0o755);
 
     let out = f.run_butter(&f.root.join("repo"), &["sync", "-q"]);
 

@@ -304,7 +304,6 @@ mod safety {
     #[cfg(unix)]
     #[test]
     fn fails_closed_on_lookup_errors_and_changes_under_lock() {
-        use std::os::unix::fs::PermissionsExt;
         for action in [
             "exit 128",
             "git branch leaf",
@@ -328,8 +327,13 @@ mod safety {
                 "[ -d .git/butter-stacks.lock ] && [ ! -f fired ]"
             };
             let shim = f.root.join("git");
-            fs::write(&shim, format!("#!/bin/sh\nPATH=\"${{PATH#*:}}\"\nif {condition}; then touch fired; {action}; fi\nexec git \"$@\"\n")).unwrap();
-            fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
+            crate::install_executable(
+                &shim,
+                &format!(
+                    "#!/bin/sh\nPATH=\"${{PATH#*:}}\"\nif {condition}; then touch fired; {action}; fi\nexec git \"$@\"\n"
+                ),
+                0o755,
+            );
             let search = format!("{}:{}", f.root.display(), f.path.to_string_lossy());
 
             let out = f.run_butter_with_path(&repo, &args, search.as_ref());

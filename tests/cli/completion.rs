@@ -400,8 +400,7 @@ fn color_distinguishes_missing_pwsh_from_failed_profile_discovery() {
     let pwsh = bin.join("pwsh");
     let failure = expected_problem(31, problem);
     for script in ["exit 42", "echo invalid"] {
-        fs::write(&pwsh, format!("#!/bin/sh\n{script}\n")).unwrap();
-        fs::set_permissions(&pwsh, fs::Permissions::from_mode(0o755)).unwrap();
+        install_executable(&pwsh, &format!("#!/bin/sh\n{script}\n"), 0o755);
 
         assert_eq!(f.terminal_error(&args), format!("{failure}{advice}\n"));
     }

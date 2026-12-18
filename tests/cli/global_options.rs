@@ -178,8 +178,7 @@ fn quiet_commit_preserves_hook_output_and_message() {
         b"first"
     );
     let hook = repo.join(".git/hooks/pre-commit");
-    fs::write(&hook, "#!/bin/sh\necho checked >&2\n").unwrap();
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    install_executable(&hook, "#!/bin/sh\necho checked >&2\n", 0o755);
     fs::write(repo.join("file"), "work").unwrap();
 
     let out = f.run_butter(
