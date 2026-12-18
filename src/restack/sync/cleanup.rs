@@ -105,6 +105,11 @@ fn candidates<'a>(
     Ok(eligible)
 }
 
+fn confirms_deletion(answer: &str) -> bool {
+    let answer = answer.trim();
+    answer.eq_ignore_ascii_case("y") || answer.eq_ignore_ascii_case("yes")
+}
+
 pub(super) fn offer(
     tips: &[&BranchTip],
     common: &Path,
@@ -141,8 +146,7 @@ pub(super) fn offer(
     io::stdin()
         .read_line(&mut answer)
         .map_err(|error| failure("cannot read confirmation").detail(error))?;
-    let answer = answer.trim();
-    if !answer.eq_ignore_ascii_case("y") && !answer.eq_ignore_ascii_case("yes") {
+    if !confirms_deletion(&answer) {
         invocation.status("Kept local branches: deletion not confirmed.");
         return Ok(());
     }
@@ -160,4 +164,43 @@ pub(super) fn offer(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::confirms_deletion;
+
+    #[test]
+    fn accepts_y_and_yes_in_any_ascii_case_surrounded_by_whitespace() {
+        for answer in ["y", "Y\n", "yes", "YES", " \tYeS\r\n", "\u{2003}yEs\u{a0}"] {
+            let is_confirmed = confirms_deletion(answer);
+
+            assert!(is_confirmed, "{answer:?}");
+        }
+    }
+
+    #[test]
+    fn rejects_blank_negative_partial_and_non_ascii_answers() {
+        for answer in [
+            "",
+            "\n",
+            " \t\r\n",
+            "n\n",
+            "NO",
+            "ye",
+            "yesterday\n",
+            "yes!",
+            "y es",
+            "yes please",
+            "yeſ",
+            "ｙ",
+            "\x04",
+            "yes\0",
+            "\x1by",
+        ] {
+            let is_confirmed = confirms_deletion(answer);
+
+            assert!(!is_confirmed, "{answer:?}");
+        }
+    }
 }
