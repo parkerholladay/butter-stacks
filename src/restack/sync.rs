@@ -2,6 +2,8 @@ use crate::upstream::Upstream;
 use crate::{failure, warning};
 use std::{collections::BTreeSet, process::Command};
 
+mod cleanup;
+
 use super::{
     Edge, History, ReplayPlan, Result, Scope, StackState, checkout, current, execute_replay, git,
     nav, plan_replay, replay, restore, run_git, short, stack, store, validate_boundaries,
@@ -135,12 +137,18 @@ pub(super) fn run(
     stack::validate_graph(&updated)?;
     let remaining = scope.edges(&updated);
     let plan = plan_replay(&updated, &remaining, &inspection, history, None)?;
+    let (dir, path) = stack::get_state_paths()?;
+    let landed_tips: Vec<_> = chain
+        .iter()
+        .filter(|edge| landed.contains(edge.child.as_str()) && edge.child != state.trunk)
+        .map(|edge| &inspection.tips[&edge.child])
+        .collect();
     if dry_run {
-        for edge in chain.iter().filter(|e| landed.contains(e.child.as_str())) {
+        for tip in &landed_tips {
             println!(
-                "{} landed {}; keep local branch",
+                "{} landed {}",
                 invocation.stdout().bold("Would untrack"),
-                short(&edge.child)
+                short(&tip.reference)
             );
         }
         for edge in survivors
@@ -155,15 +163,15 @@ pub(super) fn run(
                 short(&state.trunk)
             );
         }
-        return plan.preview(
+        plan.preview(
             &remaining,
             &inspection,
             history,
             &crate::create::CheckoutPreview::current(invocation.stderr())?,
             invocation.stdout(),
-        );
+        )?;
+        return cleanup::offer(&landed_tips, &dir, true, invocation);
     }
-    let (dir, path) = stack::get_state_paths()?;
     store::transact(
         &dir,
         &path,
@@ -173,13 +181,12 @@ pub(super) fn run(
         invocation.stderr(),
         || selected.verify_selected(&inspection, state),
     )?;
-    for edge in chain.iter().filter(|e| landed.contains(e.child.as_str())) {
-        invocation.completed(format_args!(
-            "Untracked landed {}; kept local branch",
-            short(&edge.child)
-        ));
+    for tip in &landed_tips {
+        invocation.completed(format_args!("Untracked landed {}", short(&tip.reference)));
     }
-    replay(updated.clone(), &remaining, 0, &scope, None, invocation)
+    replay(updated.clone(), &remaining, 0, &scope, None, invocation)?;
+    cleanup::offer(&landed_tips, &dir, false, invocation)
+        .map_err(|error| error.context("Sync completed; local cleanup stopped: "))
 }
 
 fn validate_saved_ranges(
