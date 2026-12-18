@@ -472,26 +472,115 @@ fn verify_pr(
     }
     let invalid = failure(format!("cannot verify a unique merged PR for {head}"))
         .text("; check local work, PR head and fetched trunk");
-    let text = std::str::from_utf8(&rows).map_err(|_| invalid.clone())?;
-    let mut lines = text.lines();
-    let fields: Vec<_> = lines.next().unwrap_or_default().split('\t').collect();
-    let ["MERGED", "false", branch, target, oid, merge] = fields.as_slice() else {
+    let direct_base = is_direct.then_some(base);
+    let Some((target, merge)) = parse_evidence(&rows, head, direct_base, tip, trunk.len()) else {
         return Err(invalid);
     };
-    if lines.next().is_some()
-        || *branch != head
-        || (is_direct && *target != base)
-        || *oid != tip
-        || merge.len() != trunk.len()
-        || !merge.bytes().all(|b| b.is_ascii_hexdigit())
-        || (!is_direct
-            && !git::run_git_output(&["check-ref-format", &format!("refs/heads/{target}")])?
-                .status
-                .success())
+    if (!is_direct
+        && !git::run_git_output(&["check-ref-format", &format!("refs/heads/{target}")])?
+            .status
+            .success())
         || !history.has_commit(merge)?
         || !history.is_ancestor(merge, trunk)?
     {
         return Err(invalid);
     }
     Ok(true)
+}
+
+fn parse_evidence<'a>(
+    rows: &'a [u8],
+    head: &str,
+    direct_base: Option<&str>,
+    tip: &str,
+    oid_len: usize,
+) -> Option<(&'a str, &'a str)> {
+    let mut lines = std::str::from_utf8(rows).ok()?.lines();
+    let fields: Vec<_> = lines.next()?.split('\t').collect();
+    let ["MERGED", "false", branch, target, oid, merge] = fields.as_slice() else {
+        return None;
+    };
+    if lines.next().is_some()
+        || *branch != head
+        || direct_base.is_some_and(|base| *target != base)
+        || *oid != tip
+        || merge.len() != oid_len
+        || !merge.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return None;
+    }
+    Some((target, merge))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_evidence;
+
+    #[test]
+    fn accepts_matching_squash_evidence_at_the_repository_oid_width() {
+        for width in [40, 64] {
+            let tip = "a".repeat(width);
+            let merge = "B7".repeat(width / 2);
+            let row = format!("MERGED\tfalse\ttopic\tmain\t{tip}\t{merge}\r\n");
+
+            let parse = |base| parse_evidence(row.as_bytes(), "topic", base, &tip, width);
+
+            assert_eq!(parse(Some("main")), Some(("main", merge.as_str())));
+            assert_eq!(parse(None), Some(("main", merge.as_str())));
+            assert_eq!(parse(Some("other")), None);
+        }
+    }
+
+    #[test]
+    fn leaves_historical_target_validation_to_git() {
+        let merge = "b".repeat(40);
+        for target in ["previous", "", "bad..name"] {
+            let row = format!("MERGED\tfalse\ttopic\t{target}\ttip\t{merge}");
+
+            let candidate = parse_evidence(row.as_bytes(), "topic", None, "tip", 40);
+
+            assert_eq!(candidate, Some((target, merge.as_str())));
+        }
+    }
+
+    #[test]
+    fn rejects_malformed_ambiguous_or_mismatched_squash_evidence() {
+        let merge = "b".repeat(40);
+        let row = format!("MERGED\tfalse\ttopic\tmain\ttip\t{merge}\n");
+        let mut invalid_utf8 = row.as_bytes().to_vec();
+        invalid_utf8[row.find("main").unwrap()] = 0xff;
+        for base in [Some("main"), None] {
+            let is_invalid =
+                |bytes: &[u8]| parse_evidence(bytes, "topic", base, "tip", 40).is_none();
+
+            assert!(is_invalid(&invalid_utf8));
+            for invalid in [
+                String::new(),
+                "\n".into(),
+                format!("{row}\n"),
+                row.repeat(2),
+                row.replace("\ttip", ""),
+                row.replace("\ttip", "\textra\ttip"),
+                row.replace("MERGED", "CLOSED"),
+                row.replace("false", "true"),
+                row.replace("topic", "other"),
+                row.replace("tip", "old"),
+            ] {
+                assert!(is_invalid(invalid.as_bytes()), "{base:?}: {invalid:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_nonhex_and_wrong_width_merge_ids() {
+        for (width, other) in [(40, 64), (64, 40)] {
+            for merge in ["a".repeat(other), format!("{}g", "a".repeat(width - 1))] {
+                let row = format!("MERGED\tfalse\ttopic\tmain\ttip\t{merge}\n");
+
+                let candidate = parse_evidence(row.as_bytes(), "topic", Some("main"), "tip", width);
+
+                assert_eq!(candidate, None, "{width}: {merge}");
+            }
+        }
+    }
 }
