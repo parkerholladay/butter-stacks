@@ -1,66 +1,52 @@
 use super::harness::git;
 use super::{Fixture, fs, install_executable};
 use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::OnceLock;
 
-const GH: &str = r#"#!/usr/bin/env python3
-import json, os, subprocess, sys
-def remote_tip(branch):
-    return subprocess.check_output(['git','--git-dir=../remote','rev-parse','refs/heads/'+branch], text=True).strip()
-args = sys.argv[1:]
-assert args[:3] == ['api', '--hostname', 'github.com']
-assert os.environ['GH_PROMPT_DISABLED'] == '1'
-method, path = args[4:6]
-assert args[3] == '--method'
-fields = dict(args[i+1].split('=',1) for i,a in enumerate(args) if a == '-f')
-with open('../calls','a') as log:
-    print(method, path, fields, file=log)
-state = json.load(open('../state'))
-if state.get('fail') == method+' '+path:
-    sys.exit(state.get('detail', 'API unavailable'))
-if path == 'user':
-    print('{"id":42}')
-    sys.exit()
-assert path.startswith('repos/team/example/')
-route = path.split('/')[3:]
-prs, comments = state['prs'], state['comments']
-if method == 'GET':
-    assert '--paginate' in args
-    print('[]')
-    if route == ['pulls']:
-        assert fields['state'] == 'all' and fields['head'].startswith('team:')
-        result = [p for p in prs if p['head']['ref'] == fields['head'][5:]]
-        for pr in result:
-            if pr['state']=='open':
-                pr['head']['sha'] = None if state.get('missing_sha') else remote_tip(pr['head']['ref'])
-    else:
-        assert route[0]=='issues' and route[2]=='comments'
-        result = [c for c in comments if c['pr']==int(route[1])]
-elif route[0]=='pulls':
-    if method == 'POST':
-        assert set(fields)=={'title','base','head'}
-        result = dict(number=len(prs)+1, title=fields['title'], body='human description',
-            head=dict(ref=fields['head'],repo=dict(full_name='team/example'),sha=remote_tip(fields['head'])),
-            base=dict(ref=fields['base']),state='open')
-        prs.append(result)
-        if result['number'] == 3 and state.get('edit_during_expansion'):
-            comments[0]['body'] += '\nHuman review notes'
-    else:
-        assert method=='PATCH' and set(fields)=={'base'}
-        result = prs[int(route[1])-1]
-        result['base']['ref']=fields['base']
-else:
-    assert route[0]=='issues' and set(fields)=={'body'}
-    if method=='POST':
-        result=dict(id=100+len(comments),pr=int(route[1]),user=dict(id=42))
-        comments.append(result)
-    else:
-        assert method=='PATCH' and route[1]=='comments'
-        result=next(c for c in comments if c['id']==int(route[2]))
-    result.update(fields)
-if method!='GET':
-    json.dump(state,open('../state','w'))
-print(json.dumps(result))
-"#;
+fn get_fake_gh() -> &'static Path {
+    static GH: OnceLock<Result<PathBuf, String>> = OnceLock::new();
+    GH.get_or_init(build_fake_gh)
+        .as_deref()
+        .unwrap_or_else(|error| panic!("cannot prepare fake_gh: {error}"))
+}
+
+fn build_fake_gh() -> Result<PathBuf, String> {
+    let output = Command::new(env!("CARGO"))
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args([
+            "test",
+            "--locked",
+            "--offline",
+            "--test",
+            "fake_gh",
+            "--no-run",
+            "--message-format=json",
+        ])
+        .output()
+        .map_err(|error| format!("cannot run Cargo: {error}"))?;
+    let messages = String::from_utf8_lossy(&output.stdout);
+    if output.status.success() {
+        for line in messages.lines() {
+            let message: Value = serde_json::from_str(line)
+                .map_err(|error| format!("invalid Cargo message {line}: {error}"))?;
+            if message["reason"] == "compiler-artifact"
+                && message["target"]["name"] == "fake_gh"
+                && message["target"]["kind"] == json!(["test"])
+                && let Some(path) = message["executable"].as_str()
+                && Path::new(path).is_absolute()
+            {
+                return Ok(path.into());
+            }
+        }
+    }
+    Err(format!(
+        "Cargo did not build the fake_gh test executable ({}):\n{}\n{messages}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    ))
+}
 
 fn run(f: &Fixture, args: &[&str], success: bool) -> String {
     let out = f.run_butter(&f.root.join("repo"), args);
@@ -118,11 +104,10 @@ fn setup() -> Fixture {
     save(&f, &json!({"prs":[],"comments":[]}));
     let bin = f.root.join("bin");
     fs::create_dir(&bin).unwrap();
-    for (name, script) in [
-        ("gh", GH),
-        (
-            "git",
-            r#"#!/bin/sh
+    std::os::unix::fs::symlink(get_fake_gh(), bin.join("gh")).unwrap();
+    install_executable(
+        &bin.join("git"),
+        r#"#!/bin/sh
 echo "git $*" >> ../calls
 PATH=${PATH#*:}
 if [ "$1 $2" = 'remote get-url' ]; then
@@ -131,10 +116,8 @@ else
     exec git "$@"
 fi
 "#,
-        ),
-    ] {
-        install_executable(&bin.join(name), script, 0o755);
-    }
+        0o755,
+    );
     f.path =
         std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&f.path))).unwrap();
     f
@@ -347,7 +330,9 @@ fn fork_d_reads_sibling_context_without_publishing_it_from_an_arm() {
         preview,
         "Dry run (no writes): push to origin\na: #1 (up to date)\nb: (created)\nc: (created)\n"
     );
-    assert!(log.contains("'head': 'team:arm'"));
+    assert!(log.lines().any(|line| {
+        line.starts_with("GET repos/team/example/pulls ") && line.contains(r#""head":"team:arm""#)
+    }));
     assert!(log.contains("GET repos/team/example/issues/1/comments"));
     assert!(!log.contains("issues/2/"));
     assert!(!log.contains("git push") && !log.contains("POST") && !log.contains("PATCH"));
