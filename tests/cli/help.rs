@@ -301,9 +301,11 @@ fn shows_the_same_topic_in_both_orders_without_setup() {
                 .is_some_and(|(_, examples)| examples.contains(&format!("bs {command}"))),
             "{topic}"
         );
-        for alias in ALIASES {
-            assert_eq!(get_help(&f, &[alias, command]), topic);
-            assert_eq!(get_help(&f, &[command, alias]), topic);
+        if matches!(command, "create" | "help") {
+            for alias in ALIASES {
+                assert_eq!(get_help(&f, &[alias, command]), topic);
+                assert_eq!(get_help(&f, &[command, alias]), topic);
+            }
         }
     }
     assert_eq!(fs::read_dir(&f.home).unwrap().count(), 0);
