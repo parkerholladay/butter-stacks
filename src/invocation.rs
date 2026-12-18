@@ -110,3 +110,110 @@ impl Invocation {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Invocation;
+
+    #[test]
+    fn extracts_globals_anywhere_before_the_separator_and_preserves_local_order() {
+        for (input, retained, flags) in [
+            ("--quiet ls -l", "ls -l", (true, false, false)),
+            ("create -m -- -q", "create -m -- -q", (false, false, false)),
+            (
+                "track --parent -q",
+                "track --parent -q",
+                (false, false, false),
+            ),
+            ("ls --stack -q", "ls --stack", (true, false, false)),
+            (
+                "-q create --no-color api -a --no-interactive",
+                "create api -a",
+                (true, true, true),
+            ),
+            (
+                "move --no-interactive -- -q",
+                "move -- -q",
+                (false, false, true),
+            ),
+            (
+                "--no-color -- --quiet --no-interactive",
+                "-- --quiet --no-interactive",
+                (false, true, false),
+            ),
+            (
+                "create -qq -aq -qm text",
+                "create -qq -aq -qm text",
+                (false, false, false),
+            ),
+        ] {
+            let mut invocation = Invocation::default();
+            let args = input.split_whitespace().map(String::from).collect();
+
+            let local = invocation.parse(args).unwrap();
+
+            assert_eq!(
+                local,
+                retained.split_whitespace().collect::<Vec<_>>(),
+                "{input}"
+            );
+            assert_eq!(
+                (
+                    invocation.quiet,
+                    invocation.no_color,
+                    invocation.no_interactive
+                ),
+                flags,
+                "{input}"
+            );
+        }
+    }
+
+    #[test]
+    fn protects_exactly_one_value_after_each_value_taking_option() {
+        for (command, options) in [
+            ("create", "-m -am -um"),
+            ("modify", "--message -m -am -um -cm -cam -acm -cum -ucm"),
+            ("track", "--parent"),
+            ("upgrade", "--version"),
+            ("move", "-s --source"),
+            ("up", "--stack"),
+            ("top", "--stack"),
+            ("bottom", "--stack"),
+            ("restack", "--stack"),
+            ("sync", "--stack"),
+        ] {
+            for option in options.split_whitespace() {
+                let mut invocation = Invocation::default();
+                let args = ["-q", command, option, "--no-color", "--no-interactive"];
+
+                let local = invocation.parse(args.map(String::from).into()).unwrap();
+
+                assert_eq!(local, [command, option, "--no-color"]);
+                assert!(invocation.quiet && !invocation.no_color && invocation.no_interactive);
+            }
+        }
+    }
+
+    #[test]
+    fn reports_duplicate_aliases_and_still_honors_later_color_suppression() {
+        for (input, expected) in [
+            ("-q ls --quiet --no-color", "duplicate --quiet"),
+            ("--quiet ls -q --no-color", "duplicate --quiet"),
+            ("ls -q -q --no-color", "duplicate --quiet"),
+            (
+                "--no-interactive ls --no-interactive --no-color",
+                "duplicate --no-interactive",
+            ),
+            ("--no-color ls --no-color", "duplicate --no-color"),
+        ] {
+            let mut invocation = Invocation::default();
+            let args = input.split_whitespace().map(String::from).collect();
+
+            let error = invocation.parse(args).unwrap_err();
+
+            assert_eq!(error.to_string(), expected);
+            assert!(invocation.no_color);
+        }
+    }
+}
