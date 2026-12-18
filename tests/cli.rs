@@ -9135,6 +9135,17 @@ fn create_preserves_metadata_winner_after_real_commit_and_checkout() {
 #[cfg(unix)]
 #[test]
 fn create_revalidates_existing_metadata_graph_after_lock_acquisition() {
+    assert_create_rejects_stale_graph(false);
+}
+
+#[cfg(unix)]
+#[test]
+fn create_revalidates_existing_metadata_graph_after_temporary_metadata_sync() {
+    assert_create_rejects_stale_graph(true);
+}
+
+#[cfg(unix)]
+fn assert_create_rejects_stale_graph(should_wait_for_temp: bool) {
     use std::os::unix::fs::PermissionsExt;
 
     let fixture = Fixture::new();
@@ -9177,6 +9188,11 @@ fn create_revalidates_existing_metadata_graph_after_lock_acquisition() {
     let wrapper = wrapper_dir.join("git");
     let winner = fixture.root.join("unrelated-commit");
     let event = fixture.root.join("metadata-lock-seen");
+    let temp_check = if should_wait_for_temp {
+        r#"[ -s ".git/.butter-stacks-$PPID.tmp" ]"#
+    } else {
+        "true"
+    };
     let real_git = std::env::split_paths(&fixture.path)
         .map(|directory| directory.join("git"))
         .find(|candidate| candidate.is_file())
@@ -9185,7 +9201,7 @@ fn create_revalidates_existing_metadata_graph_after_lock_acquisition() {
         &wrapper,
         format!(
             "#!/bin/sh\n\
-             if [ -d '{}/.git/butter-stacks.lock' ] && [ \"$1\" = rev-parse ] && [ \"$2\" = --show-object-format=storage ] && [ ! -e '{}' ]; then\n\
+             if [ -d '{}/.git/butter-stacks.lock' ] && {temp_check} && [ \"$1\" = rev-parse ] && [ \"$2\" = --show-object-format=storage ] && [ ! -e '{}' ]; then\n\
                : > '{}'\n\
                tree=$('{}' rev-parse HEAD^{{tree}}) || exit 1\n\
                commit=$(printf 'unrelated\\n' | '{}' commit-tree \"$tree\") || exit 1\n\
