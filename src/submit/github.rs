@@ -283,3 +283,25 @@ fn is_navigation(body: &str, number: u64) -> bool {
     }
     seen.contains(&number) && (!tree || lanes == 1) && (tree || indented) == has_fork
 }
+
+#[cfg(test)]
+mod tests {
+    use super::is_navigation;
+
+    #[test]
+    fn is_navigation_validates_tree_and_flat_rows() {
+        for (rows, expected) in [
+            ("`◯` #2\n\n`│ ◯` #3\n\n`◯─┘` #1 ← current", true),
+            ("- #2\n- #1 ← current", true),
+            ("`◯` #2\n\n`│ ◯` #3\n\n`◯─┴` #1 ← current", false),
+            ("`◯` #2\n\n`│ ◯` #3\n\n`│ ◯` #1 ← current", false),
+            ("`◯` #2 ← current\n\n`│ ◯` #3\n\n`◯─┘` #1", false),
+            ("`◯` #2\n\n`│ ◯` #2\n\n`◯─┘` #1 ← current", false),
+            ("- #0\n- #1 ← current", false),
+        ] {
+            let body = format!("<!-- butter-stacks:navigation:v1 -->\n**Butter Stacks**\n\n{rows}");
+
+            assert_eq!(is_navigation(&body, 1), expected, "{body}");
+        }
+    }
+}

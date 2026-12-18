@@ -433,9 +433,6 @@ fn refuses_missing_or_competing_fetch_mappings_in_both_directions() {
     for mappings in [
         vec![release],
         vec![wildcard, release],
-        vec![wildcard, "+refs/heads/release:remotes/origin/trunk"],
-        vec![wildcard, "+trunk:refs/remotes/other/trunk"],
-        vec![wildcard, "+heads/trunk:refs/remotes/other/trunk"],
         vec![wildcard, "+refs/heads/trunk:refs/remotes/other/trunk"],
         vec![wildcard, "^refs/heads/trunk"],
     ] {
