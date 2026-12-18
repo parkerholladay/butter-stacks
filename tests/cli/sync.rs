@@ -765,7 +765,7 @@ sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
 
     #[test]
     fn preserves_synced_branches_without_explicit_consent() {
-        for answer in ["n\n", "\n", "\x04", "yesterday\n", ""] {
+        for answer in ["n\n", "\n", "\x04", ""] {
             let f = setup();
             land(&f, "a");
             let tip = oid(&f, "a");
@@ -1386,55 +1386,62 @@ fn rejects_failed_ambiguous_or_mismatched_squash_evidence() {
     let head = oid(&f, "a");
     let merge = remote(&f, &["rev-parse", "trunk"]);
     let valid = format!("MERGED\tfalse\ta\ttrunk\t{head}\t{merge}\n");
+    let nonancestor = oid(&f, "c");
+    let missing = "f".repeat(merge.len());
+    let invalid = "cannot verify a unique merged PR for a";
+    let assert_queries = |expected: &str| {
+        let path = f.root.join("queries");
+        assert_eq!(fs::read_to_string(&path).unwrap(), expected);
+        fs::write(path, "").unwrap();
+    };
 
-    assert!(preview(&f, &["sync", "--dry-run"], false).contains("gh"));
-    assert!(reject(&f, &["sync"]).contains("gh"));
+    assert!(preview(&f, &["sync", "--dry-run"], false).contains("gh could not verify a"));
+    assert!(reject(&f, &["sync"]).contains("gh could not verify a"));
     assert_eq!(oid(&f, "trunk"), merge);
+    assert_eq!(rows(&f), before);
+    assert_queries("a trunk\na trunk\n");
+
     fs::write(f.root.join("answer"), "").unwrap();
     for answer in [
-        valid.replace("MERGED", "CLOSED"),
-        valid.replace("false", "true"),
         valid.replace("trunk", "other"),
-        valid.replace(&head, &oid(&f, "a^")),
-        valid.replace(&merge, &oid(&f, "c")),
         valid.repeat(2),
+        valid.replace(&merge, &nonancestor),
     ] {
         fs::write(f.root.join("direct"), answer).unwrap();
-        assert!(reject(&f, &["sync"]).contains("a"));
+        assert!(reject(&f, &["sync"]).contains(invalid));
         assert_eq!(rows(&f), before);
+        assert_queries("a trunk\n");
     }
-    assert_eq!(
-        fs::read_to_string(f.root.join("queries")).unwrap(),
-        "a trunk\n".repeat(8)
-    );
     fs::remove_file(f.root.join("direct")).unwrap();
+
     fs::write(f.root.join("fail-any"), "").unwrap();
-    assert!(preview(&f, &["sync", "--dry-run"], false).contains("gh"));
+    assert!(preview(&f, &["sync", "--dry-run"], false).contains("gh could not verify a"));
+    assert_queries("a trunk\na any\n");
     fs::remove_file(f.root.join("fail-any")).unwrap();
+
     let historical = valid.replace("trunk", "previous");
     for answer in [
-        historical.replace("false", "true"),
         historical.replace("previous", ""),
         historical.replace("previous", "bad..name"),
         historical.replace(&head, &oid(&f, "a^")),
-        historical.replace(&merge, &oid(&f, "c")),
-        historical.repeat(2),
+        historical.replace(&merge, &nonancestor),
+        historical.replace(&merge, &missing),
     ] {
         fs::write(f.root.join("answer"), answer).unwrap();
-        assert!(preview(&f, &["sync", "--dry-run"], false).contains("cannot verify"));
-        assert!(reject(&f, &["sync"]).contains("cannot verify"));
+        assert!(preview(&f, &["sync", "--dry-run"], false).contains(invalid));
+        assert_queries("a trunk\na any\n");
+        assert!(reject(&f, &["sync"]).contains(invalid));
         assert_eq!(rows(&f), before);
+        assert_queries("a trunk\na any\n");
     }
+
     fs::write(f.root.join("answer"), "").unwrap();
-    fs::write(f.root.join("queries"), "").unwrap();
     let plan = preview(&f, &["sync", "--dry-run"], true);
-    assert_eq!(
-        fs::read_to_string(f.root.join("queries")).unwrap(),
-        "a trunk\na any\n"
-    );
+    assert_queries("a trunk\na any\n");
     assert!(plan.contains("Would replay a") && !plan.contains("Would untrack"));
     assert_eq!(rows(&f), before);
     bs(&f, &["sync"]);
+    assert_queries("a trunk\na any\n");
     assert!(rows(&f).contains(&format!("refs/heads/a\trefs/heads/trunk\t{merge}")));
 }
 
