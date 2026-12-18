@@ -197,6 +197,181 @@ impl<'a> Scope<'a> {
 mod tests {
     use super::*;
 
+    fn make_snapshot(width: usize) -> (StackState, Inspection) {
+        let state = StackState {
+            trunk: "refs/heads/main".into(),
+            edges: [
+                ("api", "main", "1"),
+                ("mobile", "main", "2"),
+                ("ui", "web", "3"),
+                ("web", "api", "4"),
+            ]
+            .map(|(child, parent, cutoff)| Edge {
+                child: format!("refs/heads/{child}"),
+                parent: format!("refs/heads/{parent}"),
+                cutoff: cutoff.repeat(width),
+            })
+            .into(),
+        };
+        let tips = [
+            ("main", "a"),
+            ("api", "b"),
+            ("mobile", "c"),
+            ("ui", "d"),
+            ("web", "e"),
+        ]
+        .into_iter()
+        .map(|(name, digit)| {
+            let reference = format!("refs/heads/{name}");
+            let tip = crate::git::BranchTip {
+                reference: reference.clone(),
+                oid: digit.repeat(width),
+            };
+            (reference, tip)
+        })
+        .collect();
+        (
+            state,
+            Inspection {
+                tips,
+                stale: Default::default(),
+            },
+        )
+    }
+
+    #[test]
+    fn move_marker_pins_the_return_tip_and_only_the_source_subtree() {
+        for width in [40, 64] {
+            let (state, inspection) = make_snapshot(width);
+            let saved = format!(
+                "refs/heads/mobile\n\n1\nmove\trefs/heads/web\trefs/heads/mobile\t{mobile}\n\
+                 refs/heads/web\trefs/heads/api\t{web_base}\t{web}\t{api}\n\
+                 refs/heads/ui\trefs/heads/web\t{ui_base}\t{ui}\t{web}\n",
+                mobile = "c".repeat(width),
+                web_base = "4".repeat(width),
+                web = "e".repeat(width),
+                api = "b".repeat(width),
+                ui_base = "3".repeat(width),
+                ui = "d".repeat(width),
+            );
+
+            let (scope, index) = Scope::parse(&saved).unwrap();
+
+            assert!(scope.is_move() && !scope.descendants_only);
+            assert_eq!(scope.branch, "refs/heads/mobile");
+            assert_eq!(scope.landed, None);
+            assert_eq!(scope.roots, ["refs/heads/web"]);
+            assert_eq!(index, 1);
+            assert_eq!(scope.edges(&state), [&state.edges[3], &state.edges[2]]);
+            assert_eq!(scope.marker(&state, &inspection, index), saved);
+        }
+    }
+
+    const API_SNAPSHOT: &str = "\
+        refs/heads/api\trefs/heads/main\t1111111111111111111111111111111111111111\tbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\taaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n\
+        refs/heads/web\trefs/heads/api\t4444444444444444444444444444444444444444\teeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\tbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n\
+        refs/heads/ui\trefs/heads/web\t3333333333333333333333333333333333333333\tdddddddddddddddddddddddddddddddddddddddd\teeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\n";
+
+    #[test]
+    fn reorder_marker_distinguishes_original_checkout_edited_tip_and_root() {
+        let (state, inspection) = make_snapshot(40);
+        let saved =
+            format!("refs/heads/ui\n\n2\nreorder\trefs/heads/web\trefs/heads/api\n{API_SNAPSHOT}");
+
+        let (scope, index) = Scope::parse(&saved).unwrap();
+
+        assert!(matches!(
+            scope.reparent,
+            Some(Reparent::Reorder {
+                start: "refs/heads/web"
+            })
+        ));
+        assert_eq!(scope.branch, "refs/heads/ui");
+        assert_eq!(scope.roots, ["refs/heads/api"]);
+        assert_eq!(scope.landed, None);
+        assert_eq!(index, 2);
+        let [api, _, ui, web] = &state.edges[..] else {
+            unreachable!()
+        };
+        assert_eq!(scope.edges(&state), [api, web, ui]);
+        assert_eq!(scope.marker(&state, &inspection, index), saved);
+    }
+
+    #[test]
+    fn sync_marker_keeps_landed_context_and_visits_split_roots_in_saved_order() {
+        let (state, inspection) = make_snapshot(40);
+        let landed = "f".repeat(40);
+        let saved = format!(
+            "refs/heads/landed\n{landed}\n1\nrefs/heads/mobile\trefs/heads/api\n\
+             refs/heads/mobile\trefs/heads/main\t2222222222222222222222222222222222222222\tcccccccccccccccccccccccccccccccccccccccc\taaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n\
+             {API_SNAPSHOT}"
+        );
+
+        let (scope, index) = Scope::parse(&saved).unwrap();
+
+        assert!(scope.reparent.is_none() && !scope.descendants_only);
+        assert_eq!(scope.branch, "refs/heads/landed");
+        assert_eq!(scope.landed, Some(landed.as_str()));
+        assert_eq!(scope.roots, ["refs/heads/mobile", "refs/heads/api"]);
+        assert_eq!(index, 1);
+        let [api, mobile, ui, web] = &state.edges[..] else {
+            unreachable!()
+        };
+        assert_eq!(scope.edges(&state), [mobile, api, web, ui]);
+        assert_eq!(scope.marker(&state, &inspection, index), saved);
+    }
+
+    #[test]
+    fn rejects_truncated_headers_and_invalid_indices_but_leaves_snapshot_and_bounds_to_resume() {
+        for saved in [
+            "",
+            "refs/heads/api\n",
+            "refs/heads/api\n\n",
+            "refs/heads/api\n\n0\n",
+            "refs/heads/api\n\n\n\n",
+            "refs/heads/api\n\n-1\n\n",
+            "refs/heads/api\n\n1x\n\n",
+            "refs/heads/api\n\n18446744073709551616\n\n",
+        ] {
+            assert!(Scope::parse(saved).is_none(), "{saved:?}");
+        }
+        let saved = "refs/heads/api\n\n99\nrefs/heads/api\nincomplete snapshot\n";
+
+        let (scope, index) = Scope::parse(saved).unwrap();
+
+        assert_eq!(index, 99);
+        assert!(scope.edges(&stack()).get(index).is_none());
+    }
+
+    #[test]
+    fn rejects_invalid_roots_mixed_modes_and_malformed_move_tips() {
+        let oid = "a".repeat(40);
+        for selection in [
+            "api",
+            "refs/heads/api\tweb",
+            "refs/heads/api\t\trefs/heads/web",
+            "reorder\trefs/heads/web",
+            "reorder\tweb\trefs/heads/api",
+            "reorder\trefs/heads/web\t",
+            "reorder\trefs/heads/web\tapi",
+            "reorder\trefs/heads/web\trefs/heads/api\trefs/heads/ui",
+            "move\trefs/heads/web\trefs/heads/api\tabc",
+            &format!("move\trefs/heads/web\trefs/heads/api\t{}", "g".repeat(40)),
+        ] {
+            let saved = format!("refs/heads/api\n\n0\n{selection}\n");
+
+            assert!(Scope::parse(&saved).is_none(), "{selection:?}");
+        }
+        for selection in [
+            format!("move\trefs/heads/web\trefs/heads/api\t{oid}"),
+            "reorder\trefs/heads/web\trefs/heads/api".into(),
+        ] {
+            let saved = format!("refs/heads/api\n{oid}\n0\n{selection}\n");
+
+            assert!(Scope::parse(&saved).is_none(), "{selection:?}");
+        }
+    }
+
     fn stack() -> StackState {
         let edges = [
             ("api", "main"),
