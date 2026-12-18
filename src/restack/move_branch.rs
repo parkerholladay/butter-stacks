@@ -115,3 +115,60 @@ pub(crate) fn run(args: &[String], invocation: &mut Invocation) -> Result<()> {
         invocation,
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::parse_args;
+
+    #[test]
+    fn parses_optional_source_and_destination_in_either_order() {
+        for (input, source, destination, dry_run) in [
+            ("", None, None, false),
+            ("--dry-run", None, None, true),
+            ("main", None, Some("main"), false),
+            ("--source api", Some("api"), None, false),
+            ("-s api main --dry-run", Some("api"), Some("main"), true),
+            ("main --source api", Some("api"), Some("main"), false),
+            (
+                "--dry-run -s api -- --source",
+                Some("api"),
+                Some("--source"),
+                true,
+            ),
+            ("-- --dry-run", None, Some("--dry-run"), false),
+        ] {
+            let args = input
+                .split_whitespace()
+                .map(String::from)
+                .collect::<Vec<_>>();
+
+            let options = parse_args(&args).unwrap();
+
+            assert_eq!(options.source, source, "{input}");
+            assert_eq!(options.destination, destination, "{input}");
+            assert_eq!(options.dry_run, dry_run, "{input}");
+        }
+    }
+
+    #[test]
+    fn rejects_incomplete_empty_and_ambiguous_move_arguments() {
+        for words in [
+            &["-s"][..],
+            &["--source", "--quiet"],
+            &["-s", ""],
+            &["-s", "x", "--source", "y"],
+            &["a", "b"],
+            &["--dry-run", "--dry-run"],
+            &["--stack", "a"],
+            &["--"],
+            &["--", "a", "b"],
+            &["a", "--", "b"],
+            &["--", ""],
+            &[""],
+        ] {
+            let args = words.iter().copied().map(String::from).collect::<Vec<_>>();
+
+            assert!(parse_args(&args).is_err(), "{words:?}");
+        }
+    }
+}

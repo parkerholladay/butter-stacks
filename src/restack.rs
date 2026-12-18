@@ -835,3 +835,53 @@ fn save_boundary(
     })?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::parse_args;
+
+    #[test]
+    fn accepts_replay_previews_before_or_after_the_stack_selection() {
+        for command in ["restack", "sync"] {
+            for (input, expected) in [
+                ("", (None, false)),
+                ("--dry-run", (None, true)),
+                ("--stack api", (Some("api"), false)),
+                ("--dry-run --stack api", (Some("api"), true)),
+                ("--stack api --dry-run", (Some("api"), true)),
+            ] {
+                let args = input
+                    .split_whitespace()
+                    .map(String::from)
+                    .collect::<Vec<_>>();
+
+                let options = parse_args(command, &args).unwrap();
+
+                assert_eq!(options, expected, "{command} {input}");
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_roots_duplicate_options_and_stray_replay_arguments() {
+        for command in ["restack", "sync"] {
+            for input in [
+                "api",
+                "--stack",
+                "--stack ",
+                "--stack -x",
+                "--stack --dry-run",
+                "--dry-run --stack",
+                "--dry-run --dry-run",
+                "--stack api --stack web",
+                "--dry-run --stack api --dry-run",
+                "--stack api extra",
+                "--unknown",
+            ] {
+                let args = input.split(' ').map(String::from).collect::<Vec<_>>();
+
+                assert!(parse_args(command, &args).is_err(), "{command} {input}");
+            }
+        }
+    }
+}
