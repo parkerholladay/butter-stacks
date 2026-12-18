@@ -3,6 +3,7 @@ use super::{
     load, plan_replay, replay, run_git, short, stack, store, warning,
 };
 use crate::{Invocation, create::CheckoutPreview};
+use std::collections::BTreeMap;
 
 fn parse_order(text: &str, original: &[&str]) -> Result<Vec<String>> {
     let mut remaining = original.to_vec();
@@ -139,6 +140,34 @@ pub(super) enum Change<'a> {
     Move(&'a str),
 }
 
+fn update_links(
+    state: &stack::StackState,
+    source: &str,
+    change: &Change<'_>,
+    rewrites: &BTreeMap<String, String>,
+) -> stack::StackState {
+    let mut updated = state.clone();
+    for edge in &mut updated.edges {
+        if let Some(base) = rewrites.get(&edge.child) {
+            edge.cutoff.clone_from(base);
+        }
+        match *change {
+            Change::Move(target) => {
+                if edge.child == source {
+                    edge.parent = target.to_owned();
+                }
+            }
+            Change::Reorder(order) => {
+                if let Some(index) = order.iter().position(|branch| branch == &edge.child) {
+                    edge.parent
+                        .clone_from(order.get(index + 1).unwrap_or(&state.trunk));
+                }
+            }
+        }
+    }
+    updated
+}
+
 pub(super) fn reparent(
     state: &stack::StackState,
     inspection: stack::Inspection,
@@ -198,25 +227,7 @@ pub(super) fn reparent(
             "reordering"
         },
     )?;
-    let mut updated = state.clone();
-    for edge in &mut updated.edges {
-        if let Some(base) = ranges.rewrites.get(&edge.child) {
-            edge.cutoff.clone_from(base);
-        }
-        match change {
-            Change::Move(target) => {
-                if edge.child == source {
-                    edge.parent = target.to_owned();
-                }
-            }
-            Change::Reorder(order) => {
-                if let Some(index) = order.iter().position(|branch| branch == &edge.child) {
-                    edge.parent
-                        .clone_from(order.get(index + 1).unwrap_or(&state.trunk));
-                }
-            }
-        }
-    }
+    let updated = update_links(state, source, &change, &ranges.rewrites);
     stack::validate_graph(&updated)?;
     let validate = || {
         if current()? != start {
@@ -352,6 +363,71 @@ fn check_replays(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn make_edge(child: &str, parent: &str, cutoff: &str) -> Edge {
+        Edge {
+            child: child.into(),
+            parent: parent.into(),
+            cutoff: cutoff.into(),
+        }
+    }
+
+    fn make_fork() -> stack::StackState {
+        stack::StackState {
+            trunk: "main".into(),
+            edges: vec![
+                make_edge("api", "main", "a"),
+                make_edge("docs", "web", "d"),
+                make_edge("other", "main", "o"),
+                make_edge("ui", "web", "u"),
+                make_edge("web", "api", "w"),
+            ],
+        }
+    }
+
+    #[test]
+    fn moves_only_the_source_link_and_updates_only_supplied_cutoffs() {
+        let state = make_fork();
+        let rewrites = BTreeMap::from([("docs".into(), "new-d".into())]);
+
+        let updated = update_links(&state, "web", &Change::Move("main"), &rewrites);
+
+        assert_eq!(updated.trunk, "main");
+        assert_eq!(
+            updated.edges,
+            [
+                make_edge("api", "main", "a"),
+                make_edge("docs", "web", "new-d"),
+                make_edge("other", "main", "o"),
+                make_edge("ui", "web", "u"),
+                make_edge("web", "main", "w"),
+            ]
+        );
+    }
+
+    #[test]
+    fn links_tip_first_order_without_reordering_edges_or_reparenting_side_arms() {
+        let state = make_fork();
+        let order = ["api", "web", "ui"].map(String::from);
+        let rewrites = BTreeMap::from([
+            ("api".into(), "new-a".into()),
+            ("docs".into(), "new-d".into()),
+        ]);
+
+        let updated = update_links(&state, "api", &Change::Reorder(&order), &rewrites);
+
+        assert_eq!(updated.trunk, "main");
+        assert_eq!(
+            updated.edges,
+            [
+                make_edge("api", "web", "new-a"),
+                make_edge("docs", "web", "new-d"),
+                make_edge("other", "main", "o"),
+                make_edge("ui", "main", "u"),
+                make_edge("web", "ui", "w"),
+            ]
+        );
+    }
 
     #[test]
     fn preserves_every_three_layer_editor_order() {
