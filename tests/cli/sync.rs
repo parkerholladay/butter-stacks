@@ -39,7 +39,7 @@ fn preview(f: &Fixture, args: &[&str], should_succeed: bool) -> String {
 fn setup() -> Fixture {
     let f = setup_with_user("Butter");
     for branch in ["other", "a", "b", "c"] {
-        bs(&f, &["create", branch, "--no-interactive"]);
+        git(&f, &["switch", "-c", branch]);
         commit(&f, branch, branch);
         if branch == "other" {
             git(&f, &["switch", "trunk"]);
@@ -47,6 +47,13 @@ fn setup() -> Fixture {
             commit(&f, "extra", "second");
         }
     }
+    bs(&f, &["track", "other", "--parent", "trunk"]);
+    bs(
+        &f,
+        &[
+            "track", "c", "--parent", "b", "--parent", "a", "--parent", "trunk",
+        ],
+    );
     git(&f, &["clone", "-q", "-b", "trunk", ".", "../upstream"]);
     git(&f, &["remote", "add", "origin", "../upstream"]);
     remote(&f, &["config", "user.name", "Butter"]);

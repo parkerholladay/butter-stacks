@@ -46,10 +46,21 @@ fn assert_boundary(f: &Fixture, child: &str, parent: &str) {
 
 fn conflict(second: bool) -> Fixture {
     let f = setup();
-    layer(&f, "a", "first");
-    layer(&f, "b", "second");
-    layer(&f, "c", "third");
-    layer(&f, "d", "fourth");
+    for (name, path) in [
+        ("a", "first"),
+        ("b", "second"),
+        ("c", "third"),
+        ("d", "fourth"),
+    ] {
+        git(&f, &["switch", "-c", name]);
+        commit(&f, path, name);
+    }
+    bs(
+        &f,
+        &[
+            "track", "d", "--parent", "c", "--parent", "b", "--parent", "a", "--parent", "trunk",
+        ],
+    );
     git(&f, &["switch", "trunk"]);
     commit(&f, "third", "upstream");
     if second {
