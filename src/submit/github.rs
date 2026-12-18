@@ -289,6 +289,33 @@ mod tests {
     use super::is_navigation;
 
     #[test]
+    fn renders_flat_navigation_tip_first_with_the_current_layer_marked() {
+        let entries = [(0, Some(11)), (1, Some(24)), (2, None)]
+            .map(|(depth, number)| super::Entry { depth, number });
+
+        let body = super::navigation(&entries, 1);
+
+        assert_eq!(
+            body,
+            "<!-- butter-stacks:navigation:v1 -->\n**Butter Stacks**\n\n- #?\n- #24 ← current\n- #11"
+        );
+    }
+
+    #[test]
+    fn renders_fork_connectors_and_marks_the_selected_input_not_the_output_index() {
+        let entries = [(0, Some(11)), (1, Some(24)), (1, None), (1, Some(38))]
+            .map(|(depth, number)| super::Entry { depth, number });
+
+        let body = super::navigation(&entries, 3);
+
+        assert_eq!(
+            body,
+            "<!-- butter-stacks:navigation:v1 -->\n**Butter Stacks**\n\n\
+             `◯` #24\n\n`│ ◯` #?\n\n`│ │ ◯` #38 ← current\n\n`◯─┴─┘` #11"
+        );
+    }
+
+    #[test]
     fn is_navigation_validates_tree_and_flat_rows() {
         for (rows, expected) in [
             ("`◯` #2\n\n`│ ◯` #3\n\n`◯─┘` #1 ← current", true),
