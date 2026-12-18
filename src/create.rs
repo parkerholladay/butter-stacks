@@ -1690,3 +1690,85 @@ fn format_create_failure(
         context.parent_ref, context.parent_oid, context.target_ref
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_args, prepare};
+
+    #[test]
+    fn requires_a_branch_only_at_preparation_time() {
+        for input in ["", "-am text --dry-run"] {
+            let args = input
+                .split_whitespace()
+                .map(String::from)
+                .collect::<Vec<_>>();
+
+            let options = parse_args(&args).unwrap();
+
+            assert_eq!(options.branch, None);
+            assert!(prepare(&args).is_err());
+        }
+    }
+
+    #[test]
+    fn prepares_split_and_clustered_options_on_either_side_of_the_branch() {
+        for (input, message, stage_all, stage_update, dry_run) in [
+            ("api", None, false, false, false),
+            ("-- api", None, false, false, false),
+            ("--dry-run -- api", None, false, false, true),
+            ("api -m text", Some("text"), false, false, false),
+            ("--all api", None, true, false, false),
+            ("api --update", None, false, true, false),
+            ("api -a -m text --dry-run", Some("text"), true, false, true),
+            ("--dry-run -am text api", Some("text"), true, false, true),
+            ("-m text api -u", Some("text"), false, true, false),
+            ("api -um text", Some("text"), false, true, false),
+        ] {
+            let args = input
+                .split_whitespace()
+                .map(String::from)
+                .collect::<Vec<_>>();
+
+            let options = prepare(&args).unwrap();
+
+            assert_eq!(options.branch.as_deref(), Some("api"), "{input}");
+            assert_eq!(options.message.as_deref(), message, "{input}");
+            assert_eq!(options.stage_all, stage_all, "{input}");
+            assert_eq!(options.stage_update, stage_update, "{input}");
+            assert_eq!(options.dry_run, dry_run, "{input}");
+        }
+    }
+
+    #[test]
+    fn rejects_conflicting_staging_bad_clusters_and_ambiguous_values() {
+        for (input, problem) in [
+            ("api -", "unknown create option"),
+            ("api -ax", "unknown create option"),
+            ("api -ah", "unknown create option"),
+            ("api -aa", "mutually exclusive"),
+            ("api -au", "mutually exclusive"),
+            ("api --update -um msg", "mutually exclusive"),
+            ("api -am msg -u", "mutually exclusive"),
+            ("api -m one -am two", "only one -m"),
+            ("api -um", "missing value for -m"),
+            ("api -am --dry-run", "missing value for -m"),
+            ("api -ma msg", "unknown create option"),
+            ("api -amAttached", "unknown create option"),
+            ("api --dry-run --dry-run", "unknown create option"),
+            ("api web", "only one branch"),
+            ("-- -api", "unknown create option"),
+            ("-- api web", "unknown create option"),
+        ] {
+            let args = input
+                .split_whitespace()
+                .map(String::from)
+                .collect::<Vec<_>>();
+
+            let Err(error) = parse_args(&args) else {
+                panic!("accepted {input}");
+            };
+
+            assert!(error.contains(problem), "{input}: {error}");
+        }
+    }
+}
