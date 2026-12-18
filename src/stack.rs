@@ -404,6 +404,7 @@ fn strip_line_ending(value: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::{Edge, StackState, is_exact_extension};
+    use super::{parse_state, serialize_state, validate_graph, validate_oid};
 
     fn make_edge(child: &str, parent: &str) -> Edge {
         Edge {
@@ -463,6 +464,193 @@ mod tests {
 
         for changed in [changed_trunk, removed, extra, replaced] {
             assert!(!is_exact_extension(&existing, &changed, &added));
+        }
+    }
+
+    #[test]
+    fn reads_and_writes_trunk_only_metadata() {
+        let bytes = b"butter-stacks-v0\nrefs/heads/stable\n";
+        let state = StackState {
+            trunk: "refs/heads/stable".into(),
+            edges: vec![],
+        };
+
+        let parsed = parse_state(bytes).unwrap();
+        let serialized = serialize_state(&state);
+
+        assert_eq!(parsed.trunk, state.trunk);
+        assert!(parsed.edges.is_empty());
+        assert_eq!(serialized.as_bytes(), bytes);
+    }
+
+    #[test]
+    fn preserves_each_parent_and_cutoff_in_child_order() {
+        let bytes = b"butter-stacks-v0\nrefs/heads/main\n\
+            refs/heads/api\trefs/heads/base\taaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n\
+            refs/heads/base\trefs/heads/main\tbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n";
+        let state = StackState {
+            trunk: "refs/heads/main".into(),
+            edges: vec![
+                Edge {
+                    cutoff: "a".repeat(40),
+                    ..make_edge("refs/heads/api", "refs/heads/base")
+                },
+                Edge {
+                    cutoff: "b".repeat(40),
+                    ..make_edge("refs/heads/base", "refs/heads/main")
+                },
+            ],
+        };
+
+        let parsed = parse_state(bytes).unwrap();
+        let serialized = serialize_state(&state);
+
+        assert_eq!(parsed.trunk, state.trunk);
+        assert_eq!(parsed.edges, state.edges);
+        assert_eq!(serialized.as_bytes(), bytes);
+    }
+
+    #[test]
+    fn rejects_invalid_encoding_termination_header_or_trunk() {
+        let invalid: &[&[u8]] = &[
+            b"butter-stacks-v0\nrefs/heads/\xff\n",
+            b"butter-stacks-v0\nrefs/heads/main",
+            b"other\nrefs/heads/main\n",
+            b"butter-stacks-v0\n",
+            b"butter-stacks-v0\nrefs/remotes/origin/main\n",
+            b"butter-stacks-v0\nrefs/heads/\n",
+        ];
+
+        for bytes in invalid {
+            assert!(parse_state(bytes).is_err(), "{bytes:?}");
+        }
+    }
+
+    #[test]
+    fn rejects_malformed_rows_and_non_increasing_children() {
+        let valid = b"butter-stacks-v0\nrefs/heads/main\n\
+            refs/heads/a\trefs/heads/main\tone\nrefs/heads/b\trefs/heads/main\ttwo\n";
+        assert!(parse_state(valid).is_ok());
+
+        for rows in [
+            "refs/heads/a\trefs/heads/main",
+            "refs/heads/a\trefs/heads/main\tone\textra",
+            "refs/tags/a\trefs/heads/main\tone",
+            "refs/heads/a\trefs/tags/main\tone",
+            "refs/heads/a\trefs/heads/main\t",
+            "refs/heads/a\trefs/heads/main\tone\nrefs/heads/a\trefs/heads/main\ttwo",
+            "refs/heads/b\trefs/heads/main\tone\nrefs/heads/a\trefs/heads/main\ttwo",
+        ] {
+            let contents = format!("butter-stacks-v0\nrefs/heads/main\n{rows}\n");
+
+            let result = parse_state(contents.as_bytes());
+
+            assert!(result.is_err(), "{rows:?}");
+        }
+    }
+
+    #[test]
+    fn validates_hex_cutoffs_at_the_repository_object_id_length() {
+        for length in [40, 64] {
+            let oid = "0aF9".repeat(length / 4);
+            let short = &oid[1..];
+
+            assert!(validate_oid(&oid, length).is_ok());
+            assert!(validate_oid(short, length).is_err());
+            assert!(validate_oid(&format!("{oid}0"), length).is_err());
+            assert!(validate_oid(&format!("{short}g"), length).is_err());
+        }
+
+        assert!(validate_oid(&"a".repeat(40), 64).is_err());
+        assert!(validate_oid(&"a".repeat(64), 40).is_err());
+    }
+
+    fn make_stack(rows: &[(&str, &str)]) -> StackState {
+        StackState {
+            trunk: "main".into(),
+            edges: rows
+                .iter()
+                .map(|(child, parent)| make_edge(child, parent))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_links_even_beside_a_healthy_stack() {
+        for invalid in [
+            vec![("main", "a")],
+            vec![("x", "x")],
+            vec![("x", "missing")],
+            vec![("x", "y"), ("y", "z"), ("z", "x")],
+        ] {
+            let mut rows = vec![("a", "main"), ("b", "a")];
+            rows.extend(invalid);
+            let state = make_stack(&rows);
+
+            let result = validate_graph(&state);
+
+            assert!(result.is_err(), "{rows:?}");
+        }
+    }
+
+    #[test]
+    fn accepts_an_empty_graph_and_returns_no_edges() {
+        let state = make_stack(&[]);
+
+        validate_graph(&state).unwrap();
+
+        assert!(state.leaf_first().is_empty());
+        assert!(state.children("main").is_empty());
+        assert!(state.path("main").is_empty());
+        assert!(state.subtree("main").is_empty());
+        assert!(state.relative("main").is_empty());
+    }
+
+    #[test]
+    fn visits_a_chain_in_the_requested_direction() {
+        let state = make_stack(&[("a", "main"), ("b", "a"), ("c", "b")]);
+        let [a, b, c] = &state.edges[..] else {
+            unreachable!()
+        };
+
+        validate_graph(&state).unwrap();
+
+        assert_eq!(state.children("a"), [b]);
+        assert!(state.children("c").is_empty());
+        assert_eq!(state.leaf_first(), [c, b, a]);
+        assert_eq!(state.path("c"), [a, b, c]);
+        assert_eq!(state.subtree("b"), [b, c]);
+        assert_eq!(state.relative("b"), [a, b, c]);
+    }
+
+    #[test]
+    fn visits_nested_forks_in_order_and_limits_relatives_to_the_selected_lineage() {
+        let state = make_stack(&[
+            ("a", "main"),
+            ("b", "a"),
+            ("c", "a"),
+            ("d", "b"),
+            ("e", "b"),
+            ("z", "main"),
+        ]);
+        let [a, b, c, d, e, z] = &state.edges[..] else {
+            unreachable!()
+        };
+
+        validate_graph(&state).unwrap();
+
+        assert_eq!(state.children("main"), [a, z]);
+        assert_eq!(state.children("a"), [b, c]);
+        assert_eq!(state.leaf_first(), [d, e, b, c, a, z]);
+        assert_eq!(state.path("d"), [a, b, d]);
+        assert_eq!(state.subtree("a"), [a, b, d, e, c]);
+        assert_eq!(state.relative("b"), [a, b, d, e]);
+        assert_eq!(state.relative("d"), [a, b, d]);
+        assert!(state.children("unknown").is_empty());
+        for branch in ["main", "unknown"] {
+            assert!(state.path(branch).is_empty());
+            assert!(state.subtree(branch).is_empty());
+            assert!(state.relative(branch).is_empty());
         }
     }
 }
