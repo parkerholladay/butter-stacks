@@ -354,6 +354,52 @@ mod tests {
     use super::*;
 
     #[test]
+    fn preserves_every_three_layer_editor_order() {
+        let a = "refs/heads/a";
+        let b = "refs/heads/b";
+        let c = "refs/heads/c";
+        for (text, expected) in [
+            ("a\nb\nc", [a, b, c]),
+            ("a\nc\nb", [a, c, b]),
+            ("b\na\nc", [b, a, c]),
+            ("b\nc\na", [b, c, a]),
+            ("c\na\nb", [c, a, b]),
+            ("c\nb\na", [c, b, a]),
+        ] {
+            let order = parse_order(text, &["a", "b", "c"]).unwrap();
+
+            assert_eq!(order, expected, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn distinguishes_cancellation_and_comments_from_a_literal_hash_branch() {
+        for text in ["", " \t\r\n\n", " # trunk\r\n\t#\n"] {
+            assert!(parse_order(text, &["api"]).unwrap().is_empty(), "{text:?}");
+        }
+        let text = "\t# instructions\r\n  api\t\r\n\r\n # \r\n";
+
+        let order = parse_order(text, &["#", "api"]).unwrap();
+
+        assert_eq!(order, ["refs/heads/api", "refs/heads/#"]);
+    }
+
+    #[test]
+    fn rejects_replacements_inline_comments_and_extra_entries_after_a_complete_path() {
+        for text in [
+            "api\n# web",
+            "api\nWeb",
+            "api\nrefs/heads/web",
+            "api\nweb # note",
+            "api\nweb\napi",
+            "api\nweb\n#unknown",
+            "api web",
+        ] {
+            assert!(parse_order(text, &["api", "web"]).is_err(), "{text:?}");
+        }
+    }
+
+    #[test]
     fn reorder_preserves_hash_names_and_requires_an_exact_permutation() {
         let path = ["#api", "web#2"];
         let order = parse_order("web#2\r\n#api\n# trunk\n", &path).unwrap();
