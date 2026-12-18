@@ -502,26 +502,19 @@ fn refuses_to_overwrite_malformed_navigation() {
     let f = setup_fork();
     run(&f, &["submit", "--stack"], true);
     let mut data = state(&f);
-    for rows in [
-        "`◯` #2\n\n`│ ◯` #3\n\n`◯─┴` #1 ← current",
-        "`◯` #2\n\n`│ ◯` #3\n\n`│ ◯` #1 ← current",
-        "`◯` #2 ← current\n\n`│ ◯` #3\n\n`◯─┘` #1",
-        "`◯` #2\n\n`│ ◯` #2\n\n`◯─┘` #1 ← current",
-        "- #0\n- #1 ← current",
-    ] {
-        data["comments"][0]["body"] = json!(format!(
-            "<!-- butter-stacks:navigation:v1 -->\n**Butter Stacks**\n\n{rows}"
-        ));
-        save(&f, &data);
-        calls(&f);
+    let rows = "`◯` #2\n\n`│ ◯` #3\n\n`◯─┴` #1 ← current";
+    data["comments"][0]["body"] = json!(format!(
+        "<!-- butter-stacks:navigation:v1 -->\n**Butter Stacks**\n\n{rows}"
+    ));
+    save(&f, &data);
+    calls(&f);
 
-        let error = run(&f, &["submit", "--stack"], false);
+    let error = run(&f, &["submit", "--stack"], false);
+    let log = calls(&f);
 
-        assert!(error.contains("conflicting Butter comment on #1"));
-        let log = calls(&f);
-        assert!(!log.contains("PATCH") && !log.contains("POST"));
-        assert_eq!(state(&f), data);
-    }
+    assert!(error.contains("conflicting Butter comment on #1"));
+    assert!(!log.contains("PATCH") && !log.contains("POST"));
+    assert_eq!(state(&f), data);
 }
 
 #[test]

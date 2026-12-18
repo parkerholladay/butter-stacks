@@ -178,3 +178,39 @@ fn github_ssh_shorthand() {
     );
     assert_eq!(github_repo("notgithub.com:team/example"), None);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::has_unique_mapping;
+
+    #[test]
+    fn has_unique_mapping_checks_both_directions() {
+        let release = "+refs/heads/release:refs/remotes/origin/trunk\0";
+        let wildcard = "+refs/heads/*:refs/remotes/origin/*\0";
+        for specs in [
+            "+refs/heads/trunk:refs/remotes/origin/trunk\0",
+            wildcard,
+            "+trunk:remotes/origin/trunk\0",
+        ] {
+            assert!(
+                has_unique_mapping(specs, "refs/heads/trunk", "refs/remotes/origin/trunk"),
+                "{specs:?}"
+            );
+        }
+
+        for specs in [
+            release.to_owned(),
+            format!("{wildcard}{release}"),
+            format!("{wildcard}+refs/heads/release:remotes/origin/trunk\0"),
+            format!("{wildcard}+trunk:refs/remotes/other/trunk\0"),
+            format!("{wildcard}+heads/trunk:refs/remotes/other/trunk\0"),
+            format!("{wildcard}+refs/heads/trunk:refs/remotes/other/trunk\0"),
+            format!("{wildcard}^refs/heads/trunk\0"),
+        ] {
+            assert!(
+                !has_unique_mapping(&specs, "refs/heads/trunk", "refs/remotes/origin/trunk"),
+                "{specs:?}"
+            );
+        }
+    }
+}
