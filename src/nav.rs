@@ -715,6 +715,157 @@ mod tests {
     use crate::stack::{Edge, StackState};
     use std::{fs, path::PathBuf, time::SystemTime};
 
+    fn make_stack(links: &[(&str, &str)]) -> StackState {
+        StackState {
+            trunk: "refs/heads/main".into(),
+            edges: links
+                .iter()
+                .map(|(child, parent)| Edge {
+                    child: format!("refs/heads/{child}"),
+                    parent: format!("refs/heads/{parent}"),
+                    cutoff: String::new(),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn navigates_one_step_or_to_the_end_of_a_linear_stack() {
+        use Direction::*;
+        let state = make_stack(&[("a", "main"), ("b", "a"), ("c", "b")]);
+
+        for (current, direction, expected) in [
+            ("main", Up, "a"),
+            ("main", Top, "c"),
+            ("main", Bottom, "a"),
+            ("a", Down, "main"),
+            ("a", Up, "b"),
+            ("b", Up, "c"),
+            ("b", Down, "a"),
+            ("b", Top, "c"),
+            ("b", Bottom, "a"),
+            ("c", Down, "b"),
+            ("c", Bottom, "a"),
+        ] {
+            let branch = format!("refs/heads/{current}");
+            let target = resolve_target(&state, &branch, direction, None).unwrap();
+
+            assert!(
+                matches!(target, Target::Branch(name) if name == format!("refs/heads/{expected}"))
+            );
+        }
+    }
+
+    #[test]
+    fn explains_empty_stacks_and_boundaries_and_rejects_untracked_starts() {
+        use Direction::*;
+        let empty = make_stack(&[]);
+        let linear = make_stack(&[("a", "main"), ("b", "a")]);
+        let at_position = "already at the requested stack position";
+
+        for (state, current, direction, reason) in [
+            (&empty, "main", Up, "no tracked stacks"),
+            (&empty, "main", Top, "no tracked stacks"),
+            (&empty, "main", Bottom, "no tracked stacks"),
+            (&empty, "main", Down, "already at trunk"),
+            (&linear, "main", Down, "already at trunk"),
+            (&linear, "a", Bottom, at_position),
+            (&linear, "b", Top, at_position),
+            (&linear, "b", Up, "already at the tip of this stack"),
+        ] {
+            let branch = format!("refs/heads/{current}");
+            let target = resolve_target(state, &branch, direction, None).unwrap();
+
+            assert!(matches!(target, Target::Unchanged(message) if message == reason));
+        }
+        for direction in [Up, Down, Top, Bottom] {
+            assert!(resolve_target(&linear, "refs/heads/other", direction, None).is_err());
+        }
+    }
+
+    #[test]
+    fn resolves_only_exact_short_roots_and_stops_at_the_next_fork() {
+        use Direction::*;
+        let state = make_stack(&[
+            ("a", "main"),
+            ("b", "a"),
+            ("c", "b"),
+            ("d", "b"),
+            ("team/api", "main"),
+            ("web", "team/api"),
+        ]);
+        let main = state.trunk.as_str();
+        for (direction, expected) in [(Up, "team/api"), (Bottom, "team/api"), (Top, "web")] {
+            let target = resolve_target(&state, main, direction, Some("team/api")).unwrap();
+
+            assert!(
+                matches!(target, Target::Branch(name) if name == format!("refs/heads/{expected}"))
+            );
+        }
+        for root in [
+            "api",
+            "team",
+            "Team/api",
+            "refs/heads/team/api",
+            "web",
+            "main",
+            "other",
+        ] {
+            for direction in [Up, Top, Bottom] {
+                assert!(
+                    resolve_target(&state, main, direction, Some(root)).is_err(),
+                    "{root}"
+                );
+            }
+        }
+        for direction in [Up, Top, Bottom] {
+            let target = resolve_target(&state, main, direction, None).unwrap();
+
+            assert!(matches!(target, Target::Ambiguous(parent, choices)
+                if parent == main && choices == ["refs/heads/a", "refs/heads/team/api"]));
+        }
+        for (current, direction, root) in [
+            (main, Top, Some("a")),
+            ("refs/heads/a", Top, None),
+            ("refs/heads/b", Up, None),
+        ] {
+            let target = resolve_target(&state, current, direction, root).unwrap();
+
+            assert!(matches!(target, Target::Ambiguous("refs/heads/b", choices)
+                if choices == ["refs/heads/c", "refs/heads/d"]));
+        }
+    }
+
+    #[test]
+    fn parses_navigation_roots_and_distinguishes_unknown_commands_from_bad_arguments() {
+        use super::parse_args;
+        let root = ["--stack".into(), "team/api".into()];
+        for command in ["up", "top", "bottom"] {
+            assert_eq!(parse_args(command, &[]).unwrap(), None);
+            assert_eq!(parse_args(command, &root).unwrap(), Some("team/api"));
+        }
+        assert_eq!(parse_args("down", &[]).unwrap(), None);
+        for (command, words, problem) in [
+            ("down", "--stack a", "is supported only by"),
+            ("down", "a", "invalid arguments"),
+            ("up", "other", "unknown command"),
+            ("up", "--stack", "invalid arguments"),
+            ("top", "--stack ", "invalid stack root"),
+            ("bottom", "--stack -a", "invalid stack root"),
+            ("up", "--stack a extra", "invalid arguments"),
+            ("top", "--stack a --stack b", "invalid arguments"),
+        ] {
+            let args = words.split(' ').map(String::from).collect::<Vec<_>>();
+            let error = parse_args(command, &args).unwrap_err();
+
+            assert!(
+                error.to_string().contains(problem),
+                "{command} {words}: {error}"
+            );
+        }
+        assert!(super::parse_direction("sideways").is_err());
+    }
+
     #[test]
     fn nav_checkout_preserves_layout_and_escapes_other_bytes() {
         let stderr = b"error:\r\n\tfile\\name\n\nadvice\r\x1b\xff\r\n\n";
