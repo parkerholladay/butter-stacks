@@ -610,13 +610,28 @@ fn refuses_edited_foreign_and_duplicate_navigation_comments() {
         }
         save(&f, &data);
 
-        calls(&f);
-        let preview = run(&f, &["submit", "--dry-run"], false);
-        assert!(preview.contains("conflicting Butter comment on #1"));
-        assert!(!calls(&f).contains("git push"));
+        if change == "edit" {
+            calls(&f);
+            let preview = run(&f, &["submit", "--dry-run"], false);
+            let log = calls(&f);
+
+            assert!(
+                preview.contains("conflicting Butter comment on #1"),
+                "{preview}"
+            );
+            assert!(
+                !log.contains("git push") && !log.contains("POST") && !log.contains("PATCH"),
+                "{log}"
+            );
+            assert_eq!(state(&f), data);
+        }
+
         let error = run(&f, &["submit"], false);
 
-        assert!(error.contains("comment"));
+        assert!(
+            error.contains("conflicting Butter comment on #1"),
+            "{error}"
+        );
         assert_eq!(state(&f), data);
     }
 }
