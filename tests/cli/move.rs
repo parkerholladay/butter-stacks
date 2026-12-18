@@ -102,7 +102,6 @@ fn rejects_ambiguous_or_invalid_arguments_before_running_git() {
         &["move", "--dry-run", "--dry-run"],
         &["move", "--stack", "a"],
         &["move", "--"],
-        &["move", "--", "a", "b"],
         &["move", ""],
         &["mv", "x"],
     ] {

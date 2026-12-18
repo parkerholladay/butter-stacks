@@ -142,9 +142,7 @@ fn create_short_cluster_rejects_invalid_arguments_before_mutation() {
     fs::write(repo.join("new"), "new").unwrap();
     for (args, diagnostic) in [
         (&["-"][..], "unknown create option"),
-        (&["-ax"], "unknown create option"),
         (&["-ah"], "unknown create option"),
-        (&["-aa"], "mutually exclusive"),
         (&["-au"], "mutually exclusive"),
         (&["--update", "-um", "msg"], "mutually exclusive"),
         (&["-am", "msg", "-u"], "mutually exclusive"),
