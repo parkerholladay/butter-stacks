@@ -240,7 +240,119 @@ pub(super) fn run(args: &[String], invocation: &crate::Invocation) -> Result<()>
 
 #[cfg(test)]
 mod tests {
-    use super::{Selection, parse_args};
+    use super::{Inventory, Selection, StackState, parse_args, plan_untrack};
+    use crate::{git::BranchTip, stack::Edge};
+
+    const MAIN: &str = "refs/heads/main";
+    const BASE: &str = "refs/heads/base";
+    const TOP: &str = "refs/heads/it's-top";
+
+    fn make_chain(missing: &[&str], blockers: &[&str]) -> (StackState, Inventory) {
+        let state = StackState {
+            trunk: MAIN.into(),
+            edges: [(BASE, MAIN), (TOP, BASE)]
+                .into_iter()
+                .map(|(child, parent)| Edge {
+                    child: child.into(),
+                    parent: parent.into(),
+                    cutoff: "cutoff".into(),
+                })
+                .collect(),
+        };
+        let tips = [MAIN, BASE, TOP]
+            .into_iter()
+            .filter(|name| !missing.contains(name))
+            .map(|name| {
+                let tip = BranchTip {
+                    reference: name.into(),
+                    oid: "tip".into(),
+                };
+                (name.into(), tip)
+            })
+            .collect();
+        let inventory = Inventory {
+            tips,
+            missing: missing.iter().copied().map(String::from).collect(),
+            blockers: blockers.iter().copied().map(String::from).collect(),
+        };
+        (state, inventory)
+    }
+
+    #[test]
+    fn selects_only_the_current_or_named_live_leaf_before_the_worktree_veto() {
+        let (state, inventory) = make_chain(&[], &[]);
+        let occupied = [TOP.as_bytes().to_vec()];
+
+        let plan =
+            |selection, current| plan_untrack(&state, &inventory, &selection, current, &occupied);
+
+        assert_eq!(plan(Selection::Current, Some(TOP)).unwrap(), [TOP]);
+        assert_eq!(plan(Selection::Named(TOP.into()), None).unwrap(), [TOP]);
+        assert!(plan(Selection::Missing, None).unwrap().is_empty());
+        for (current, problem) in [
+            (None, "detached HEAD"),
+            (Some(MAIN), "cannot untrack the trunk"),
+            (Some("refs/heads/other"), "expected a live tracked branch"),
+            (Some(BASE), "untrack the live leaves first"),
+        ] {
+            let error = plan(Selection::Current, current).unwrap_err();
+            assert!(error.to_string().contains(problem), "{error}");
+        }
+    }
+
+    #[test]
+    fn preserves_missing_order_and_distinguishes_saved_children_from_live_leaves() {
+        let (state, inventory) = make_chain(&[TOP, BASE], &[]);
+
+        let selected = plan_untrack(&state, &inventory, &Selection::Missing, None, &[]).unwrap();
+
+        assert_eq!(selected, [TOP, BASE]);
+
+        let (state, inventory) = make_chain(&[TOP], &[]);
+        let plan = |name: &str| {
+            plan_untrack(
+                &state,
+                &inventory,
+                &Selection::Named(name.into()),
+                None,
+                &[],
+            )
+            .unwrap_err()
+            .to_string()
+        };
+
+        let error = plan(BASE);
+
+        assert!(error.contains("saved children:\n  - it's-top\n"), "{error}");
+        assert!(error.contains("bs untrack --missing --dry-run"), "{error}");
+        assert!(plan(TOP).contains("expected a live tracked branch"));
+    }
+
+    #[test]
+    fn quotes_a_blocking_leaf_but_withholds_cleanup_advice_for_occupied_branches() {
+        let (state, inventory) = make_chain(&[BASE], &[TOP]);
+        let rejection = |occupied: &[Vec<u8>]| {
+            plan_untrack(&state, &inventory, &Selection::Missing, None, occupied)
+                .unwrap_err()
+                .to_string()
+        };
+
+        let error = rejection(&[]);
+
+        assert!(error.contains("Live descendants block cleanup:\n  - it's-top\n"));
+        assert!(
+            error.contains(r"bs untrack --dry-run -- 'it'\''s-top'"),
+            "{error}"
+        );
+        for (held, name) in [(BASE, "base"), (TOP, "it's-top")] {
+            let error = rejection(&[held.as_bytes().to_vec()]);
+            assert!(
+                error.contains(&format!("worktree conflict for `{name}`")),
+                "{error}"
+            );
+            assert!(!error.contains("bs untrack"), "{error}");
+        }
+    }
 
     #[test]
     fn distinguishes_current_missing_and_literal_branch_targets() {
