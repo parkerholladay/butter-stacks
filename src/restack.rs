@@ -171,12 +171,33 @@ fn validate_boundaries(chain: &[&Edge], inspection: &stack::Inspection) -> Resul
     Ok(())
 }
 
+#[derive(Default)]
 struct ReplayPlan {
     inherited: Vec<Edge>,
     rewrites: BTreeMap<String, String>,
 }
 
 impl ReplayPlan {
+    fn record_edge<'a>(
+        &mut self,
+        edge: &'a Edge,
+        parent: &'a str,
+        has_inherited: bool,
+        modifying: Option<&str>,
+    ) -> &'a str {
+        let base = if has_inherited { parent } else { &edge.cutoff };
+        let is_forced =
+            modifying == Some(&edge.child) || self.rewrites.contains_key(edge.parent.as_str());
+        // Once the parent moves, its old tip may no longer prove where this child's work starts.
+        if is_forced && has_inherited {
+            self.inherited.push(edge.clone());
+        }
+        if is_forced || parent != base {
+            self.rewrites.insert(edge.child.clone(), base.to_owned());
+        }
+        base
+    }
+
     fn validate_ranges(
         &self,
         chain: &[&Edge],
@@ -272,22 +293,13 @@ fn plan_replay(
     modifying: Option<&str>,
 ) -> Result<ReplayPlan> {
     validate_boundaries(chain, inspection)?;
-    let mut rewrites = BTreeMap::new();
-    let mut inherited = Vec::new();
+    let mut plan = ReplayPlan::default();
     for edge in chain {
         let child = short(&edge.child);
         let tip = &inspection.tips[&edge.child].oid;
         let parent = &inspection.tips[&edge.parent].oid;
         let has_inherited = parent != &edge.cutoff && is_inherited(history, edge, parent, tip)?;
-        let base = if has_inherited { parent } else { &edge.cutoff };
-        let moves = modifying == Some(&edge.child) || rewrites.contains_key(edge.parent.as_str());
-        // Once the parent moves, its old tip may no longer prove where this child's work starts.
-        if moves && has_inherited {
-            inherited.push((*edge).clone());
-        }
-        if moves || parent != base {
-            rewrites.insert(edge.child.clone(), base.clone());
-        }
+        let base = plan.record_edge(edge, parent, has_inherited, modifying);
         let range = format!("{base}..{tip}");
         if !run_git(&["rev-list", "--merges", "-1", &range, "--"])?.is_empty() {
             return Err(warning(format!("non-linear history on {child}"))
@@ -296,7 +308,7 @@ fn plan_replay(
         }
     }
     for edge in &state.edges {
-        if !rewrites.contains_key(edge.parent.as_str())
+        if !plan.rewrites.contains_key(edge.parent.as_str())
             || chain.iter().any(|selected| selected.child == edge.child)
             || inspection.stale.contains(&edge.child)
         {
@@ -320,10 +332,7 @@ fn plan_replay(
             .command("bs restack"));
         }
     }
-    Ok(ReplayPlan {
-        inherited,
-        rewrites,
-    })
+    Ok(plan)
 }
 
 fn is_inherited(history: History<'_>, edge: &Edge, parent: &str, tip: &str) -> Result<bool> {
@@ -838,7 +847,96 @@ fn save_boundary(
 
 #[cfg(test)]
 mod tests {
-    use super::parse_args;
+    use super::{BTreeMap, Edge, ReplayPlan, parse_args};
+
+    fn make_edge(child: &str, parent: &str, cutoff: &str) -> Edge {
+        Edge {
+            child: child.into(),
+            parent: parent.into(),
+            cutoff: cutoff.into(),
+        }
+    }
+
+    #[test]
+    fn skips_rewrites_for_current_and_already_inherited_parent_tips() {
+        let edge = make_edge("api", "main", "saved");
+        for (parent, has_inherited, modifying) in [
+            ("saved", false, None),
+            ("saved", false, Some("other")),
+            ("advanced", true, None),
+        ] {
+            let mut plan = ReplayPlan::default();
+
+            let base = plan.record_edge(&edge, parent, has_inherited, modifying);
+
+            assert_eq!(base, parent);
+            assert!(plan.rewrites.is_empty());
+            assert!(plan.inherited.is_empty());
+        }
+    }
+
+    #[test]
+    fn forces_the_modified_edge_even_when_its_parent_is_current() {
+        let edge = make_edge("api", "main", "saved");
+        let mut plan = ReplayPlan::default();
+
+        let base = plan.record_edge(&edge, "saved", false, Some("api"));
+
+        assert_eq!(base, "saved");
+        assert_eq!(
+            plan.rewrites,
+            BTreeMap::from([("api".into(), "saved".into())])
+        );
+        assert!(plan.inherited.is_empty());
+    }
+
+    #[test]
+    fn records_the_original_boundary_when_forcing_an_inherited_edge() {
+        let edge = make_edge("api", "main", "saved");
+        let mut plan = ReplayPlan::default();
+
+        let base = plan.record_edge(&edge, "advanced", true, Some("api"));
+
+        assert_eq!(base, "advanced");
+        assert_eq!(
+            plan.rewrites,
+            BTreeMap::from([("api".into(), "advanced".into())])
+        );
+        assert_eq!(plan.inherited, [make_edge("api", "main", "saved")]);
+    }
+
+    #[test]
+    fn cascades_a_changed_parent_through_both_arms_but_not_an_unrelated_sibling() {
+        let api = make_edge("api", "main", "old-main");
+        let web = make_edge("web", "api", "old-api");
+        let ui = make_edge("ui", "web", "web-tip");
+        let mobile = make_edge("mobile", "api", "earlier-api");
+        let other = make_edge("other", "main", "new-main");
+        let mut plan = ReplayPlan::default();
+
+        let bases = [
+            plan.record_edge(&api, "new-main", false, None),
+            plan.record_edge(&web, "api-tip", true, None),
+            plan.record_edge(&ui, "web-tip", false, None),
+            plan.record_edge(&mobile, "api-tip", true, None),
+            plan.record_edge(&other, "new-main", false, None),
+        ];
+
+        assert_eq!(
+            bases,
+            ["old-main", "api-tip", "web-tip", "api-tip", "new-main"]
+        );
+        assert_eq!(plan.inherited, [web, mobile]);
+        assert_eq!(
+            plan.rewrites,
+            BTreeMap::from([
+                ("api".into(), "old-main".into()),
+                ("web".into(), "api-tip".into()),
+                ("ui".into(), "web-tip".into()),
+                ("mobile".into(), "api-tip".into()),
+            ])
+        );
+    }
 
     #[test]
     fn accepts_replay_previews_before_or_after_the_stack_selection() {
