@@ -59,7 +59,8 @@ Use -- before a branch named help. An existing trunk cannot be replaced.",
                 ],
                 purpose: "Create and switch to a child of trunk or a tracked branch.",
                 details: "Give a new branch name. Use -- before a branch named help.
-Staged changes become a commit; with none, the branch starts at HEAD.
+Switch to the child before committing staged changes, then track it.
+With nothing staged, the child stays at the parent's tip.
 
   -m <message>      Set the commit message instead of opening an editor.
   -a, --all         Stage all changes, including new files.

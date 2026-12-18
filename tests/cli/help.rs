@@ -92,6 +92,7 @@ fn create_help_explains_short_cluster_messages() {
 
     let help = get_help(&f, &["help", "create"]);
 
+    assert!(help.contains("Switch to the child before committing"));
     assert!(help.contains("-am \"Add API\""));
     assert!(help.contains("-um"));
     assert!(help.contains("separate argument"));

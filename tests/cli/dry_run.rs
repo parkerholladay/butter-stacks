@@ -98,8 +98,9 @@ fn color_marks_preview_actions_without_changing_data_or_state() {
             &["create", "child", "-a"][..],
             &[
                 "Would stage",
+                "Would create and switch to",
                 "Would commit",
-                "Would create, switch to and track",
+                "Would track",
             ][..],
         ),
         (&["track", "api", "--parent", "trunk"], &["Would track"]),
