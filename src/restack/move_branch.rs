@@ -52,6 +52,23 @@ pub(super) fn include_return_branch(
     Ok(())
 }
 
+fn resolve_destination(
+    state: &stack::StackState,
+    moved: &HashSet<&String>,
+    name: &str,
+) -> Result<String> {
+    let target = format!("refs/heads/{name}");
+    if moved.contains(&target) {
+        return Err(warning("cannot move onto the source or its descendants").inspect("bs ls"));
+    }
+    if target != state.trunk && !state.edges.iter().any(|edge| edge.child == target) {
+        return Err(
+            warning("destination must be trunk or a tracked local branch").inspect("bs ls"),
+        );
+    }
+    Ok(target)
+}
+
 pub(crate) fn run(args: &[String], invocation: &mut Invocation) -> Result<()> {
     let options = parse_args(args)?;
     git::require_supported_version()?;
@@ -73,16 +90,7 @@ pub(crate) fn run(args: &[String], invocation: &mut Invocation) -> Result<()> {
     }
     include_return_branch(&mut inventory.tips, &start)?;
     let destination = if let Some(name) = options.destination {
-        let target = format!("refs/heads/{name}");
-        if moved.contains(&target) {
-            return Err(warning("cannot move onto the source or its descendants").inspect("bs ls"));
-        }
-        if target != state.trunk && !state.edges.iter().any(|edge| edge.child == target) {
-            return Err(
-                warning("destination must be trunk or a tracked local branch").inspect("bs ls"),
-            );
-        }
-        target
+        resolve_destination(&state, &moved, name)?
     } else {
         if !invocation.is_interactive() {
             return Err(
@@ -118,7 +126,67 @@ pub(crate) fn run(args: &[String], invocation: &mut Invocation) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_args;
+    use super::{parse_args, resolve_destination};
+    use crate::stack::{Edge, StackState};
+
+    #[test]
+    fn resolves_only_exact_trunk_or_tracked_names_outside_the_moved_subtree() {
+        let state = StackState {
+            trunk: "refs/heads/main".into(),
+            edges: [
+                ("base", "main"),
+                ("other", "main"),
+                ("team/api", "base"),
+                ("team/client", "team/api"),
+                ("team/ui", "team/client"),
+                ("team/web", "base"),
+            ]
+            .into_iter()
+            .map(|(child, parent)| Edge {
+                child: format!("refs/heads/{child}"),
+                parent: format!("refs/heads/{parent}"),
+                cutoff: "cutoff".into(),
+            })
+            .collect(),
+        };
+        let moved = state
+            .subtree("refs/heads/team/api")
+            .into_iter()
+            .map(|edge| &edge.child)
+            .collect();
+
+        let resolve = |name| resolve_destination(&state, &moved, name);
+
+        for (name, expected) in [
+            ("main", "refs/heads/main"),
+            ("base", "refs/heads/base"),
+            ("team/web", "refs/heads/team/web"),
+            ("other", "refs/heads/other"),
+        ] {
+            assert_eq!(resolve(name).unwrap(), expected);
+        }
+        for name in ["team/api", "team/client", "team/ui"] {
+            assert_eq!(
+                resolve(name).unwrap_err().to_string(),
+                "cannot move onto the source or its descendants; inspect `bs ls`",
+                "{name}"
+            );
+        }
+        for name in [
+            "outside",
+            "web",
+            "Team/web",
+            "refs/heads/main",
+            "HEAD",
+            "main~1",
+        ] {
+            assert_eq!(
+                resolve(name).unwrap_err().to_string(),
+                "destination must be trunk or a tracked local branch; inspect `bs ls`",
+                "{name}"
+            );
+        }
+    }
 
     #[test]
     fn parses_optional_source_and_destination_in_either_order() {
