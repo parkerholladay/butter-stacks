@@ -30,3 +30,9 @@ zip = { version = "9.9", default-features = false, features = ["deflate-flate2"]
 [[bin]]
 name = "bs"
 path = "src/main.rs"
+
+[[test]]
+name = "fake_gh"
+path = "tests/cli/submit/fake_gh.rs"
+harness = false
+test = false
