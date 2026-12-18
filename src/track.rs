@@ -622,3 +622,63 @@ fn strip_line_ending(value: &str) -> &str {
     let value = value.strip_suffix('\n').unwrap_or(value);
     value.strip_suffix('\r').unwrap_or(value)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::parse_args;
+
+    #[test]
+    fn selects_current_or_named_branches_and_preserves_parent_order() {
+        for (input, branch, parents, refresh, dry_run) in [
+            ("", None, &[][..], false, false),
+            ("--parent main", None, &["main"], false, false),
+            (
+                "--parent base api --parent main --dry-run",
+                Some("api"),
+                &["base", "main"],
+                false,
+                true,
+            ),
+            ("--refresh", None, &[], true, false),
+            ("--dry-run api --refresh", Some("api"), &[], true, true),
+            ("-- help", Some("help"), &[], false, false),
+            ("--dry-run -- help", Some("help"), &[], false, true),
+        ] {
+            let args = input
+                .split_whitespace()
+                .map(String::from)
+                .collect::<Vec<_>>();
+
+            let options = parse_args(&args).unwrap();
+
+            assert_eq!(options.branch.as_deref(), branch, "{input}");
+            assert_eq!(options.parents, parents, "{input}");
+            assert_eq!(options.refresh, refresh, "{input}");
+            assert_eq!(options.dry_run, dry_run, "{input}");
+        }
+    }
+
+    #[test]
+    fn rejects_incomplete_parents_conflicting_refresh_and_extra_arguments() {
+        for input in [
+            "--parent",
+            "api --parent --dry-run",
+            "--refresh --parent main",
+            "--parent main --refresh",
+            "--refresh --refresh",
+            "--dry-run --dry-run",
+            "api web",
+            "--missing",
+            "--",
+            "-- --refresh",
+            "-- api --dry-run",
+        ] {
+            let args = input
+                .split_whitespace()
+                .map(String::from)
+                .collect::<Vec<_>>();
+
+            assert!(parse_args(&args).is_err(), "{input}");
+        }
+    }
+}

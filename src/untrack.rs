@@ -237,3 +237,63 @@ pub(super) fn run(args: &[String], invocation: &crate::Invocation) -> Result<()>
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Selection, parse_args};
+
+    #[test]
+    fn distinguishes_current_missing_and_literal_branch_targets() {
+        use Selection::*;
+        for (input, expected, preview) in [
+            ("", Current, false),
+            ("--dry-run", Current, true),
+            ("--missing", Missing, false),
+            ("--missing --dry-run", Missing, true),
+            ("--dry-run --missing", Missing, true),
+            ("api --dry-run", Named("refs/heads/api".into()), true),
+            ("-- help", Named("refs/heads/help".into()), false),
+            (
+                "--dry-run -- --missing",
+                Named("refs/heads/--missing".into()),
+                true,
+            ),
+        ] {
+            let args = input
+                .split_whitespace()
+                .map(String::from)
+                .collect::<Vec<_>>();
+
+            let (selection, dry_run) = parse_args(&args).unwrap();
+
+            assert_eq!(dry_run, preview, "{input}");
+            match (selection, expected) {
+                (Current, Current) | (Missing, Missing) => {}
+                (Named(actual), Named(name)) => assert_eq!(actual, name),
+                _ => panic!("wrong selection for {input}"),
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_repeated_flags_and_multiple_or_incomplete_targets() {
+        for input in [
+            "api web",
+            "--missing api",
+            "api --missing",
+            "--missing --missing",
+            "--dry-run --dry-run",
+            "--refresh",
+            "--",
+            "-- api web",
+            "--missing -- api",
+        ] {
+            let args = input
+                .split_whitespace()
+                .map(String::from)
+                .collect::<Vec<_>>();
+
+            assert!(parse_args(&args).is_err(), "{input}");
+        }
+    }
+}
