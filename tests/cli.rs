@@ -6252,8 +6252,54 @@ fn create_allows_multiple_roots_and_a_same_tip_child_below_a_tracked_tip() {
     assert!(String::from_utf8_lossy(&listed.stdout).contains("second"));
 }
 
+#[cfg(unix)]
+fn setup_staged_create() -> Fixture {
+    let f = harness::setup();
+    fs::write(f.root.join("repo/file"), "selected").unwrap();
+    harness::git(&f, &["add", "file"]);
+    f
+}
+
+#[cfg(unix)]
+fn run_interactive_create(f: &Fixture, editor: &str) -> Output {
+    f.terminal_env("python3")
+        .env("GIT_EDITOR", editor)
+        .args([
+            "-c",
+            "import os, subprocess, sys; m,s = os.openpty(); sys.exit(subprocess.run(sys.argv[1:], stdin=s, stderr=s, timeout=10).returncode)",
+            env!("CARGO_BIN_EXE_bs"), "create", "api",
+        ])
+        .output()
+        .unwrap()
+}
+
+#[cfg(unix)]
 #[test]
-fn create_commits_staged_changes_on_a_detached_child() {
+fn create_keeps_checkout_hook_commit_hook_and_editor_attached_to_child() {
+    let f = setup_staged_create();
+    for hook in ["post-checkout", "pre-commit"] {
+        install_executable(
+            &f.root.join("repo/.git/hooks").join(hook),
+            &format!("#!/bin/sh\necho \"{hook}:$(git branch --show-current)\" >> ../seen\n"),
+            0o755,
+        );
+    }
+
+    let out = run_interactive_create(
+        &f,
+        "echo \"editor:$(git branch --show-current)\" >> ../seen; echo edited >",
+    );
+
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        fs::read_to_string(f.root.join("seen")).unwrap(),
+        "post-checkout:api\npre-commit:api\neditor:api\n"
+    );
+    assert_eq!(harness::git(&f, &["log", "-1", "--format=%s"]), "edited");
+}
+
+#[test]
+fn create_commits_staged_changes_on_an_attached_child() {
     let fixture = Fixture::new();
     let checkout = fixture.root.join("create-commit");
     fixture.create_checkout(&checkout);
@@ -6311,7 +6357,334 @@ fn create_commits_staged_changes_on_a_detached_child() {
 
 #[cfg(unix)]
 #[test]
-fn create_refuses_to_commit_if_post_checkout_hook_reattaches_head() {
+fn create_accepts_hook_message_edit_without_a_child_reflog() {
+    let f = setup_staged_create();
+    let parent = harness::oid(&f, "trunk");
+    harness::git(&f, &["branch", "sibling"]);
+    harness::git(&f, &["config", "core.logAllRefUpdates", "false"]);
+    install_executable(
+        &f.root.join("repo/.git/hooks/commit-msg"),
+        "#!/bin/sh\necho adjusted > \"$1\"\n",
+        0o755,
+    );
+
+    harness::bs(&f, &["create", "api", "-m", "original"]);
+
+    assert_eq!(
+        harness::git(&f, &["log", "-1", "--format=%s %P"]),
+        format!("adjusted {parent}")
+    );
+    assert_eq!(harness::git(&f, &["branch", "--show-current"]), "api");
+    assert_eq!(harness::oid(&f, "trunk"), parent);
+    assert_eq!(harness::oid(&f, "sibling"), parent);
+    assert_eq!(harness::git(&f, &["show", "api:file"]), "selected");
+    assert_eq!(
+        f.run_git_output(
+            &f.root.join("repo"),
+            &["reflog", "exists", "refs/heads/api"]
+        )
+        .status
+        .code(),
+        Some(1)
+    );
+    assert_eq!(
+        fs::read_to_string(f.root.join("repo/.git/butter-stacks")).unwrap(),
+        format!("butter-stacks-v0\nrefs/heads/trunk\nrefs/heads/api\trefs/heads/trunk\t{parent}\n")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn create_canceled_editor_removes_unchanged_child_and_keeps_staging() {
+    let f = setup_staged_create();
+    let refs = harness::git(&f, &["show-ref"]);
+    let metadata = f.root.join("repo/.git/butter-stacks");
+    let before = fs::read(&metadata).unwrap();
+
+    let output = run_interactive_create(&f, "git branch --show-current > ../editor; false");
+
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(fs::read(f.root.join("editor")).unwrap(), b"api\n");
+    assert_eq!(harness::git(&f, &["branch", "--show-current"]), "trunk");
+    assert_eq!(harness::git(&f, &["show-ref"]), refs);
+    assert_eq!(fs::read(metadata).unwrap(), before);
+    assert_eq!(harness::git(&f, &["show", ":file"]), "selected");
+    assert_eq!(fs::read(f.root.join("repo/file")).unwrap(), b"selected");
+}
+
+#[cfg(unix)]
+#[test]
+fn create_preserves_same_parent_replacement_and_recoverable_original() {
+    let f = setup_staged_create();
+    let parent = harness::oid(&f, "trunk");
+    let metadata = f.root.join("repo/.git/butter-stacks");
+    let before = fs::read(&metadata).unwrap();
+    harness::git(&f, &["config", "core.logAllRefUpdates", "true"]);
+    install_executable(
+        &f.root.join("repo/.git/hooks/post-commit"),
+        r#"#!/bin/sh
+set -eu
+git rev-parse HEAD > ../original
+git commit-tree 'HEAD^{tree}' -p HEAD^ -m replacement > ../replacement
+git update-ref refs/heads/api "$(cat ../replacement)" "$(cat ../original)"
+"#,
+        0o755,
+    );
+
+    let error = harness::reject(&f, &["create", "api", "-m", "original"]);
+
+    let original = fs::read_to_string(f.root.join("original")).unwrap();
+    let replacement = fs::read_to_string(f.root.join("replacement")).unwrap();
+    assert_ne!(original, replacement);
+    assert_eq!(harness::oid(&f, "api"), replacement.trim());
+    assert_eq!(harness::git(&f, &["branch", "--show-current"]), "api");
+    assert_eq!(harness::oid(&f, "trunk"), parent);
+    for oid in [original.trim(), replacement.trim()] {
+        assert_eq!(
+            harness::git(&f, &["show", "-s", "--format=%P", oid]),
+            parent
+        );
+        assert!(
+            harness::git(&f, &["reflog", "--format=%H", "api"])
+                .lines()
+                .any(|line| line == oid)
+        );
+    }
+    assert_eq!(fs::read(metadata).unwrap(), before);
+    assert_eq!(harness::git(&f, &["show", ":file"]), "selected");
+    assert_eq!(fs::read(f.root.join("repo/file")).unwrap(), b"selected");
+    assert!(
+        error.contains("unexpected branch movement") && error.contains(replacement.trim()),
+        "{error}"
+    );
+    assert!(error.contains("git reflog") && error.contains("metadata_saved=false"));
+}
+
+#[cfg(unix)]
+#[test]
+fn create_aborts_prepared_deletion_when_metadata_changes() {
+    let f = setup_staged_create();
+    let parent = harness::oid(&f, "trunk");
+    let hooks = f.root.join("repo/.git/hooks");
+    install_executable(
+        &hooks.join("pre-commit"),
+        "#!/bin/sh\necho edited > file\nexit 1\n",
+        0o755,
+    );
+    install_executable(
+        &hooks.join("reference-transaction"),
+        &format!(
+            r#"#!/bin/sh
+if test "$1" = preparing; then exit 0; fi
+if grep -qx '{parent} {} refs/heads/api'; then
+    echo "$1" >> ../events
+    if test "$1" = prepared; then echo winner > .git/butter-stacks; fi
+fi
+exit 0
+"#,
+            "0".repeat(parent.len())
+        ),
+        0o755,
+    );
+
+    let error = harness::reject(&f, &["create", "api", "-m", "reject"]);
+
+    assert_eq!(
+        fs::read(f.root.join("events")).unwrap(),
+        b"prepared\naborted\n"
+    );
+    assert_eq!(harness::git(&f, &["branch", "--show-current"]), "trunk");
+    assert_eq!(harness::oid(&f, "trunk"), parent);
+    assert_eq!(harness::oid(&f, "api"), parent);
+    assert_eq!(
+        fs::read(f.root.join("repo/.git/butter-stacks")).unwrap(),
+        b"winner\n"
+    );
+    assert_eq!(harness::git(&f, &["show", ":file"]), "selected");
+    assert_eq!(fs::read(f.root.join("repo/file")).unwrap(), b"edited\n");
+    assert!(
+        error.contains("cleanup incomplete") && error.contains("stack metadata changed"),
+        "{error}"
+    );
+    assert!(error.contains("metadata_saved=false") && error.contains("git status"));
+}
+
+#[cfg(unix)]
+#[test]
+fn create_observed_movement_during_publication_preserves_child_and_reflog() {
+    let f = setup_staged_create();
+    let parent = harness::oid(&f, "trunk");
+    let metadata = f.root.join("repo/.git/butter-stacks");
+    let before = fs::read(&metadata).unwrap();
+    let hooks = f.root.join("repo/.git/hooks");
+    install_executable(&hooks.join("pre-commit"), "#!/bin/sh\nexit 1\n", 0o755);
+    install_executable(
+        &hooks.join("reference-transaction"),
+        r#"#!/bin/sh
+set -eu
+test "$1" = committed && test ! -e ../moved || exit 0
+grep -qx '0* [0-9a-f]* refs/heads/api' || exit 0
+git commit-tree 'trunk^{tree}' -p trunk -m transient > ../moved
+git update-ref refs/heads/api "$(cat ../moved)" "$(git rev-parse trunk)"
+git update-ref refs/heads/api "$(git rev-parse trunk)" "$(cat ../moved)"
+touch ../restored
+"#,
+        0o755,
+    );
+
+    let error = harness::reject(&f, &["create", "api", "-m", "reject"]);
+
+    let moved = fs::read_to_string(f.root.join("moved")).unwrap();
+    assert!(f.root.join("restored").exists());
+    assert_ne!(moved.trim(), parent);
+    assert_eq!(harness::git(&f, &["branch", "--show-current"]), "trunk");
+    assert_eq!(harness::oid(&f, "trunk"), parent);
+    assert_eq!(harness::oid(&f, "api"), parent, "{error}");
+    assert_eq!(harness::oid(&f, "api@{1}"), moved.trim());
+    assert_eq!(
+        harness::git(&f, &["show", "api@{1}", "-s", "--format=%s"]),
+        "transient"
+    );
+    assert_eq!(fs::read(metadata).unwrap(), before);
+    assert_eq!(harness::git(&f, &["show", ":file"]), "selected");
+    assert!(
+        error.contains("unexpected branch movement") && error.contains("git reflog"),
+        "{error}"
+    );
+    assert!(error.contains("metadata_saved=false"));
+}
+
+#[cfg(unix)]
+#[test]
+fn create_observed_movement_on_rejection_reports_only_the_actual_child_tip() {
+    let f = setup_staged_create();
+    let parent = harness::oid(&f, "trunk");
+    let metadata = f.root.join("repo/.git/butter-stacks");
+    let before = fs::read(&metadata).unwrap();
+    install_executable(
+        &f.root.join("repo/.git/hooks/pre-commit"),
+        r#"#!/bin/sh
+set -eu
+git commit-tree 'HEAD^{tree}' -p HEAD -m moved > ../moved
+git update-ref refs/heads/api "$(cat ../moved)"
+exit 1
+"#,
+        0o755,
+    );
+
+    let error = harness::reject(&f, &["create", "api", "-m", "reject"]);
+
+    let moved = fs::read_to_string(f.root.join("moved")).unwrap();
+    let moved = moved.trim();
+    assert_ne!(moved, parent);
+    assert_eq!(harness::git(&f, &["branch", "--show-current"]), "api");
+    assert_eq!(harness::oid(&f, "trunk"), parent);
+    assert_eq!(harness::oid(&f, "api"), moved);
+    assert_eq!(fs::read(metadata).unwrap(), before);
+    assert_eq!(harness::git(&f, &["show", ":file"]), "selected");
+    assert!(error.contains(&format!("HEAD attached to refs/heads/api at {moved}")));
+    assert!(error.contains(&format!("child refs/heads/api={moved}")));
+    assert!(!error.contains(&format!("current tip {parent}")), "{error}");
+    assert!(error.contains("cleanup incomplete") && error.contains("metadata_saved=false"));
+}
+
+#[cfg(unix)]
+#[test]
+fn create_preserves_child_after_rejecting_hook_moves_it_away_and_back() {
+    let f = setup_staged_create();
+    let parent = harness::oid(&f, "trunk");
+    let metadata = f.root.join("repo/.git/butter-stacks");
+    let before = fs::read(&metadata).unwrap();
+    install_executable(
+        &f.root.join("repo/.git/hooks/pre-commit"),
+        r#"#!/bin/sh
+set -eu
+git commit-tree 'HEAD^{tree}' -p HEAD -m unexpected > ../moved
+git update-ref refs/heads/api "$(cat ../moved)"
+git update-ref refs/heads/api "$(git rev-parse trunk)"
+exit 1
+"#,
+        0o755,
+    );
+
+    let error = harness::reject(&f, &["create", "api", "-m", "reject"]);
+
+    let moved = fs::read_to_string(f.root.join("moved")).unwrap();
+    assert!(
+        harness::git(&f, &["reflog", "--format=%H", "api"])
+            .lines()
+            .any(|line| line == moved.trim())
+    );
+    assert_eq!(harness::git(&f, &["branch", "--show-current"]), "api");
+    assert_eq!(harness::oid(&f, "trunk"), parent);
+    assert_eq!(harness::oid(&f, "api"), parent);
+    assert_eq!(fs::read(metadata).unwrap(), before);
+    assert_eq!(harness::git(&f, &["show", ":file"]), "selected");
+    assert!(
+        error.contains("unexpected branch movement") && error.contains("git reflog"),
+        "{error}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn create_preserves_child_taken_or_retargeted_during_return() {
+    for action in [
+        "git worktree add -q ../linked api",
+        "git symbolic-ref refs/heads/api refs/heads/trunk",
+        "ln -sf trunk .git/refs/heads/api",
+        "git update-ref refs/heads/api \"$(git commit-tree 'HEAD^{tree}' -p HEAD -m moved)\"",
+    ] {
+        let f = setup_staged_create();
+        let parent = harness::oid(&f, "trunk");
+        let hooks = f.root.join("repo/.git/hooks");
+        let metadata = f.root.join("repo/.git/butter-stacks");
+        let before = fs::read(&metadata).unwrap();
+        install_executable(&hooks.join("pre-commit"), "#!/bin/sh\nexit 1\n", 0o755);
+        install_executable(
+            &hooks.join("post-checkout"),
+            &format!(
+                "#!/bin/sh\nif test \"$(git branch --show-current)\" = trunk; then {action} && touch ../ran; fi\n"
+            ),
+            0o755,
+        );
+
+        let error = harness::reject(&f, &["create", "api", "-m", "reject"]);
+
+        assert!(f.root.join("ran").exists(), "{action}: {error}");
+        assert_eq!(harness::git(&f, &["branch", "--show-current"]), "trunk");
+        assert_eq!(harness::oid(&f, "trunk"), parent);
+        if action.starts_with("git worktree") {
+            assert_eq!(
+                harness::git(&f, &["-C", "../linked", "branch", "--show-current"]),
+                "api"
+            );
+            assert_eq!(harness::oid(&f, "api"), parent);
+        } else if action.starts_with("git symbolic") {
+            assert_eq!(
+                harness::git(&f, &["symbolic-ref", "refs/heads/api"]),
+                "refs/heads/trunk"
+            );
+        } else if action.starts_with("ln ") {
+            assert_eq!(
+                fs::read_link(f.root.join("repo/.git/refs/heads/api")).unwrap(),
+                Path::new("trunk")
+            );
+        } else {
+            assert_eq!(harness::oid(&f, "api^"), parent);
+        }
+        assert_eq!(fs::read(metadata).unwrap(), before);
+        assert_eq!(harness::git(&f, &["show", ":file"]), "selected");
+        assert!(
+            error.contains("cleanup incomplete") && error.contains("git status"),
+            "{error}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn create_refuses_to_commit_if_post_checkout_hook_retargets_head() {
     for destination in ["trunk", "other"] {
         let fixture = Fixture::new();
         let checkout = fixture.root.join(format!("create-reattach-{destination}"));
@@ -6350,7 +6723,7 @@ fn create_refuses_to_commit_if_post_checkout_hook_reattaches_head() {
 
         assert!(!output.status.success(), "{destination}");
         assert!(
-            String::from_utf8_lossy(&output.stderr).contains("HEAD is not detached"),
+            String::from_utf8_lossy(&output.stderr).contains("checkout/ref verification failed"),
             "{destination}: {}",
             String::from_utf8_lossy(&output.stderr)
         );
@@ -6377,14 +6750,9 @@ fn create_refuses_to_commit_if_post_checkout_hook_reattaches_head() {
             metadata_before
         );
         assert_eq!(fs::read(checkout.join("staged.txt")).unwrap(), b"staged\n");
-        assert!(
-            !fixture
-                .run_git_output(
-                    &checkout,
-                    &["show-ref", "--verify", "--quiet", "refs/heads/feature"]
-                )
-                .status
-                .success()
+        assert_eq!(
+            fixture.run_git(&checkout, &["rev-parse", "feature"]).stdout,
+            trunk_before
         );
         assert_eq!(
             fixture
@@ -6751,7 +7119,7 @@ fn create_preserves_trailing_space_in_linked_worktree_admin_path() {
 
 #[cfg(unix)]
 #[test]
-fn create_rejected_detached_commit_reattaches_without_publishing_child() {
+fn create_rejected_attached_commit_returns_and_removes_child() {
     let fixture = Fixture::new();
     let checkout = fixture.root.join("create-rejected-commit");
     fixture.create_checkout(&checkout);
@@ -6793,9 +7161,12 @@ fn create_rejected_detached_commit_reattaches_without_publishing_child() {
     assert!(!output.status.success());
     assert_eq!(
         fs::read(marker.with_extension("head")).unwrap(),
-        b"detached\n"
+        b"refs/heads/feature\n"
     );
-    assert_eq!(fs::read(marker.with_extension("ref")).unwrap(), b"absent\n");
+    assert_eq!(
+        fs::read(marker.with_extension("ref")).unwrap(),
+        b"present\n"
+    );
     assert_eq!(
         fixture
             .run_git(
@@ -6837,6 +7208,18 @@ fn create_rejected_detached_commit_reattaches_without_publishing_child() {
         metadata_before
     );
     assert_eq!(fs::read(checkout.join("hooked.txt")).unwrap(), b"staged\n");
+}
+
+#[cfg(unix)]
+fn assert_refs_with_child(f: &Fixture, repo: &Path, before: &[u8], child: &str, oid: &str) {
+    let mut expected = String::from_utf8(before.to_owned()).unwrap();
+    expected.push_str(&format!("{oid} refs/heads/{child}\n"));
+    let mut refs = expected.lines().collect::<Vec<_>>();
+    refs.sort_by_key(|line| line.split_once(' ').unwrap().1);
+    assert_eq!(
+        f.run_git(repo, &["show-ref"]).stdout,
+        format!("{}\n", refs.join("\n")).as_bytes()
+    );
 }
 
 #[cfg(unix)]
@@ -6920,7 +7303,7 @@ fn create_commit_failure_diagnostics_report_hook_selected_rollback_head() {
             "{error}"
         );
         assert!(
-            error.contains("child refs/heads/rejected=unverifiable (expected unavailable)"),
+            error.contains(&format!("child refs/heads/rejected={parent_oid}")),
             "{error}"
         );
         assert!(error.contains("metadata_saved=false"), "{error}");
@@ -6937,10 +7320,7 @@ fn create_commit_failure_diagnostics_report_hook_selected_rollback_head() {
             fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout,
             parent
         );
-        assert_eq!(
-            fixture.run_git(&checkout, &["show-ref"]).stdout,
-            refs_before
-        );
+        assert_refs_with_child(&fixture, &checkout, &refs_before, "rejected", &parent_oid);
         assert_eq!(
             fixture
                 .run_git(&checkout, &["rev-parse", "refs/heads/trunk"])
@@ -6963,25 +7343,17 @@ fn create_commit_failure_diagnostics_report_hook_selected_rollback_head() {
             fs::read(checkout.join(".git/butter-stacks")).unwrap(),
             metadata_before
         );
-        assert!(
-            !fixture
-                .run_git_output(
-                    &checkout,
-                    &["show-ref", "--verify", "--quiet", "refs/heads/rejected"]
-                )
-                .status
-                .success()
-        );
+        assert!(error.contains("cleanup incomplete"), "{error}");
     }
 }
 
 #[cfg(unix)]
 #[test]
-fn create_initial_detach_failure_reports_hook_selected_head_without_stale_parent_claim() {
+fn create_initial_switch_failure_reports_hook_selected_head_without_stale_parent_claim() {
     let fixture = Fixture::new();
     let checkout = fixture
         .root
-        .join("create-detach-hook-selects-different-head");
+        .join("create-switch-hook-selects-different-head");
     fixture.create_checkout(&checkout);
     fixture.run_git(&checkout, &["config", "user.name", "Butter Tests"]);
     fixture.run_git(
@@ -7009,8 +7381,7 @@ fn create_initial_detach_failure_reports_hook_selected_head_without_stale_parent
         &post_checkout,
         "#!/bin/sh\n\
          ref=$(git symbolic-ref --quiet --no-recurse HEAD 2>/dev/null || true)\n\
-         if [ -z \"$ref\" ]; then exit 1; fi\n\
-         if [ \"$ref\" = refs/heads/trunk ]; then\n\
+         if [ \"$ref\" = refs/heads/topic ]; then\n\
            git symbolic-ref HEAD refs/heads/alternate\n\
            exit 1\n\
          fi\n\
@@ -7035,12 +7406,7 @@ fn create_initial_detach_failure_reports_hook_selected_head_without_stale_parent
         )),
         "{error}"
     );
-    assert!(
-        !error.contains(&format!(
-            "could not detach safely at the original parent (HEAD is {parent_oid})"
-        )),
-        "{error}"
-    );
+    assert!(error.contains("cleanup incomplete"), "{error}");
     assert!(error.contains("metadata_saved=false"), "{error}");
     assert_eq!(
         fixture
@@ -7055,10 +7421,7 @@ fn create_initial_detach_failure_reports_hook_selected_head_without_stale_parent
         fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout,
         alternate
     );
-    assert_eq!(
-        fixture.run_git(&checkout, &["show-ref"]).stdout,
-        refs_before
-    );
+    assert_refs_with_child(&fixture, &checkout, &refs_before, "topic", &parent_oid);
     assert_eq!(
         fixture.run_git(&checkout, &["show", ":staged.txt"]).stdout,
         b"staged detach bytes\n"
@@ -7071,15 +7434,7 @@ fn create_initial_detach_failure_reports_hook_selected_head_without_stale_parent
         fs::read(checkout.join(".git/butter-stacks")).unwrap(),
         metadata_before
     );
-    assert!(
-        !fixture
-            .run_git_output(
-                &checkout,
-                &["show-ref", "--verify", "--quiet", "refs/heads/topic"]
-            )
-            .status
-            .success()
-    );
+    assert!(error.contains("git status"));
 }
 
 #[cfg(unix)]
@@ -7157,10 +7512,7 @@ fn create_rejected_commit_does_not_claim_hook_selected_head_was_created() {
         fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout,
         alternate
     );
-    assert_eq!(
-        fixture.run_git(&checkout, &["show-ref"]).stdout,
-        refs_before
-    );
+    assert_refs_with_child(&fixture, &checkout, &refs_before, "topic", &parent_oid);
     assert_eq!(
         fixture.run_git(&checkout, &["show", ":staged.txt"]).stdout,
         b"staged rejected bytes\n"
@@ -7173,15 +7525,7 @@ fn create_rejected_commit_does_not_claim_hook_selected_head_was_created() {
         fs::read(checkout.join(".git/butter-stacks")).unwrap(),
         metadata_before
     );
-    assert!(
-        !fixture
-            .run_git_output(
-                &checkout,
-                &["show-ref", "--verify", "--quiet", "refs/heads/topic"]
-            )
-            .status
-            .success()
-    );
+    assert!(error.contains("cleanup incomplete"));
 }
 
 #[cfg(unix)]
@@ -7281,10 +7625,7 @@ fn create_successful_commit_with_parent_head_readback_does_not_run_failure_rollb
         fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout,
         parent
     );
-    assert_eq!(
-        fixture.run_git(&checkout, &["show-ref"]).stdout,
-        refs_before
-    );
+    assert_refs_with_child(&fixture, &checkout, &refs_before, "topic", created);
     assert_eq!(
         fixture
             .run_git(&checkout, &["rev-parse", ":staged.txt"])
@@ -7307,15 +7648,7 @@ fn create_successful_commit_with_parent_head_readback_does_not_run_failure_rollb
             .any(|line| line == created.as_bytes()),
         "created commit must remain accessible in HEAD reflog"
     );
-    assert!(
-        !fixture
-            .run_git_output(
-                &checkout,
-                &["show-ref", "--verify", "--quiet", "refs/heads/topic"]
-            )
-            .status
-            .success()
-    );
+    assert!(error.contains("git reflog"));
 }
 
 #[cfg(unix)]
@@ -7426,10 +7759,7 @@ fn create_reports_attached_head_when_rollback_post_checkout_hook_fails() {
         fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout,
         parent
     );
-    assert_eq!(
-        fixture.run_git(&checkout, &["show-ref"]).stdout,
-        refs_before
-    );
+    assert_refs_with_child(&fixture, &checkout, &refs_before, "rejected", &parent_oid);
     assert_eq!(
         fixture
             .run_git(&checkout, &["ls-files", "--stage", "-z"])
@@ -7454,15 +7784,7 @@ fn create_reports_attached_head_when_rollback_post_checkout_hook_fails() {
         fs::read(checkout.join(".git/butter-stacks")).unwrap(),
         metadata_before
     );
-    assert!(
-        !fixture
-            .run_git_output(
-                &checkout,
-                &["show-ref", "--verify", "--quiet", "refs/heads/rejected"]
-            )
-            .status
-            .success()
-    );
+    assert!(error.contains("cleanup incomplete"));
     assert!(!checkout.join(".git/index.lock").exists());
 }
 
@@ -7584,7 +7906,7 @@ fn create_does_not_force_rollback_when_rejecting_hook_occupies_original_parent()
         &format!(
             "#!/bin/sh\n\
              ref=$(git symbolic-ref --quiet --no-recurse HEAD 2>/dev/null || true)\n\
-             if [ -z \"$ref\" ] && [ ! -e '{}/occupied' ]; then\n\
+             if [ \"$ref\" = refs/heads/not-created ] && [ ! -e '{}/occupied' ]; then\n\
                git worktree add --quiet '{}' trunk || exit 2\n\
                : > '{}/occupied'\n\
              fi\n",
@@ -7605,7 +7927,10 @@ fn create_does_not_force_rollback_when_rejecting_hook_occupies_original_parent()
     let error = String::from_utf8_lossy(&output.stderr);
 
     assert!(!output.status.success());
-    assert!(error.contains("HEAD detached at "), "{error}");
+    assert!(
+        error.contains("HEAD attached to refs/heads/not-created"),
+        "{error}"
+    );
     assert!(error.contains("metadata_saved=false"));
     assert_eq!(
         fixture.run_git(&linked, &["rev-parse", "HEAD"]).stdout,
@@ -7626,9 +7951,8 @@ fn create_does_not_force_rollback_when_rejecting_hook_occupies_original_parent()
                 &checkout,
                 &["symbolic-ref", "--quiet", "--no-recurse", "HEAD"]
             )
-            .status
-            .code(),
-        Some(1)
+            .stdout,
+        b"refs/heads/not-created\n"
     );
     assert_eq!(
         fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout,
@@ -7656,15 +7980,7 @@ fn create_does_not_force_rollback_when_rejecting_hook_occupies_original_parent()
         fs::read(checkout.join("staged.txt")).unwrap(),
         b"staged edit\n"
     );
-    assert!(
-        !fixture
-            .run_git_output(
-                &checkout,
-                &["show-ref", "--verify", "--quiet", "refs/heads/not-created"]
-            )
-            .status
-            .success()
-    );
+    assert!(error.contains("cleanup incomplete"));
 }
 
 #[test]
@@ -8139,10 +8455,11 @@ fn color_create_keeps_verification_advice_and_observed_refs_plain() {
     let problem = "checkout/ref verification failed";
     let context = format!(
         "; preserve current HEAD and refs; HEAD attached to refs/heads/trunk at {oid}; \
-         source refs/heads/trunk={oid} (expected {oid}); child refs/heads/topic={oid} (expected {oid}); metadata_saved=false\n"
+         source refs/heads/trunk={oid} (expected {oid}); child refs/heads/topic={oid} (expected {oid}); metadata_saved=false; inspect `git status`\n"
     );
     assert_eq!(strip_color(&error), format!("bs: {problem}{context}"));
-    assert_eq!(error, format!("{}{context}", expected_problem(31, problem)));
+    let styled = context.replace("git status", "\x1b[36mgit status\x1b[0m");
+    assert_eq!(error, format!("{}{styled}", expected_problem(31, problem)));
 }
 
 #[cfg(unix)]
@@ -8336,7 +8653,7 @@ fn create_no_message_all_uses_exact_staged_result_when_worktree_matches_head() {
 
 #[cfg(unix)]
 #[test]
-fn create_preserves_detached_commit_when_child_ref_is_won_late() {
+fn create_preserves_child_ref_won_during_staging_without_committing() {
     let fixture = Fixture::new();
     let checkout = fixture.root.join("create-late-ref-winner");
     fixture.create_checkout(&checkout);
@@ -8348,16 +8665,20 @@ fn create_preserves_detached_commit_when_child_ref_is_won_late() {
     fixture.run_butter(&checkout, &["init", "trunk"]);
     let parent = fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout;
     fs::write(checkout.join("feature.txt"), "feature\n").unwrap();
-    fixture.run_git(&checkout, &["add", "feature.txt"]);
+    let metadata = fs::read(checkout.join(".git/butter-stacks")).unwrap();
     let hooks = fixture.root.join("late-hooks");
     fs::create_dir(&hooks).unwrap();
-    let post_commit = hooks.join("post-commit");
     install_executable(
-        &post_commit,
+        &hooks.join("post-index-change"),
         &format!(
             "#!/bin/sh\ngit branch feature '{}'\n",
             String::from_utf8_lossy(&parent).trim()
         ),
+        0o755,
+    );
+    install_executable(
+        &hooks.join("pre-commit"),
+        "#!/bin/sh\ntouch ../attempt\n",
         0o755,
     );
     fixture.run_git(
@@ -8365,18 +8686,18 @@ fn create_preserves_detached_commit_when_child_ref_is_won_late() {
         &["config", "core.hooksPath", hooks.to_str().unwrap()],
     );
 
-    let output = fixture.run_butter(&checkout, &["create", "feature", "-m", "feature"]);
+    let output = fixture.run_butter(&checkout, &["create", "feature", "-am", "feature"]);
 
     assert!(!output.status.success());
     let error = String::from_utf8_lossy(&output.stderr);
-    assert!(error.contains("HEAD detached at "));
+    assert!(
+        error.contains("HEAD attached to refs/heads/trunk"),
+        "{error}"
+    );
     assert!(error.contains("metadata_saved=false"));
-    let detached = fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout;
-    assert_ne!(detached, parent);
+    assert!(!fixture.root.join("attempt").exists());
     assert_eq!(
-        fixture
-            .run_git(&checkout, &["show", "-s", "--format=%P", "HEAD"])
-            .stdout,
+        fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout,
         parent
     );
     assert_eq!(
@@ -8386,23 +8707,12 @@ fn create_preserves_detached_commit_when_child_ref_is_won_late() {
         parent
     );
     assert_eq!(
-        fixture
-            .run_git_output(
-                &checkout,
-                &["symbolic-ref", "--quiet", "--no-recurse", "HEAD"]
-            )
-            .status
-            .code(),
-        Some(1)
+        fixture.run_git(&checkout, &["show", ":feature.txt"]).stdout,
+        b"feature\n"
     );
     assert_eq!(
-        fixture
-            .run_git_output(
-                &checkout,
-                &["diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"]
-            )
-            .stdout,
-        b"feature.txt\n"
+        fs::read(checkout.join(".git/butter-stacks")).unwrap(),
+        metadata
     );
 }
 
@@ -8420,15 +8730,16 @@ fn create_preserves_late_dangling_child_and_same_oid_symbolic_source_winners() {
         );
         fixture.run_butter(&checkout, &["init", "trunk"]);
         let parent = fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout;
-        fs::write(checkout.join("commit.txt"), b"will remain detached\n").unwrap();
+        fs::write(checkout.join("commit.txt"), b"keep this work\n").unwrap();
         fixture.run_git(&checkout, &["add", "commit.txt"]);
         let hooks = fixture.root.join(format!("late-{mutation}-hooks"));
         fs::create_dir(&hooks).unwrap();
         let hook = hooks.join("post-commit");
         let script = if mutation == "dangling-child" {
-            "#!/bin/sh\ngit symbolic-ref refs/heads/feature refs/heads/missing\n"
+            "#!/bin/sh\ngit rev-parse HEAD > ../created\ngit symbolic-ref refs/heads/feature refs/heads/missing\n"
         } else {
             "#!/bin/sh\n\
+             git rev-parse HEAD > ../created\n\
              git branch alternate \"$(git rev-parse HEAD^)\" || exit 1\n\
              git update-ref -d refs/heads/trunk || exit 1\n\
              git symbolic-ref refs/heads/trunk refs/heads/alternate\n"
@@ -8442,13 +8753,13 @@ fn create_preserves_late_dangling_child_and_same_oid_symbolic_source_winners() {
 
         let output = fixture.run_butter(&checkout, &["create", "feature", "-m", "late race"]);
         let error = String::from_utf8_lossy(&output.stderr);
-        let detached = fixture.run_git(&checkout, &["rev-parse", "HEAD"]).stdout;
+        let created = fs::read_to_string(fixture.root.join("created")).unwrap();
 
         assert!(!output.status.success(), "{mutation}: {error}");
-        assert_ne!(detached, parent);
+        assert_ne!(created.as_bytes(), parent);
         assert_eq!(
             fixture
-                .run_git(&checkout, &["show", "-s", "--format=%P", "HEAD"])
+                .run_git(&checkout, &["show", "-s", "--format=%P", created.trim()])
                 .stdout,
             parent
         );
@@ -8458,11 +8769,15 @@ fn create_preserves_late_dangling_child_and_same_oid_symbolic_source_winners() {
                     &checkout,
                     &["symbolic-ref", "--quiet", "--no-recurse", "HEAD"]
                 )
-                .status
-                .code(),
-            Some(1)
+                .stdout,
+            b"refs/heads/feature\n"
         );
-        assert!(error.contains("HEAD detached at "));
+        assert!(error.contains("HEAD attached to refs/heads/feature"));
+        assert!(error.contains("git reflog"));
+        assert_eq!(
+            fs::read(checkout.join("commit.txt")).unwrap(),
+            b"keep this work\n"
+        );
         assert!(error.contains("metadata_saved=false"));
         assert_eq!(
             fs::read(checkout.join(".git/butter-stacks")).unwrap(),
@@ -8522,7 +8837,7 @@ fn create_preserves_late_dangling_child_and_same_oid_symbolic_source_winners() {
                     .stdout,
                 parent
             );
-            assert!(error.contains("source ref `refs/heads/trunk` became symbolic"));
+            assert!(error.contains("branch ref `refs/heads/trunk` became symbolic"));
         }
     }
 }
@@ -8599,7 +8914,7 @@ fn create_preserves_metadata_winner_after_real_commit_and_checkout() {
     let winner = b"external metadata winner\n";
     let hooks = fixture.root.join("committed-metadata-hooks");
     fs::create_dir(&hooks).unwrap();
-    let hook = hooks.join("post-checkout");
+    let hook = hooks.join("post-commit");
     install_executable(
         &hook,
         &format!(
@@ -8812,9 +9127,9 @@ fn assert_create_rejects_stale_graph(should_wait_for_temp: bool) {
 
 #[cfg(unix)]
 #[test]
-fn create_failed_detach_post_checkout_hook_safely_reattaches() {
+fn create_failed_initial_post_checkout_hook_safely_returns_and_removes_child() {
     let fixture = Fixture::new();
-    let checkout = fixture.root.join("create-failed-detach");
+    let checkout = fixture.root.join("create-failed-switch");
     fixture.create_checkout(&checkout);
     fixture.run_git(&checkout, &["config", "user.name", "Butter Tests"]);
     fixture.run_git(
@@ -8825,12 +9140,14 @@ fn create_failed_detach_post_checkout_hook_safely_reattaches() {
     fs::write(checkout.join("staged.txt"), "staged\n").unwrap();
     fixture.run_git(&checkout, &["add", "staged.txt"]);
     let index_before = fs::read(checkout.join(".git/index")).unwrap();
-    let hooks = fixture.root.join("detach-hooks");
+    let before = fixture.run_git(&checkout, &["show-ref"]).stdout;
+    let metadata = fs::read(checkout.join(".git/butter-stacks")).unwrap();
+    let hooks = fixture.root.join("checkout-hooks");
     fs::create_dir(&hooks).unwrap();
     let hook = hooks.join("post-checkout");
     install_executable(
         &hook,
-        "#!/bin/sh\ngit symbolic-ref --quiet HEAD >/dev/null 2>&1 || exit 1\n",
+        "#!/bin/sh\ngit branch --show-current >> ../seen\ntest \"$(git branch --show-current)\" = trunk\n",
         0o755,
     );
     fixture.run_git(
@@ -8841,10 +9158,17 @@ fn create_failed_detach_post_checkout_hook_safely_reattaches() {
     let output = fixture.run_butter(&checkout, &["create", "feature", "-m", "feature"]);
 
     assert!(!output.status.success());
-    assert!(
-        String::from_utf8_lossy(&output.stderr)
-            .contains("non-forcing switch back to the source branch exited successfully")
+    assert!(String::from_utf8_lossy(&output.stderr).contains("removed unchanged child"));
+    assert_eq!(
+        fs::read(fixture.root.join("seen")).unwrap(),
+        b"feature\ntrunk\n"
     );
+    assert_eq!(fixture.run_git(&checkout, &["show-ref"]).stdout, before);
+    assert_eq!(
+        fs::read(checkout.join(".git/butter-stacks")).unwrap(),
+        metadata
+    );
+    assert_eq!(fs::read(checkout.join("staged.txt")).unwrap(), b"staged\n");
     assert_eq!(
         fixture
             .run_git(

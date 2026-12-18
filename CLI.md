@@ -224,10 +224,17 @@ bs create <branch> [-m <message>] [-a | -u] [--dry-run]
 bs create [--dry-run] -- <branch>
 ```
 
-Create, track, and switch to a child of the current branch, which must be
-trunk or tracked. Existing children keep their parent. `bs create` commits
-staged changes on the new branch. With nothing staged, the branch starts at
-the parent's tip without an empty commit.
+Start on trunk or a tracked branch. `bs create` stages your selection, creates
+the child at the parent's tip and switches to it before committing. Git hooks
+and the editor see the new branch during the commit. With nothing staged,
+there's no empty commit. Butter Stacks verifies the result before tracking
+the child. Existing children keep their parent.
+
+If checkout fails, a hook rejects the commit or you cancel the editor,
+Butter Stacks tries to return to the parent and remove the unchanged child
+without discarding staged or unstaged edits. If it can't verify that cleanup
+is safe, or tracking fails, inspect `git status`, `git reflog` and `bs ls`
+before retrying.
 
 | Argument or option | Purpose | Default |
 | --- | --- | --- |

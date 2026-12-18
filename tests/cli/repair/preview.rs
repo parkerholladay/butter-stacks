@@ -125,7 +125,14 @@ fn create_previews_split_index_staging_and_commit_sets_with_local_rules() {
         "{report}"
     );
     assert!(report.contains("-m <message>"));
-    assert!(report.contains("child -> trunk"));
+    let stage = report.find("Would stage").unwrap();
+    let switch = report.find("Would create and switch to child").unwrap();
+    let commit = report.find("Would commit").unwrap();
+    let track = report.find("Would track child -> trunk (cutoff ").unwrap();
+    assert!(
+        stage < switch && switch < commit && commit < track,
+        "{report}"
+    );
     assert_eq!(
         git(&f, &["diff", "--name-only", "trunk", "child"]),
         "deleted\nnew file\nstaged"

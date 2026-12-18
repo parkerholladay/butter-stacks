@@ -111,7 +111,7 @@ pub(super) fn worktree_dirs(common: &Path) -> Result<Vec<std::path::PathBuf>> {
     Ok(dirs)
 }
 
-fn check_operations(common: &Path) -> Result<()> {
+pub(super) fn check_operations(common: &Path) -> Result<()> {
     crate::create::ensure_no_operation_files()?;
     for dir in worktree_dirs(common)? {
         crate::create::ensure_no_other_operation(&dir)?;

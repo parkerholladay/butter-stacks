@@ -54,6 +54,11 @@ struct CreateContext<'a> {
     original_metadata: &'a [u8],
 }
 
+enum CreateAction<'a> {
+    Commit(Option<&'a str>),
+    UseParentTip,
+}
+
 impl CreateContext<'_> {
     fn proposed_edge(&self) -> Edge {
         Edge {
@@ -150,6 +155,8 @@ pub(super) fn create(options: Options, invocation: &mut crate::Invocation) -> Cl
         metadata_path: &metadata_path,
         original_metadata: &original,
     };
+    context.reject_symlink(&parent_ref)?;
+    context.reject_symlink(&target_ref)?;
 
     let snapshot = snapshot_index()?;
     let interactive = invocation.is_interactive();
@@ -184,22 +191,17 @@ pub(super) fn create(options: Options, invocation: &mut crate::Invocation) -> Cl
         if message.is_none() && !interactive {
             return preview_exact_result(&snapshot, selection, &state, &context);
         }
-        validate_operation_and_source(&parent_ref, &parent_oid)?;
         run_add(selection, &parent_ref, &parent_oid)?;
     }
-    let commit_oid = if index_has_changes(&snapshot.path, &parent_oid, false)? {
+    let action = if index_has_changes(&snapshot.path, &parent_oid, false)? {
         if message.is_none() && !interactive {
             return Err(warning(MESSAGE_REQUIRED));
         }
-        commit_detached(&parent_ref, &parent_oid, message, invocation.quiet)
-            .map_err(|error| format_create_failure(&context, "unavailable", error))?
+        CreateAction::Commit(message)
     } else {
-        parent_oid.clone()
+        CreateAction::UseParentTip
     };
-    validate_source(&parent_ref, &parent_oid)
-        .and_then(|_| ensure_no_operation_files())
-        .map_err(|error| format_create_failure(&context, &commit_oid, error))?;
-    publish_and_record(&state, &commit_oid, &context)
+    create_child(&state, &context, action)
 }
 
 #[derive(Clone, Copy)]
@@ -960,6 +962,8 @@ impl CheckoutPreview {
             return Err("HEAD changed during preview".into());
         }
         let changes = self.preview_staging(selection, context.parent_oid, color)?;
+        let child = context.target_ref.trim_start_matches("refs/heads/");
+        println!("{} {child}", color.bold("Would create and switch to"));
         if changes.is_empty() {
             println!("No commit; would use the parent tip.");
         } else {
@@ -973,9 +977,8 @@ impl CheckoutPreview {
             println!("Commit hooks and the editor are not run in preview.");
         }
         println!(
-            "{} {} -> {} (cutoff {})",
-            color.bold("Would create, switch to and track"),
-            context.target_ref.trim_start_matches("refs/heads/"),
+            "{} {child} -> {} (cutoff {})",
+            color.bold("Would track"),
             context.parent_ref.trim_start_matches("refs/heads/"),
             context.parent_oid
         );
@@ -1076,7 +1079,7 @@ fn preview_exact_result(
             return Err(warning(MESSAGE_REQUIRED));
         }
         install_empty_preview(snapshot, &candidate, &temp_dir, context)?;
-        create_child_without_commit(state, context)
+        create_child(state, context, CreateAction::UseParentTip)
     })();
     with_cleanup(
         result,
@@ -1242,56 +1245,167 @@ fn install_empty_preview(
     )
 }
 
-fn create_child_without_commit(state: &StackState, context: &CreateContext<'_>) -> CliResult<()> {
-    if current_ref()? != context.parent_ref
-        || git(&["rev-parse", "HEAD^{commit}"])?.trim() != context.parent_oid
-    {
-        return Err("HEAD changed during empty-child creation".into());
-    }
-    ensure_no_operation_files()?;
-    validate_source(context.parent_ref, context.parent_oid)?;
-    publish_and_record(state, context.parent_oid, context)
+fn create_child(
+    state: &StackState,
+    context: &CreateContext<'_>,
+    action: CreateAction<'_>,
+) -> CliResult<()> {
+    let before_commit = |error| format_create_failure(context, context.parent_oid, error);
+    context.publish_and_switch().map_err(before_commit)?;
+    let child_oid = match action {
+        CreateAction::UseParentTip => context.parent_oid.to_owned(),
+        CreateAction::Commit(message) => context
+            .commit(message)
+            .map_err(|error| format_create_failure(context, "unavailable", error))?,
+    };
+    record_child(state, &child_oid, context)
 }
 
-fn commit_detached(
-    parent_ref: &str,
-    parent: &str,
-    message: Option<&str>,
-    quiet: bool,
-) -> CliResult<String> {
-    validate_operation_and_source(parent_ref, parent)?;
-    if current_ref()? != parent_ref || git(&["rev-parse", "HEAD^{commit}"])?.trim() != parent {
-        return Err("source branch or HEAD changed before commit".into());
-    }
-    let detach =
-        crate::git::run_git_output(&["switch", "--detach", "--no-recurse-submodules", parent])?;
-    let detached_oid = git(&["rev-parse", "HEAD^{commit}"])?.trim().to_owned();
-    if !detach.status.success() || detached_oid != parent {
-        if detached_oid == parent
-            && head_is_detached_at(parent).unwrap_or(false)
-            && ensure_no_operation().is_ok()
-            && validate_source(parent_ref, parent).is_ok()
-        {
-            let reattach = crate::git::run_git_output(&[
-                "switch",
-                "--no-guess",
-                "--no-recurse-submodules",
-                "--no-overwrite-ignore",
-                "--",
-                parent_ref.trim_start_matches("refs/heads/"),
-            ])?;
-            if reattach.status.success() {
-                return Err(failure("Git could not complete detach").text(format!(
-                    "; non-forcing switch back to the source branch exited successfully: {}",
-                    String::from_utf8_lossy(&detach.stderr).trim()
-                )));
+impl CreateContext<'_> {
+    fn reject_symlink(&self, reference: &str) -> CliResult<()> {
+        match fs::symlink_metadata(self.common_dir.join(reference)) {
+            Ok(entry) if entry.is_symlink() || is_reparse_point(&entry) => {
+                Err(format!("ref `{reference}` is a symbolic link").into())
             }
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e.to_string().into()),
+            _ => Ok(()),
         }
-        return Err(
-            failure("Git could not complete detach at the original parent").stderr(&detach.stderr),
-        );
     }
-    validate_detached_parent(parent_ref, parent)?;
+
+    fn require_direct(&self, reference: &str) -> CliResult<()> {
+        self.reject_symlink(reference)?;
+        if crate::nav::is_symbolic_branch(reference)? {
+            return Err(format!("branch ref `{reference}` became symbolic").into());
+        }
+        Ok(())
+    }
+
+    fn read_child_tip(&self, expected_head: &str) -> CliResult<String> {
+        if current_ref()? != expected_head {
+            return Err(failure("checkout/ref verification failed")
+                .text("; preserve current HEAD and refs"));
+        }
+        self.require_direct(self.parent_ref)?;
+        self.require_direct(self.target_ref)?;
+        let tips = git(&[
+            "show-ref",
+            "--verify",
+            "--hash",
+            self.parent_ref,
+            self.target_ref,
+        ])?;
+        let mut lines = tips.lines();
+        if lines.next() != Some(self.parent_oid) {
+            return Err("source branch moved during create".into());
+        }
+        let oid = lines.next().ok_or("missing child tip")?;
+        if lines.next().is_some()
+            || oid.len() != self.parent_oid.len()
+            || !oid.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err("could not verify child tip".into());
+        }
+        Ok(oid.to_owned())
+    }
+
+    fn check_refs(&self, expected_head: &str, child_oid: &str) -> CliResult<()> {
+        if self.read_child_tip(expected_head)? != child_oid {
+            return Err("child branch moved during create".into());
+        }
+        Ok(())
+    }
+
+    fn publish_and_switch(&self) -> CliResult<()> {
+        ensure_no_operation()?;
+        self.check_publication()?;
+        let create = format!("create {} {}", self.target_ref, self.parent_oid);
+        transact_ref(&create, || {
+            ensure_no_operation()?;
+            self.check_publication()
+        })?;
+        ensure_no_operation()?;
+        self.check_refs(self.parent_ref, self.parent_oid)?;
+        self.check_creation_history()?;
+        let transition = crate::git::RefTransition::start(self.target_ref, self.parent_oid)?;
+        let mut switched = false;
+        let result = crate::nav::switch_with_confirmation(self.target_ref, self.invocation, || {
+            switched = true;
+            ensure_no_operation()?;
+            self.check_refs(self.target_ref, self.parent_oid)
+        });
+        match result {
+            Err(error) if !switched => Err(self.recover(Stop::SwitchFailed, transition, error)),
+            Err(error) => Err(error),
+            Ok(()) => transition.verify(self.parent_oid),
+        }
+    }
+
+    fn check_creation_history(&self) -> CliResult<()> {
+        // A committed reference-transaction hook can move the child and restore
+        // its tip before we get our first transition snapshot.
+        let history = git(&[
+            "rev-list",
+            "--walk-reflogs",
+            "--max-count=2",
+            self.target_ref,
+            "--",
+        ])?;
+        if !history.is_empty() && history.lines().ne([self.parent_oid]) {
+            return Err(
+                failure(format!("unexpected branch movement on {}", self.target_ref))
+                    .text(" during creation; preserving the branch")
+                    .inspect("git reflog"),
+            );
+        }
+        Ok(())
+    }
+
+    fn check_publication(&self) -> CliResult<()> {
+        self.require_direct(self.target_ref)?;
+        self.require_direct(self.parent_ref)?;
+        if current_ref()? != self.parent_ref
+            || git(&["show-ref", "--verify", "--hash", self.parent_ref])?.trim() != self.parent_oid
+        {
+            return Err("HEAD or source ref changed before branch publication".into());
+        }
+        Ok(())
+    }
+
+    fn commit(&self, message: Option<&str>) -> CliResult<String> {
+        let transition = crate::git::RefTransition::start(self.target_ref, self.parent_oid)?;
+        let status = run_commit(message, self.invocation.quiet)?;
+        if !status.success() {
+            let error = Diagnostic::failed_command("Git commit");
+            if status.code() != Some(1) {
+                return Err(error.text("; outcome uncertain, no cleanup attempted"));
+            }
+            return Err(self.recover(Stop::CommitRejected, transition, error));
+        }
+        self.verify_commit(transition).map_err(|reason| {
+            failure("")
+                .reference("Git commit")
+                .text(" command succeeded, but ")
+                .problem("the resulting HEAD could not be verified")
+                .detail(reason)
+                .inspect("git reflog")
+        })
+    }
+
+    fn verify_commit(&self, transition: crate::git::RefTransition<'_>) -> CliResult<String> {
+        ensure_no_operation()?;
+        let oid = self.read_child_tip(self.target_ref)?;
+        crate::git::ensure_commit(&oid)?;
+        if oid == self.parent_oid
+            || git(&["show", "-s", "--format=%P", &oid])?.trim() != self.parent_oid
+        {
+            return Err("expected a new commit with only the original parent".into());
+        }
+        transition.verify(&oid)?;
+        Ok(oid)
+    }
+}
+
+fn run_commit(message: Option<&str>, quiet: bool) -> CliResult<std::process::ExitStatus> {
     let mut command = safe_git_command();
     command.arg("commit");
     if quiet {
@@ -1302,7 +1416,7 @@ fn commit_detached(
     } else {
         command.stdin(Stdio::inherit());
     }
-    let status = command
+    command
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())
         .status()
@@ -1310,69 +1424,8 @@ fn commit_detached(
             failure("could not run")
                 .text(" ")
                 .reference("Git commit")
-                .text(format!(" from detached HEAD at {parent}: {error}"))
-        })?;
-    if status.success() {
-        let actual = match git(&["rev-parse", "HEAD^{commit}"]) {
-            Ok(actual) => actual.trim().to_owned(),
-            Err(_) => {
-                return Err(unverified_commit());
-            }
-        };
-        if actual != parent {
-            let has_expected_parent = git(&["show", "-s", "--format=%P", &actual])
-                .map(|parents| parents.trim() == parent)
-                .unwrap_or(false);
-            let is_detached_at_result = head_is_detached_at(&actual).unwrap_or(false);
-            if has_expected_parent && is_detached_at_result {
-                return Ok(actual);
-            }
-        }
-        return Err(unverified_commit());
-    }
-    let actual = git(&["rev-parse", "HEAD^{commit}"])?.trim().to_owned();
-    if actual != parent {
-        return Err(
-            commit_failure().text("; see observed HEAD below, leaving that state unchanged")
-        );
-    }
-    if !head_is_detached_at(parent)? {
-        return Err(
-            failure("HEAD is no longer detached at the original parent after ")
-                .reference("Git commit")
-                .text(" failure; leaving the observed state unchanged"),
-        );
-    }
-    ensure_no_operation()?;
-    validate_source(parent_ref, parent)?;
-    let reattach = crate::git::run_git_output(&[
-        "switch",
-        "--no-guess",
-        "--no-recurse-submodules",
-        "--no-overwrite-ignore",
-        "--",
-        parent_ref.trim_start_matches("refs/heads/"),
-    ])?;
-    if reattach.status.success() {
-        return Err(commit_failure()
-            .text("; non-forcing switch back to the source branch exited successfully"));
-    }
-    Err(commit_failure().text(format!(
-        "; non-forcing switch back to the source branch failed: {}",
-        String::from_utf8_lossy(&reattach.stderr).trim()
-    )))
-}
-
-fn commit_failure() -> Diagnostic {
-    Diagnostic::failed_command("Git commit")
-}
-
-fn unverified_commit() -> Diagnostic {
-    failure("")
-        .reference("Git commit")
-        .text(" command succeeded, but ")
-        .problem("the resulting HEAD could not be verified")
-        .text("; leaving the observed state unchanged")
+                .detail(error)
+        })
 }
 
 fn validate_source(parent_ref: &str, parent_oid: &str) -> CliResult<()> {
@@ -1408,28 +1461,6 @@ fn validate_attached_source(parent_ref: &str, parent_oid: &str) -> CliResult<()>
     Ok(())
 }
 
-fn head_is_detached_at(expected_oid: &str) -> CliResult<bool> {
-    let symbolic =
-        crate::git::run_git_output(&["symbolic-ref", "--quiet", "--no-recurse", "HEAD"])?;
-    if symbolic.status.success() {
-        return Ok(false);
-    }
-    if symbolic.status.code() != Some(1) {
-        return Err(
-            failure("could not determine whether HEAD is detached").stderr(&symbolic.stderr)
-        );
-    }
-    Ok(git(&["rev-parse", "--verify", "HEAD^{commit}"])?.trim() == expected_oid)
-}
-
-fn validate_detached_parent(parent_ref: &str, parent_oid: &str) -> CliResult<()> {
-    validate_operation_and_source(parent_ref, parent_oid)?;
-    if !head_is_detached_at(parent_oid)? {
-        return Err("HEAD is not detached at the expected parent; refusing to commit".into());
-    }
-    Ok(())
-}
-
 fn safe_git_command() -> Command {
     let mut command = Command::new("git");
     for selector in [
@@ -1459,20 +1490,112 @@ fn safe_git_command() -> Command {
     command
 }
 
-fn publish_ref(
-    reference: &str,
-    oid: &str,
-    parent_ref: &str,
-    parent_oid: &str,
-    has_detached_commit: bool,
-) -> CliResult<()> {
+enum Stop {
+    SwitchFailed,
+    CommitRejected,
+}
+
+#[derive(Debug, PartialEq)]
+enum Recovery {
+    ReturnToParent,
+    RemoveChild,
+    Preserve,
+}
+
+fn choose_recovery(stop: Stop, head: &str, parent: &str, child: &str) -> Recovery {
+    if head == child {
+        Recovery::ReturnToParent
+    } else if matches!(stop, Stop::SwitchFailed) && head == parent {
+        Recovery::RemoveChild
+    } else {
+        Recovery::Preserve
+    }
+}
+
+impl CreateContext<'_> {
+    fn recover(
+        &self,
+        stop: Stop,
+        transition: crate::git::RefTransition<'_>,
+        error: Diagnostic,
+    ) -> Diagnostic {
+        match self.clean_up(stop, transition) {
+            Ok(()) => error.text("; removed unchanged child after confirming the source checkout"),
+            Err(reason) => error
+                .text("; cleanup incomplete")
+                .detail(reason)
+                .inspect("git reflog"),
+        }
+    }
+
+    fn clean_up(&self, stop: Stop, transition: crate::git::RefTransition<'_>) -> CliResult<()> {
+        let head = current_ref()?;
+        let recovery = choose_recovery(stop, &head, self.parent_ref, self.target_ref);
+        if recovery == Recovery::Preserve {
+            return Err("unexpected HEAD; leaving refs unchanged".into());
+        }
+        self.guard_cleanup(&head)?;
+        transition.verify(self.parent_oid)?;
+        if recovery == Recovery::ReturnToParent {
+            let transition = crate::git::RefTransition::start(self.target_ref, self.parent_oid)?;
+            crate::nav::switch_with_confirmation(self.parent_ref, self.invocation, || {
+                self.guard_cleanup(self.parent_ref)?;
+                transition.verify(self.parent_oid)
+            })
+            .map_err(|reason| {
+                failure("non-forcing switch back to the source branch failed").detail(reason)
+            })?;
+        }
+        let delete = format!("delete {} {}", self.target_ref, self.parent_oid);
+        let transition = crate::git::RefTransition::start(self.target_ref, self.parent_oid)?;
+        transact_ref(&delete, || {
+            self.guard_cleanup(self.parent_ref)?;
+            transition.verify(self.parent_oid)
+        })?;
+        if crate::git::lookup_local(self.common_dir, self.target_ref)?.is_some()
+            || current_ref()? != self.parent_ref
+        {
+            return Err("checkout or child changed after deletion".into());
+        }
+        Ok(())
+    }
+
+    fn guard_cleanup(&self, head: &str) -> CliResult<()> {
+        ensure_no_operation()?;
+        crate::untrack::check_operations(self.common_dir)?;
+        self.check_refs(head, self.parent_oid)?;
+        match fs::symlink_metadata(self.common_dir.join(METADATA_LOCK)) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            _ => return Err(crate::store::locked()),
+        }
+        self.check_metadata()?;
+        let occupied = crate::untrack::occupied_branches(head == self.target_ref)?;
+        if occupied.iter().any(|branch| {
+            branch == self.target_ref.as_bytes()
+                || (head == self.target_ref && branch == self.parent_ref.as_bytes())
+        }) {
+            return Err("branch in use by another worktree".into());
+        }
+        Ok(())
+    }
+
+    fn check_metadata(&self) -> CliResult<()> {
+        if fs::read(self.metadata_path).map_err(crate::stack::read_error)? != self.original_metadata
+        {
+            return Err("stack metadata changed".into());
+        }
+        Ok(())
+    }
+}
+
+fn transact_ref(command: &str, confirm: impl FnOnce() -> CliResult<()>) -> CliResult<()> {
     let mut child = safe_git_command()
         .args(["update-ref", "--stdin"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .spawn()
-        .map_err(|error| format!("could not start guarded ref publication: {error}"))?;
+        .map_err(|error| format!("could not start guarded ref transaction: {error}"))?;
     let input = child
         .stdin
         .take()
@@ -1511,39 +1634,23 @@ fn publish_ref(
         .input
         .as_mut()
         .expect("ref transaction input is available")
-        .write_all(
-            format!("start\noption no-deref\ncreate {reference} {oid}\nprepare\n").as_bytes(),
-        )
-        .map_err(|error| format!("could not prepare branch publication: {error}"))?;
+        .write_all(format!("start\noption no-deref\n{command}\nprepare\n").as_bytes())
+        .map_err(|error| format!("could not prepare ref transaction: {error}"))?;
     transaction
         .input
         .as_mut()
         .expect("ref transaction input is available")
         .flush()
-        .map_err(|error| format!("could not flush branch publication: {error}"))?;
+        .map_err(|error| format!("could not flush ref transaction: {error}"))?;
     read_ref_acknowledgment(&transaction.output, "start: ok", "start")?;
     read_ref_acknowledgment(&transaction.output, "prepare: ok", "prepare")?;
-    let symbolic =
-        crate::git::run_git_output(&["symbolic-ref", "--quiet", "--no-recurse", reference])?;
-    if symbolic.status.success() || symbolic.status.code() != Some(1) {
-        return Err(format!("refusing symbolic or unverifiable branch ref `{reference}`").into());
-    }
-    validate_source(parent_ref, parent_oid)?;
-    ensure_no_operation_files()?;
-    let head_matches = if has_detached_commit {
-        head_is_detached_at(oid)?
-    } else {
-        current_ref()? == parent_ref && git(&["rev-parse", "HEAD^{commit}"])?.trim() == parent_oid
-    };
-    if !head_matches {
-        return Err("HEAD or source ref changed before branch publication".into());
-    }
+    confirm()?;
     transaction
         .input
         .as_mut()
         .expect("ref transaction input is available")
         .write_all(b"commit\n")
-        .map_err(|error| format!("could not publish branch ref: {error}"))?;
+        .map_err(|error| format!("could not commit ref transaction: {error}"))?;
     drop(transaction.input.take());
     read_ref_acknowledgment(&transaction.output, "commit: ok", "commit")?;
     let child_status = transaction
@@ -1551,7 +1658,7 @@ fn publish_ref(
         .as_mut()
         .expect("ref transaction child is available")
         .wait()
-        .map_err(|error| format!("could not finish branch publication: {error}"))?;
+        .map_err(|error| format!("could not finish ref transaction: {error}"))?;
     transaction.child.take();
     if let Some(reader) = transaction.output_reader.take() {
         reader
@@ -1561,7 +1668,7 @@ fn publish_ref(
     transaction.is_complete = true;
     if !child_status.success() {
         return Err(format!(
-            "Git rejected guarded branch publication (exit status {})",
+            "Git rejected guarded ref transaction (exit status {})",
             child_status
         )
         .into());
@@ -1590,33 +1697,8 @@ fn read_ref_acknowledgment(
     Ok(())
 }
 
-fn publish_and_record(
-    state: &StackState,
-    child_oid: &str,
-    context: &CreateContext<'_>,
-) -> CliResult<()> {
+fn record_child(state: &StackState, child_oid: &str, context: &CreateContext<'_>) -> CliResult<()> {
     let publication_failure = |error| format_create_failure(context, child_oid, error);
-    publish_ref(
-        context.target_ref,
-        child_oid,
-        context.parent_ref,
-        context.parent_oid,
-        child_oid != context.parent_oid,
-    )
-    .map_err(publication_failure)?;
-    crate::nav::switch_to_branch(context.target_ref, context.invocation)
-        .map_err(|error| publication_failure(error.context("checkout failed: ")))?;
-    let current = current_ref();
-    let child = crate::git::resolve_reference(context.target_ref);
-    let parent = crate::git::resolve_reference(context.parent_ref);
-    if current.as_deref().ok() != Some(context.target_ref)
-        || child.as_ref().ok().map(|reference| reference.oid.as_str()) != Some(child_oid)
-        || parent.as_ref().ok().map(|reference| reference.oid.as_str()) != Some(context.parent_oid)
-    {
-        return Err(publication_failure(
-            failure("checkout/ref verification failed").text("; preserve current HEAD and refs"),
-        ));
-    }
     let desired = crate::stack::serialize_state(state);
     crate::store::transact(
         context.common_dir,
@@ -1632,21 +1714,19 @@ fn publish_and_record(
                 desired.as_bytes(),
                 &context.proposed_edge(),
             )?;
-            let current = current_ref()?;
-            if current != context.target_ref {
-                return Err("HEAD moved before stack metadata save".into());
-            }
-            validate_source(context.target_ref, child_oid)?;
-            validate_source(context.parent_ref, context.parent_oid)?;
-            let child = crate::git::resolve_reference(context.target_ref)?;
-            let parent = crate::git::resolve_reference(context.parent_ref)?;
-            if child.oid != child_oid || parent.oid != context.parent_oid {
-                return Err("branch refs changed before stack metadata save".into());
-            }
-            Ok(())
+            context.check_refs(context.target_ref, child_oid)?;
+            context.check_metadata()
         },
     )
-    .map_err(|error| publication_failure(failure("stack metadata was not saved").detail(error)))?;
+    .map_err(|error| {
+        let failure = failure("stack metadata was not saved").detail(error);
+        let progress = if child_oid == context.parent_oid {
+            failure.text("; created and switched to the child")
+        } else {
+            failure.text(format!("; verified commit {child_oid} on the child"))
+        };
+        publication_failure(progress.inspect("bs ls"))
+    })?;
     context.invocation.status(format_args!(
         "Created {} from {}.",
         context.target_ref.trim_start_matches("refs/heads/"),
@@ -1679,21 +1759,39 @@ fn format_create_failure(
         }
         _ => "unverifiable".to_owned(),
     };
-    let child = crate::git::resolve_reference(context.target_ref)
-        .map(|reference| reference.oid)
-        .unwrap_or_else(|_| "unverifiable".to_owned());
-    let parent = crate::git::resolve_reference(context.parent_ref)
-        .map(|reference| reference.oid)
-        .unwrap_or_else(|_| "unverifiable".to_owned());
+    let observe = |reference| match crate::git::lookup_local(context.common_dir, reference) {
+        Ok(Some(tip)) => tip.oid,
+        Ok(None) => "absent".to_owned(),
+        Err(_) => "unverifiable".to_owned(),
+    };
+    let child = observe(context.target_ref);
+    let parent = observe(context.parent_ref);
     error.text(format!(
         "; HEAD {head}; source {}={parent} (expected {}); child {}={child} (expected {child_oid}); metadata_saved=false",
         context.parent_ref, context.parent_oid, context.target_ref
-    ))
+    )).inspect("git status")
 }
 
 #[cfg(test)]
 mod tests {
     use super::{parse_args, prepare};
+
+    #[test]
+    fn only_removes_from_parent_when_initial_switch_failed() {
+        use super::{Recovery::*, Stop::*, choose_recovery};
+        for (stop, head, expected) in [
+            (SwitchFailed, "parent", RemoveChild),
+            (SwitchFailed, "child", ReturnToParent),
+            (SwitchFailed, "other", Preserve),
+            (CommitRejected, "child", ReturnToParent),
+            (CommitRejected, "parent", Preserve),
+            (CommitRejected, "other", Preserve),
+        ] {
+            let recovery = choose_recovery(stop, head, "parent", "child");
+
+            assert_eq!(recovery, expected);
+        }
+    }
 
     #[test]
     fn requires_a_branch_only_at_preparation_time() {
