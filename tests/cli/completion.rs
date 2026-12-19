@@ -85,7 +85,7 @@ fn completes_global_options_without_consuming_prefixes_values_or_literals() {
         &f.root,
         "
         tab --q
-        tab -q tr
+        tab -q tra
         tab --no-interactive help su
         tab --no-color create api --no-
         tab ls -l -q
@@ -268,7 +268,7 @@ fn completes_commands_and_flags_without_a_repository() {
     assert_eq!(
         replies,
         concat!(
-            "[track]\n[--check]\n[submit]\n[all]\n[--all]\n[help]\n[bash]\n[--print]\n[zsh]\n",
+            "[track trunk]\n[--check]\n[submit]\n[all]\n[--all]\n[help]\n[bash]\n[--print]\n[zsh]\n",
             "[--print]\n[powershell]\n[--print]\n[--refresh]\n[--long]\n[-l]\n[]\n",
             "[--dry-run]\n[]\n[-- help --help -h -q --quiet --no-interactive --no-color]\n[--help]\n[]\n[]\n"
         )
@@ -566,7 +566,7 @@ fn loads_powershell_profile_and_completes_literal_live_refs() {
         }
         Tab 'bs --q'
         Tab 'bs -q ls --no-c'
-        Tab 'bs tr'
+        Tab 'bs tra'
         Tab 'bs upgrade --check --v'
         Tab 'bs upgrade --version pro'
         Tab 'bs help su'
@@ -600,6 +600,9 @@ fn loads_powershell_profile_and_completes_literal_live_refs() {
         Tab 'bs track ''literal/O''''Brien$name'' --parent t'
         git branch -m feature/auth feature/login
         Tab 'bs init feature/'
+        Tab 'bs info --b'
+        Tab 'bs -q parent -b b'
+        Tab 'bs children --branch t'
     "#,
         ],
     );
@@ -610,7 +613,7 @@ fn loads_powershell_profile_and_completes_literal_live_refs() {
     );
     assert_eq!(
         String::from_utf8(output.stdout).unwrap(),
-        "[--quiet]\n[--no-color]\n[track]\n[--version]\n[]\n[submit]\n[--help]\n[--long]\n[--keep]\n[--dry-run]\n[--dry-run]\n[]\n[--dry-run]\n[]\n[]\n[feature/auth]\n[]\n[--dry-run,-q,--quiet,--no-interactive,--no-color,base]\n[--dry-run]\n[--dry-run]\n[base]\n[base]\n[]\n[switch]\n[--stack]\n[base]\n[trunk]\n[]\n[]\n[base]\n[trunk]\n['literal/O''Brien$name']\n[trunk]\n[feature/login]\n"
+        "[--quiet]\n[--no-color]\n[track]\n[--version]\n[]\n[submit]\n[--help]\n[--long]\n[--keep]\n[--dry-run]\n[--dry-run]\n[]\n[--dry-run]\n[]\n[]\n[feature/auth]\n[]\n[--dry-run,-q,--quiet,--no-interactive,--no-color,base]\n[--dry-run]\n[--dry-run]\n[base]\n[base]\n[]\n[switch]\n[--stack]\n[base]\n[trunk]\n[]\n[]\n[base]\n[trunk]\n['literal/O''Brien$name']\n[trunk]\n[feature/login]\n[--branch]\n[base]\n[trunk]\n"
     );
 }
 
@@ -727,7 +730,7 @@ fn loads_fish_completions_and_tracks_live_refs() {
         "
         complete -C 'bs --q'
         complete -C 'bs -q ls --no-c'
-        complete -C 'bs tr'
+        complete -C 'bs tra'
         complete -C 'bs upgrade --c'
         complete -C 'bs help su'
         complete -C 'bs down --h'
@@ -759,12 +762,15 @@ fn loads_fish_completions_and_tracks_live_refs() {
         complete -C 'bs move --source base t'
         git branch -m feature/auth feature/login
         complete -C 'bs init feature/'
+        complete -C 'bs info --b'
+        complete -C 'bs -q parent -b b'
+        complete -C 'bs children --branch t'
     ",
     );
 
     assert_eq!(
         replies,
-        "--quiet\n--no-color\ntrack\n--check\nsubmit\n--help\n--long\n--keep\n--dry-run\n--dry-run\n--dry-run\nfeature/auth\nliteral/$name\n--dry-run\nbase\n--dry-run\n--dry-run\nbase\nbase\nswitch\n--stack\nbase\ntrunk\nbase\ntrunk\nfeature/login\n"
+        "--quiet\n--no-color\ntrack\n--check\nsubmit\n--help\n--long\n--keep\n--dry-run\n--dry-run\n--dry-run\nfeature/auth\nliteral/$name\n--dry-run\nbase\n--dry-run\n--dry-run\nbase\nbase\nswitch\n--stack\nbase\ntrunk\nbase\ntrunk\nfeature/login\n--branch\nbase\ntrunk\n"
     );
 }
 
@@ -773,13 +779,14 @@ fn loads_fish_completions_and_tracks_live_refs() {
 fn loads_zsh_completions_and_tracks_live_refs() {
     let fixture = Fixture::new();
     fs::write(fixture.home.join(".zshrc"), r#"
-        lines=('bs --q' 'bs -q ls --no-c' 'bs tr' 'bs help su' 'bs down --h' 'bs ls --l' 'bs init missing' 'bs track feature/' 'bs track b' 'bs init literal/'
+        lines=('bs --q' 'bs -q ls --no-c' 'bs tra' 'bs help su' 'bs down --h' 'bs ls --l' 'bs init missing' 'bs track feature/' 'bs track b' 'bs init literal/'
                'bs fold --dry-run --k' 'bs squash -n --d'
                'bs upgrade --version 1.2.3 --c' 'bs reorder --d' 'bs modify -cam --d' 'bs modify -cam fix --d' 'bs modify --edit --c'
                'bs track --refresh --d' 'bs track --refresh --dry-run b' 'bs create api --d' 'bs restack --stack base --d' 'bs --quiet sync --dry-run --stack b'
                'bs sw' 'bs switch --s' 'bs switch b' 'bs switch -- t' 'bs switch --stack b' 'bs switch trunk b'
                'bs move -s b' 'bs move --source base t'
-               'bs untrack b' 'bs untrack --missing b' 'bs init feature/')
+               'bs untrack b' 'bs untrack --missing b' 'bs init feature/'
+               'bs info --b' 'bs -q parent -b b' 'bs children --branch t')
         zle-line-init() {
             if (( ! $#lines )); then
                 BUFFER=exit
@@ -814,7 +821,7 @@ fn loads_zsh_completions_and_tracks_live_refs() {
     );
     assert_eq!(
         fs::read_to_string(fixture.home.join("replies")).unwrap(),
-        "bs --quiet\nbs -q ls --no-color\nbs track\nbs help submit\nbs down --help\nbs ls --long\nbs init missing\nbs track feature/auth\nbs track b\nbs init literal/\\$name\nbs fold --dry-run --keep\nbs squash -n --dry-run\nbs upgrade --version 1.2.3 --check\nbs reorder --dry-run\nbs modify -cam --d\nbs modify -cam fix --dry-run\nbs modify --edit --c\nbs track --refresh --dry-run\nbs track --refresh --dry-run base\nbs create api --dry-run\nbs restack --stack base --dry-run\nbs --quiet sync --dry-run --stack base\nbs switch\nbs switch --stack\nbs switch base\nbs switch -- trunk\nbs switch --stack b\nbs switch trunk b\nbs move -s base\nbs move --source base trunk\nbs untrack base\nbs untrack --missing b\nbs init feature/login\n"
+        "bs --quiet\nbs -q ls --no-color\nbs track\nbs help submit\nbs down --help\nbs ls --long\nbs init missing\nbs track feature/auth\nbs track b\nbs init literal/\\$name\nbs fold --dry-run --keep\nbs squash -n --dry-run\nbs upgrade --version 1.2.3 --check\nbs reorder --dry-run\nbs modify -cam --d\nbs modify -cam fix --dry-run\nbs modify --edit --c\nbs track --refresh --dry-run\nbs track --refresh --dry-run base\nbs create api --dry-run\nbs restack --stack base --dry-run\nbs --quiet sync --dry-run --stack base\nbs switch\nbs switch --stack\nbs switch base\nbs switch -- trunk\nbs switch --stack b\nbs switch trunk b\nbs move -s base\nbs move --source base trunk\nbs untrack base\nbs untrack --missing b\nbs init feature/login\nbs info --branch\nbs -q parent -b base\nbs children --branch trunk\n"
     );
 }
 
@@ -851,6 +858,40 @@ fn completes_move_names_in_both_orders_without_suggesting_cycles() {
         replies,
         "[--source]\n[other trunk]\n[api other web]\n[api other trunk]\n[other]\n[api]\n[--dry-run]\n[]\n[]\n[]\n[]\n[]\n"
     );
+}
+
+#[test]
+fn completes_only_one_branch_selector_and_only_saved_targets() {
+    use super::harness::{add_layer, git, setup};
+    let f = setup();
+    add_layer(&f, "api", "trunk");
+    git(&f, &["branch", "untracked"]);
+
+    let replies = run_completion(
+        &f,
+        &f.root.join("repo"),
+        "
+        tab trunk --b
+        tab trunk -b ''
+        for cmd in parent children info; do
+            tab $cmd -b
+            tab $cmd --b
+            tab $cmd a
+            tab $cmd -- -b
+            tab $cmd -- -b ''
+            for flag in -b --branch; do
+                tab -q $cmd $flag ''
+                tab $cmd $flag --q
+                tab $cmd $flag api ''
+                tab $cmd $flag api --branch ''
+            done
+        done
+    ",
+    );
+
+    let values = "[api trunk]\n[]\n[-q --quiet --no-interactive --no-color]\n[]\n".repeat(2);
+    let command = format!("[-b]\n[--branch]\n[]\n[]\n[]\n{values}");
+    assert_eq!(replies, format!("[]\n[]\n{}", command.repeat(3)));
 }
 
 #[test]
@@ -978,7 +1019,7 @@ fn installs_for_new_interactive_shells_and_stays_quiet_without_bs() {
         run_interactive(
             &fixture,
             bin,
-            r#"complete -p bs && COMP_WORDS=(bs tr) && COMP_CWORD=1 && _bs && printf '%s' "${COMPREPLY[@]}""#
+            r#"complete -p bs && COMP_WORDS=(bs tra) && COMP_CWORD=1 && _bs && printf '%s' "${COMPREPLY[@]}""#
         ),
         "complete -F _bs bs\ntrack"
     );

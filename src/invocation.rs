@@ -48,6 +48,7 @@ impl Invocation {
                                     | "-ucm"
                             )
                             | (Some("track"), "--parent")
+                            | (Some("parent" | "children" | "info"), "-b" | "--branch")
                             | (Some("upgrade"), "--version")
                             | (Some("move"), "-s" | "--source")
                             | (
@@ -177,6 +178,9 @@ mod tests {
             ("modify", "--message -m -am -um -cm -cam -acm -cum -ucm"),
             ("squash", "-m --message"),
             ("track", "--parent"),
+            ("parent", "-b --branch"),
+            ("children", "-b --branch"),
+            ("info", "-b --branch"),
             ("upgrade", "--version"),
             ("move", "-s --source"),
             ("up", "--stack"),

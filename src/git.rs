@@ -396,8 +396,7 @@ pub(super) fn lookup_local(
     common: &std::path::Path,
     reference: &str,
 ) -> CliResult<Option<BranchTip>> {
-    validate_reference_name(reference)
-        .map_err(|_| "malformed tracked stacks metadata: invalid local branch name".to_owned())?;
+    validate_saved_reference(reference)?;
     // Git can resolve a filesystem symlink as a direct branch or report it absent.
     let has_loose_ref = match std::fs::symlink_metadata(common.join(reference)) {
         Ok(entry) if entry.is_symlink() => {
@@ -476,6 +475,11 @@ fn read_tip(reference: &str, lookup: Lookup) -> CliResult<BranchTip> {
 
 pub(super) fn invalid_branch(name: &str) -> Diagnostic {
     warning(format!("`{name}` is not a valid local branch name"))
+}
+
+pub(super) fn validate_saved_reference(reference: &str) -> CliResult<()> {
+    validate_reference_name(reference)
+        .map_err(|_| failure("malformed tracked stacks metadata: invalid local branch name"))
 }
 
 fn validate_reference_name(reference: &str) -> CliResult<()> {

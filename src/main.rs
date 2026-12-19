@@ -99,6 +99,11 @@ fn dispatch(args: &[String], invocation: &mut Invocation) -> CliResult<()> {
             git::require_supported_version()?;
             init::initialize(trunk, invocation)
         }
+        [command, rest @ ..]
+            if matches!(command.as_str(), "trunk" | "parent" | "children" | "info") =>
+        {
+            data::run(command, rest)
+        }
         [command, rest @ ..] if command == "ls" => {
             let style = list::parse_args(rest)?;
             git::require_supported_version()?;
@@ -115,6 +120,7 @@ fn dispatch(args: &[String], invocation: &mut Invocation) -> CliResult<()> {
 
 mod completion;
 mod create;
+mod data;
 mod diagnostic;
 mod git;
 mod help;

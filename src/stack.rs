@@ -197,11 +197,11 @@ fn is_exact_extension(existing: &StackState, proposed: &StackState, added: &Edge
         .all(|edge| expected.remove(&edge.child) == Some(edge))
 }
 
-fn missing_branch(branch: &str) -> Diagnostic {
+pub(super) fn missing_branch(branch: &str) -> Diagnostic {
     warning(format!("missing local branch `{branch}`")).inspect("bs ls")
 }
 
-fn stale_cutoff(child: &str) -> Diagnostic {
+pub(super) fn stale_cutoff(child: &str) -> Diagnostic {
     warning(format!(
         "stale tracked stacks metadata: cutoff for `{child}` is missing or not reachable from its child"
     ))
