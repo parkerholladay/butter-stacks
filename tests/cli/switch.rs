@@ -35,6 +35,29 @@ fn accepts_exact_local_names_and_trunk_without_a_prompt_or_metadata_changes() {
 }
 
 #[test]
+fn jumps_to_configured_trunk_without_a_picker_and_stays_there() {
+    let f = Fixture::new();
+    let repo = f.root.join("repo");
+    f.create_checkout(&repo);
+    git(&f, &["branch", "stable"]);
+    bs(&f, &["init", "stable"]);
+
+    for flag in ["--trunk", "-t"] {
+        git(&f, &["switch", "trunk"]);
+        let before = get_navigation_snapshot(&f, &repo);
+
+        bs(&f, &["switch", flag, "--no-interactive"]);
+        let after = get_navigation_snapshot(&f, &repo);
+        bs(&f, &["switch", flag]);
+
+        assert_eq!(current(&f), "stable");
+        assert_eq!(before.metadata, after.metadata);
+        assert_eq!(before.refs, after.refs);
+        assert_eq!(get_navigation_snapshot(&f, &repo), after);
+    }
+}
+
+#[test]
 fn rejects_invalid_syntax_before_git() {
     let f = setup();
     for args in [
@@ -43,6 +66,11 @@ fn rejects_invalid_syntax_before_git() {
         &["-s"],
         &["--stack", "trunk"],
         &["--stack", "--stack"],
+        &["--stack", "-t"],
+        &["--trunk", "--stack"],
+        &["--trunk", "trunk"],
+        &["trunk", "-t"],
+        &["-t", "--trunk"],
         &["a", "b"],
         &["--", "a", "b"],
     ] {
@@ -90,6 +118,7 @@ fn preserves_conflicting_edits_and_points_to_occupied_worktrees() {
     fs::write(&file, "dirty").unwrap();
 
     assert!(reject_without_changes(&f, &["switch", "trunk"]).contains("Git switch"));
+    assert!(reject_without_changes(&f, &["switch", "--trunk"]).contains("Git switch"));
     assert_eq!(fs::read_to_string(file).unwrap(), "dirty");
     git(&f, &["worktree", "add", "../other", "trunk"]);
 

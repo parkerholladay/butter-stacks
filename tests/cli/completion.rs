@@ -1042,6 +1042,10 @@ fn completes_switch_only_for_live_tracked_branches_and_trunk() {
         "
         tab sw
         tab switch --s
+        tab switch --t
+        tab switch -t
+        tab switch --trunk ''
+        tab switch -t ''
         tab switch --no-interactive c
         tab switch he
         tab switch -- ''
@@ -1055,7 +1059,7 @@ fn completes_switch_only_for_live_tracked_branches_and_trunk() {
 
     assert_eq!(
         replies,
-        "[switch]\n[--stack]\n[child]\n[help]\n[child help parent trunk]\n[]\n[-q --quiet --no-interactive --no-color]\n[-q --quiet --no-interactive --no-color]\n[]\n[]\n"
+        "[switch]\n[--stack]\n[--trunk]\n[-t]\n[-q --quiet --no-interactive --no-color]\n[-q --quiet --no-interactive --no-color]\n[child]\n[help]\n[child help parent trunk]\n[]\n[-q --quiet --no-interactive --no-color]\n[-q --quiet --no-interactive --no-color]\n[]\n[]\n"
     );
     assert_eq!(get_navigation_snapshot(&f, &repo), before);
 }

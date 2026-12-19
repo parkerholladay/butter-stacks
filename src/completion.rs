@@ -349,10 +349,12 @@ fn options_for_command(previous: &[String]) -> Option<Vec<&'static str>> {
             flags
         }
         "continue" | "abort" | "down" if args.is_empty() => vec![],
-        "switch" if args.is_empty() => vec!["--stack", "--"],
-        "switch" if args.len() == 1 && (args[0] == "--stack" || !args[0].starts_with('-')) => {
-            vec![]
-        }
+        "switch" => match args {
+            [] => vec!["--stack", "-t", "--trunk", "--"],
+            [flag] if matches!(flag.as_str(), "--stack" | "-t" | "--trunk") => vec![],
+            [name] if !name.starts_with('-') => vec![],
+            _ => return None,
+        },
         "init" if args.is_empty() => vec!["--"],
         "init" if args.len() == 1 && !args[0].starts_with('-') => vec![],
         "restack" | "sync" => match crate::restack::parse_args(command, args).ok()? {
