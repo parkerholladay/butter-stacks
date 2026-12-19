@@ -54,11 +54,24 @@ fn setup() -> Fixture {
             "track", "c", "--parent", "b", "--parent", "a", "--parent", "trunk",
         ],
     );
-    git(&f, &["clone", "-q", "-b", "trunk", ".", "../upstream"]);
-    git(&f, &["remote", "add", "origin", "../upstream"]);
-    remote(&f, &["config", "user.name", "Butter"]);
-    remote(&f, &["config", "user.email", "test@example.invalid"]);
+    setup_upstream(&f);
     f
+}
+
+fn setup_single_child() -> Fixture {
+    let f = setup_with_user("Butter");
+    git(&f, &["switch", "-c", "c"]);
+    commit(&f, "c", "c");
+    bs(&f, &["track", "c", "--parent", "trunk"]);
+    setup_upstream(&f);
+    f
+}
+
+fn setup_upstream(f: &Fixture) {
+    git(f, &["clone", "-q", "-b", "trunk", ".", "../upstream"]);
+    git(f, &["remote", "add", "origin", "../upstream"]);
+    remote(f, &["config", "user.name", "Butter"]);
+    remote(f, &["config", "user.email", "test@example.invalid"]);
 }
 
 fn commit(f: &Fixture, path: &str, text: &str) {
@@ -113,7 +126,7 @@ fn assert_preview_failure(f: &Fixture, problem: &str, advice: &str) {
 #[cfg(unix)]
 #[test]
 fn color_keeps_transport_configuration_advice_plain() {
-    let f = setup();
+    let f = setup_single_child();
     git(&f, &["config", "protocol.file.allow", "never"]);
 
     assert_preview_failure(
@@ -126,7 +139,7 @@ fn color_keeps_transport_configuration_advice_plain() {
 #[cfg(unix)]
 #[test]
 fn color_keeps_preview_fetch_advice_plain() {
-    let f = setup();
+    let f = setup_single_child();
     git(&f, &["remote", "set-url", "origin", "../missing"]);
 
     assert_preview_failure(
@@ -139,7 +152,7 @@ fn color_keeps_preview_fetch_advice_plain() {
 #[cfg(unix)]
 #[test]
 fn color_keeps_ambiguous_fetch_advice_plain() {
-    let mut f = setup();
+    let mut f = setup_single_child();
     f.wrap_git(
         r#"if [ "$3" = fetch ] && [ -n "$GIT_DIR" ]; then
     real-git "$@" || exit $?
@@ -153,7 +166,7 @@ fi"#,
 
 #[test]
 fn preview_preserves_loose_blob_mtime_on_success_and_after_fetch_failure() {
-    let f = setup();
+    let f = setup_single_child();
     let file = f.root.join("repo/incoming");
     fs::write(&file, "previously staged content").unwrap();
     let oid = git(&f, &["hash-object", "-w", "incoming"]);
@@ -227,7 +240,7 @@ PATH=${PATH#*:} exec git "$@"
 #[cfg(unix)]
 #[test]
 fn preview_respects_named_uploadpack_and_keeps_transport_details_private() {
-    let f = setup();
+    let f = setup_single_child();
     git(&f, &["config", "remote.origin.uploadpack", "false"]);
 
     let error = preview(&f, &["sync", "--dry-run"], false);
@@ -383,7 +396,7 @@ fn rejects_partially_shared_parent_work_before_moving_the_stack() {
 
 #[test]
 fn refuses_symbolic_and_local_tracking_destinations_before_fast_forward() {
-    let f = setup();
+    let f = setup_single_child();
     remote(&f, &["commit", "--allow-empty", "-m", "advance"]);
     git(
         &f,
@@ -406,7 +419,7 @@ fn refuses_symbolic_and_local_tracking_destinations_before_fast_forward() {
 
 #[test]
 fn resolves_an_implicit_upstream_through_the_remote_fetch_mapping() {
-    let f = setup();
+    let f = setup_single_child();
     let old = oid(&f, "trunk");
     git(&f, &["update-ref", "refs/remotes/origin/trunk", &old]);
     let mapping = "+refs/heads/*:refs/remotes/custom/*";
@@ -424,9 +437,9 @@ fn resolves_an_implicit_upstream_through_the_remote_fetch_mapping() {
 
 #[test]
 fn refuses_missing_or_competing_fetch_mappings_in_both_directions() {
-    let f = setup();
+    let f = setup_single_child();
     remote(&f, &["commit", "--allow-empty", "-m", "advance"]);
-    git(&f, &["update-ref", "refs/remotes/origin/trunk", "other"]);
+    git(&f, &["update-ref", "refs/remotes/origin/trunk", "c"]);
     let before = git(&f, &["show-ref"]);
     let release = "+refs/heads/release:refs/remotes/origin/trunk";
     let wildcard = "+refs/heads/*:refs/remotes/origin/*";
@@ -563,7 +576,7 @@ fn preserves_divergent_trunk_and_stack_on_failure() {
 
 #[test]
 fn preview_refuses_to_bypass_repository_transport_policy() {
-    let f = setup();
+    let f = setup_single_child();
     git(&f, &["config", "protocol.file.allow", "never"]);
 
     let error = preview(&f, &["sync", "--dry-run"], false);
