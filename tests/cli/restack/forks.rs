@@ -1,4 +1,7 @@
-use super::{Fixture, assert_boundary, bs, commit, fs, git, layer, oid, reject, resolve, setup};
+use super::{
+    Fixture, add_layer, assert_boundary, bs, commit, create_tracked_branch, fs, git, oid, reject,
+    resolve, setup,
+};
 
 fn fork() -> Fixture {
     let f = setup();
@@ -157,10 +160,10 @@ fn fork_c_continue_accepts_new_pause_on_same_branch() {
 
 fn inherited(is_empty: bool) -> Fixture {
     let f = setup();
-    layer(&f, "api", "api");
-    layer(&f, "mobile", "mobile");
+    add_layer(&f, "api", "trunk", "api");
+    add_layer(&f, "mobile", "api", "mobile");
     git(&f, &["switch", "api"]);
-    bs(&f, &["create", "web", "--no-interactive"]);
+    create_tracked_branch(&f, "web", "api");
     git(&f, &["switch", "api"]);
     if is_empty {
         git(&f, &["commit", "--allow-empty", "-m", "api2"]);

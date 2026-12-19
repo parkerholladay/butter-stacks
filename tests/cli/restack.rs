@@ -28,8 +28,13 @@ fn commit(f: &Fixture, path: &str, text: &str) {
     git(f, &["commit", "-m", text]);
 }
 
-fn layer(f: &Fixture, name: &str, path: &str) {
-    bs(f, &["create", name, "--no-interactive"]);
+fn create_tracked_branch(f: &Fixture, name: &str, parent: &str) {
+    git(f, &["switch", "-c", name, parent]);
+    bs(f, &["track", name, "--parent", parent]);
+}
+
+fn add_layer(f: &Fixture, name: &str, parent: &str, path: &str) {
+    create_tracked_branch(f, name, parent);
     commit(f, path, name);
 }
 
@@ -95,8 +100,8 @@ fn resolve(f: &Fixture, path: &str) {
 #[test]
 fn global_options_report_switch_before_replay_collision() {
     let f = setup();
-    layer(&f, "api", "api");
-    layer(&f, "web", "web");
+    add_layer(&f, "api", "trunk", "api");
+    add_layer(&f, "web", "api", "web");
     git(&f, &["switch", "trunk"]);
     commit(&f, "config", "incoming");
     git(&f, &["switch", "web"]);
@@ -120,10 +125,10 @@ fn global_options_report_switch_before_replay_collision() {
 
 fn setup_fork_conflict() -> Fixture {
     let f = setup();
-    layer(&f, "api", "api");
-    layer(&f, "web", "web");
+    add_layer(&f, "api", "trunk", "api");
+    add_layer(&f, "web", "api", "web");
     git(&f, &["switch", "api"]);
-    layer(&f, "mobile", "mobile");
+    add_layer(&f, "mobile", "api", "mobile");
     git(&f, &["switch", "trunk"]);
     commit(&f, "web", "conflict");
     git(&f, &["switch", "web"]);
@@ -178,7 +183,7 @@ fn color_preserves_quiet_stop_continue_and_abort_context() {
 #[cfg(unix)]
 fn color_treats_an_unsaved_boundary_as_a_fault_even_with_a_retry() {
     let f = setup();
-    layer(&f, "alpha", "one");
+    add_layer(&f, "alpha", "trunk", "one");
     git(&f, &["switch", "trunk"]);
     commit(&f, "base", "advance");
     fs::create_dir(f.root.join("repo/.git/butter-stacks.lock")).unwrap();
@@ -233,8 +238,8 @@ fn refuses_to_discard_unrelated_tracked_edits_during_abort() {
 #[test]
 fn refuses_non_linear_history_before_moving_any_layer() {
     let f = setup();
-    layer(&f, "alpha", "one");
-    layer(&f, "beta", "two");
+    add_layer(&f, "alpha", "trunk", "one");
+    add_layer(&f, "beta", "alpha", "two");
     git(&f, &["switch", "-c", "side", "alpha"]);
     commit(&f, "extra", "side");
     assert!(reject(&f, &["restack"]).contains("tracked"));
@@ -442,7 +447,7 @@ fn assert_stop(error: &str, code: u8, finished: usize, pending: usize, target: &
 #[cfg(unix)]
 fn color_treats_unavailable_index_evidence_as_uncertain_on_the_initial_stop() {
     let mut f = setup();
-    layer(&f, "topic", "shared");
+    add_layer(&f, "topic", "trunk", "shared");
     git(&f, &["switch", "trunk"]);
     commit(&f, "shared", "upstream");
     git(&f, &["switch", "topic"]);
@@ -473,7 +478,7 @@ fn color_verifies_successive_conflicts_outside_the_current_directory() {
         git(&f, &["add", "--", "bad-*"]);
         git(&f, &["commit", "-m", text]);
     };
-    layer(&f, "topic", "shared");
+    add_layer(&f, "topic", "trunk", "shared");
     let first = oid(&f, "topic");
     commit_bytes("second");
     let second = oid(&f, "topic");
@@ -539,7 +544,7 @@ fn refuses_recovery_if_parent_moved_during_conflict() {
 #[test]
 fn rerun_records_a_reachable_cutoff_after_manual_completion() {
     let f = setup();
-    layer(&f, "alpha", "shared");
+    add_layer(&f, "alpha", "trunk", "shared");
     git(&f, &["switch", "trunk"]);
     commit(&f, "shared", "advance");
     reject(&f, &["restack", "--stack", "alpha"]);
@@ -558,14 +563,14 @@ fn rerun_records_a_reachable_cutoff_after_manual_completion() {
 #[test]
 fn replays_selected_layers_and_keeps_other_refs() {
     let f = setup();
-    layer(&f, "other", "other");
+    add_layer(&f, "other", "trunk", "other");
     git(&f, &["switch", "trunk"]);
-    layer(&f, "alpha", "one");
+    add_layer(&f, "alpha", "trunk", "one");
     git(&f, &["branch", "anchor"]);
     commit(&f, "two", "second");
-    layer(&f, "beta", "three");
+    add_layer(&f, "beta", "alpha", "three");
     git(&f, &["commit", "--allow-empty", "-m", "intentional"]);
-    bs(&f, &["create", "empty", "--no-interactive"]);
+    create_tracked_branch(&f, "empty", "beta");
     git(&f, &["config", "rebase.updateRefs", "true"]);
     git(&f, &["switch", "trunk"]);
     commit(&f, "base", "advance");
@@ -623,7 +628,7 @@ fn help_is_available_without_git() {
 #[test]
 fn stops_before_overwriting_local_files_in_destination_or_intermediate_commit() {
     let f = setup();
-    layer(&f, "alpha", "one");
+    add_layer(&f, "alpha", "trunk", "one");
     commit(&f, "target/temp", "temporary");
     git(&f, &["rm", "target/temp"]);
     git(&f, &["commit", "-m", "remove temporary"]);
@@ -649,7 +654,7 @@ fn stops_before_overwriting_local_files_in_destination_or_intermediate_commit() 
 #[test]
 fn protects_new_files_on_continue_and_abort() {
     let f = setup();
-    layer(&f, "alpha", "shared");
+    add_layer(&f, "alpha", "trunk", "shared");
     commit(&f, "target/later", "later");
     git(&f, &["switch", "trunk"]);
     commit(&f, "shared", "upstream");
@@ -671,7 +676,7 @@ fn protects_new_files_on_continue_and_abort() {
 #[test]
 fn refuses_dirty_work_and_unrelated_rebase() {
     let f = setup();
-    layer(&f, "alpha", "shared");
+    add_layer(&f, "alpha", "trunk", "shared");
     git(&f, &["switch", "trunk"]);
     commit(&f, "shared", "upstream");
     let repo = f.root.join("repo");
@@ -696,8 +701,8 @@ fn refuses_dirty_work_and_unrelated_rebase() {
 #[test]
 fn occupied_layer_interrupts_run_and_restarts_after_completed_boundary() {
     let f = setup();
-    layer(&f, "alpha", "one");
-    layer(&f, "beta", "two");
+    add_layer(&f, "alpha", "trunk", "one");
+    add_layer(&f, "beta", "alpha", "two");
     git(&f, &["switch", "trunk"]);
     commit(&f, "base", "advance");
     git(&f, &["worktree", "add", "../linked", "beta"]);
@@ -720,7 +725,7 @@ fn occupied_layer_interrupts_run_and_restarts_after_completed_boundary() {
 #[test]
 fn rerun_saves_reachable_boundary_after_metadata_write_failure() {
     let f = setup();
-    layer(&f, "alpha", "one");
+    add_layer(&f, "alpha", "trunk", "one");
     git(&f, &["switch", "trunk"]);
     commit(&f, "base", "advance");
     let lock = f.root.join("repo/.git/butter-stacks.lock");
@@ -740,8 +745,8 @@ fn rerun_saves_reachable_boundary_after_metadata_write_failure() {
 #[test]
 fn uses_saved_cutoff_after_parent_amendment_from_trunk() {
     let f = setup();
-    layer(&f, "alpha", "one");
-    layer(&f, "beta", "two");
+    add_layer(&f, "alpha", "trunk", "one");
+    add_layer(&f, "beta", "alpha", "two");
     git(&f, &["switch", "alpha"]);
     fs::write(f.root.join("repo/one"), "new").unwrap();
     git(&f, &["commit", "-am", "amended", "--amend"]);
@@ -765,7 +770,7 @@ fn directory_move(pause: bool) -> Fixture {
     let f = setup();
     fs::create_dir(f.root.join("repo/old")).unwrap();
     commit(&f, "old/file", "base");
-    bs(&f, &["create", "topic", "--no-interactive"]);
+    create_tracked_branch(&f, "topic", "trunk");
     if pause {
         commit(&f, "shared", "child");
     }
@@ -821,7 +826,7 @@ fn protects_relocated_upstream_addition_when_child_moves_directory() {
     let f = setup();
     fs::create_dir(f.root.join("repo/old")).unwrap();
     commit(&f, "old/file", "base");
-    bs(&f, &["create", "topic", "--no-interactive"]);
+    create_tracked_branch(&f, "topic", "trunk");
     git(&f, &["mv", "old", "target/moved"]);
     git(&f, &["commit", "-m", "move directory"]);
     git(&f, &["switch", "trunk"]);
@@ -876,7 +881,7 @@ fn protects_nested_move_with_the_same_directory_name() {
     fs::write(repo.join(".git/info/exclude"), "target/\napps/\n").unwrap();
     fs::create_dir(repo.join("pkg")).unwrap();
     commit(&f, "pkg/file", "base");
-    layer(&f, "topic", "pkg/newfile");
+    add_layer(&f, "topic", "trunk", "pkg/newfile");
     git(&f, &["switch", "trunk"]);
     fs::create_dir(repo.join("apps")).unwrap();
     git(&f, &["mv", "pkg", "apps/pkg"]);
@@ -895,7 +900,7 @@ fn successive_moves() -> Fixture {
     let f = setup();
     fs::create_dir(f.root.join("repo/old")).unwrap();
     commit(&f, "old/file", "base");
-    bs(&f, &["create", "topic", "--no-interactive"]);
+    create_tracked_branch(&f, "topic", "trunk");
     for (from, to) in [("old", "middle"), ("middle", "target/moved")] {
         git(&f, &["mv", from, to]);
         git(&f, &["commit", "-m", to]);
@@ -961,7 +966,7 @@ fn protects_a_directory_moved_by_a_staged_resolution() {
     let f = setup();
     fs::create_dir(f.root.join("repo/pkg")).unwrap();
     commit(&f, "pkg/file", "base");
-    layer(&f, "topic", "shared");
+    add_layer(&f, "topic", "trunk", "shared");
     commit(&f, "pkg/newfile", "topic file");
     git(&f, &["switch", "trunk"]);
     commit(&f, "shared", "parent");
@@ -987,7 +992,7 @@ fn aborts_real_conflict_at_renamed_path() {
     let f = setup();
     let body = "unchanged\n".repeat(30);
     commit(&f, "shared", &format!("base\n{body}"));
-    bs(&f, &["create", "topic", "--no-interactive"]);
+    create_tracked_branch(&f, "topic", "trunk");
     commit(&f, "shared", &format!("child\n{body}"));
     git(&f, &["switch", "trunk"]);
     git(&f, &["mv", "shared", "renamed"]);
@@ -1007,7 +1012,7 @@ fn aborts_real_conflict_at_renamed_path() {
 fn abort_preserves_post_pause_edit_to_initially_clean_patch_path() {
     let f = setup();
     commit(&f, "auxiliary", "original");
-    bs(&f, &["create", "topic", "--no-interactive"]);
+    create_tracked_branch(&f, "topic", "trunk");
     let auxiliary = f.root.join("repo/auxiliary");
     for (branch, text) in [("topic", "child"), ("trunk", "parent")] {
         git(&f, &["switch", branch]);
@@ -1031,7 +1036,7 @@ fn abort_preserves_post_pause_edit_to_initially_clean_patch_path() {
 #[test]
 fn repairs_a_reachable_boundary_across_an_inherited_merge() {
     let f = setup();
-    layer(&f, "topic", "shared");
+    add_layer(&f, "topic", "trunk", "shared");
     git(&f, &["switch", "-c", "side", "trunk"]);
     commit(&f, "shared", "upstream");
     git(&f, &["switch", "trunk"]);
@@ -1051,8 +1056,8 @@ fn repairs_a_reachable_boundary_across_an_inherited_merge() {
 #[test]
 fn quotes_stale_repair_command_and_lists_restack_as_stack_selector() {
     let f = setup();
-    layer(&f, "alpha", "one");
-    layer(&f, "topic$var", "two");
+    add_layer(&f, "alpha", "trunk", "one");
+    add_layer(&f, "topic$var", "alpha", "two");
     git(&f, &["reset", "--hard", "trunk"]);
 
     let error = reject(&f, &["restack"]);
