@@ -393,7 +393,7 @@ pub(super) fn serialize_state(state: &StackState) -> String {
     contents
 }
 
-fn validate_oid(oid: &str, expected_length: usize) -> GitResult<()> {
+pub(super) fn validate_oid(oid: &str, expected_length: usize) -> GitResult<()> {
     if oid.len() != expected_length || !oid.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err("malformed tracked stacks metadata: invalid cutoff object ID".to_owned());
     }

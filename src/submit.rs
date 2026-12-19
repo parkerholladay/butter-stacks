@@ -11,6 +11,7 @@ use std::collections::HashMap;
 mod github;
 mod output;
 mod remote;
+pub(super) use remote::{Publication, read_publications};
 
 const DETAILS: &str = "
 Publish GitHub PRs through the current tracked branch. --stack adds its descendants.

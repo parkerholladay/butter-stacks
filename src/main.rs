@@ -39,6 +39,7 @@ fn dispatch(args: &[String], invocation: &mut Invocation) -> CliResult<()> {
         [command, rest @ ..] if command == "upgrade" => upgrade::run(rest, invocation),
         [command, rest @ ..] if command == "uninstall" => uninstall::run(rest, invocation),
         [command, rest @ ..] if command == "switch" => switch::run(rest, invocation),
+        [command, rest @ ..] if command == "rename" => rename::run(rest, invocation),
         [command, rest @ ..] if command == "move" => restack::move_branch::run(rest, invocation),
         [command, rest @ ..] if command == "fold" => {
             git::require_supported_version()?;
@@ -134,6 +135,7 @@ mod list;
 mod modify;
 mod modify_args;
 mod nav;
+mod rename;
 mod restack;
 mod stack;
 mod store;

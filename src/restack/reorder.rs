@@ -55,7 +55,7 @@ pub(super) fn check_reserved_branches(common: &std::path::Path, chain: &[&Edge])
     check_reserved_names(common, chain.iter().map(|edge| edge.child.as_str()))
 }
 
-pub(super) fn check_reserved_names<'a>(
+pub(crate) fn check_reserved_names<'a>(
     common: &std::path::Path,
     names: impl IntoIterator<Item = &'a str>,
 ) -> Result<()> {
