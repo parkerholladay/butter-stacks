@@ -281,7 +281,7 @@ fn classify_inventory(rows: &[&Edge], tips: HashMap<String, crate::git::BranchTi
     }
 }
 
-fn is_stale(edge: &Edge, child: &crate::git::BranchTip) -> CliResult<bool> {
+pub(super) fn is_stale(edge: &Edge, child: &crate::git::BranchTip) -> CliResult<bool> {
     Ok(!crate::git::has_cutoff_commit(&edge.cutoff)?
         || !crate::git::is_ancestor(&edge.cutoff, &child.oid)?)
 }

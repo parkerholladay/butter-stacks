@@ -516,7 +516,10 @@ mod tty {
         assert!(graph.contains("\x1b[33m×\x1b[0m \x1b[33m(missing)\x1b[0m\n"));
         assert!(warning.contains("\x1b[33mMissing local branches:\x1b[0m\n  - api\n\x1b[33mLive descendants block cleanup:\x1b[0m\n  - web\n"));
         assert!(warning.ends_with("\x1b[36mbs untrack --dry-run -- 'web'\x1b[0m\n"));
-        harness::git(&f, &["branch", "api", "web~2"]);
+        harness::git(&f, &["branch", "api", "web~1"]);
+        let (styled, plain) = f.assert_color_parity(Terminal::Stdout(120), &args, true);
+        assert!(styled.contains("\x1b[1;32mweb\x1b[0m \x1b[33m(needs restack)\x1b[0m\n"));
+        assert_eq!(plain, harness::bs(&f, &args));
         harness::git(&f, &["switch", "trunk"]);
         let long = f.terminal(Terminal::Stdout(120), &args, true);
         assert!(long.contains(" `bs abort` and git status\n"));

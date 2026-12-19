@@ -356,6 +356,12 @@ Show saved relationships without changing the checkout. The filled marker
 identifies the branch checked out here. With no tracking data or no stacks,
 `bs ls` reports `No tracked stacks.`
 
+Both `bs ls` views and the `bs switch` picker show `(needs restack)` when
+a branch's valid saved cutoff differs from its direct parent's current tip.
+After you amend a parent, only its direct children get new hints. Switch
+to a marked branch and run `bs restack --dry-run` to preview the stack.
+Sometimes only the saved cutoff needs updating, not the commits.
+
 Missing branches and stale cutoffs produce diagnostics on stderr and
 a nonzero exit. The graph omits entirely missing subtrees and marks missing
 ancestors of live branches with `×`. `--long` omits uncertain ranges. Resolve

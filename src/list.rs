@@ -93,6 +93,7 @@ pub(super) fn list_stacks(style: ListStyle, invocation: &crate::Invocation) -> C
         state.leaf_first(),
         &inventory,
         current_ref.as_deref(),
+        |edge, _| !stale.contains(&edge.child),
     );
     let mut stale_paths = Vec::new();
     let mut lines = Vec::new();
@@ -187,6 +188,7 @@ pub(super) struct GraphRow<'a> {
     children: usize,
     width: usize,
     label: Segment,
+    needs_restack: bool,
 }
 
 pub(super) fn layout_graph<'a>(
@@ -194,6 +196,7 @@ pub(super) fn layout_graph<'a>(
     mut edges: Vec<&'a stack::Edge>,
     inventory: &stack::Inventory,
     current: Option<&str>,
+    can_hint: impl Fn(&stack::Edge, &git::BranchTip) -> bool,
 ) -> Vec<GraphRow<'a>> {
     // Leaf-first order lets us retain missing parents only where live paths join them.
     let mut children = HashMap::new();
@@ -208,15 +211,23 @@ pub(super) fn layout_graph<'a>(
     let mut prefix = Vec::new();
     let mut rows = Vec::new();
     let mut width = 1;
-    for (branch, cutoff) in edges
+    for (branch, edge) in edges
         .into_iter()
-        .map(|edge| (edge.child.as_str(), Some(edge.cutoff.as_str())))
+        .map(|edge| (edge.child.as_str(), Some(edge)))
         .chain([(trunk, None)])
     {
+        let cutoff = edge.map(|edge| edge.cutoff.as_str());
         let children = children.get(branch).copied().unwrap_or(0);
         let lane = prefix.len() - children;
         prefix.truncate(lane);
-        let is_missing = !inventory.tips.contains_key(branch);
+        let tip = inventory.tips.get(branch);
+        let is_missing = tip.is_none();
+        let needs_restack = edge.zip(tip).is_some_and(|(edge, child)| {
+            inventory
+                .tips
+                .get(&edge.parent)
+                .is_some_and(|parent| parent.oid != edge.cutoff && can_hint(edge, child))
+        });
         let lane_index = cutoff.filter(|_| !is_missing).map(|_| lane);
         let segment = lane_index.map_or(Segment::Plain, Segment::Lane);
         let label = if is_missing {
@@ -233,6 +244,7 @@ pub(super) fn layout_graph<'a>(
             children,
             width,
             label,
+            needs_restack,
         });
         prefix.push(segment);
         width = width.max(prefix.len());
@@ -281,6 +293,10 @@ impl GraphRow<'_> {
         }
         line.push(' ');
         line.push_str(&self.label.render(color, name));
+        if self.needs_restack {
+            line.push(' ');
+            line.push_str(&color.yellow("(needs restack)"));
+        }
         line
     }
 }
@@ -454,14 +470,53 @@ mod tests {
         let web = make_edge("web", "api", "api-base");
         let api = make_edge("api", "main", "main-base");
 
-        let empty = super::layout_graph("main", vec![], &inventory, Some("main"));
-        let rows = super::layout_graph("main", vec![&web, &api], &inventory, Some("api"));
+        let empty = super::layout_graph("main", vec![], &inventory, Some("main"), |_, _| true);
+        let rows =
+            super::layout_graph("main", vec![&web, &api], &inventory, Some("api"), |_, _| {
+                true
+            });
 
         assert_eq!(render_rows(&empty), ["◉ main"]);
-        assert_eq!(render_rows(&rows), ["◯ web", "◉ api", "◯ main"]);
+        assert_eq!(
+            render_rows(&rows),
+            ["◯ web (needs restack)", "◉ api (needs restack)", "◯ main"]
+        );
         assert_eq!(
             rows.iter().map(|row| row.cutoff).collect::<Vec<_>>(),
             [Some("api-base"), Some("main-base"), None]
+        );
+    }
+
+    #[test]
+    fn marks_only_valid_mismatches_even_when_the_child_already_inherits_the_parent_tip() {
+        let inventory = make_inventory(&["main", "api", "web", "docs", "stale"]);
+        let edges = [
+            make_edge("web", "api", "tip"),
+            make_edge("api", "main", "old"),
+            make_edge("docs", "main", "tip"),
+            make_edge("stale", "main", "unreachable"),
+        ];
+
+        let rows = super::layout_graph(
+            "main",
+            edges.iter().collect(),
+            &inventory,
+            None,
+            |edge, _| {
+                assert_ne!(edge.cutoff, "tip");
+                edge.child != "stale"
+            },
+        );
+
+        assert_eq!(
+            render_rows(&rows),
+            [
+                "◯     web",
+                "◯     api (needs restack)",
+                "│ ◯   docs",
+                "│ │ ◯ stale",
+                "◯─┴─┘ main",
+            ]
         );
     }
 
@@ -477,7 +532,13 @@ mod tests {
             make_edge("b", "main", "6"),
         ];
 
-        let rows = super::layout_graph("main", edges.iter().collect(), &inventory, Some("d"));
+        let rows = super::layout_graph(
+            "main",
+            edges.iter().collect(),
+            &inventory,
+            Some("d"),
+            |_, _| false,
+        );
 
         assert_eq!(
             render_rows(&rows),
@@ -502,7 +563,9 @@ mod tests {
             make_edge("base", "main", "3"),
         ];
 
-        let rows = super::layout_graph("main", edges.iter().collect(), &inventory, None);
+        let rows = super::layout_graph("main", edges.iter().collect(), &inventory, None, |_, _| {
+            panic!("missing endpoint")
+        });
 
         assert_eq!(render_rows(&rows), ["◯ live", "× base", "◯ main"]);
         assert!(rows[1].is_missing());

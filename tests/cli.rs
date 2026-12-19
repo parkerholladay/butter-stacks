@@ -258,7 +258,7 @@ fn ls_renders_saved_parent_links_in_tree_order() {
         "◉     z/leaf\n◯     z/name\n◯     a/group\n│ ◯   m/child\n│ ◯   m/root\n│ │ ◯ n/root\n◯─┴─┘ trunk\n"
     );
     assert!(listed.stderr.is_empty());
-    let original = listed.stdout.clone();
+    let original = String::from_utf8(listed.stdout).unwrap();
     let moved_parent_worktree = fixture.root.join("moved-parent-worktree");
     fixture.run_git(
         &checkout,
@@ -301,7 +301,44 @@ fn ls_renders_saved_parent_links_in_tree_order() {
         "{}",
         String::from_utf8_lossy(&repeated.stderr)
     );
-    assert_eq!(repeated.stdout, original);
+    assert_eq!(
+        String::from_utf8_lossy(&repeated.stdout),
+        original.replace("z/leaf", "z/leaf (needs restack)")
+    );
+}
+
+#[test]
+fn ls_marks_only_the_direct_child_of_an_amended_parent_until_restack() {
+    use harness::{add_layer, bs, git, setup};
+
+    let f = setup();
+    let repo = f.root.join("repo");
+    add_layer(&f, "api", "trunk");
+    add_layer(&f, "web", "api");
+    add_layer(&f, "ui", "web");
+    git(&f, &["switch", "api"]);
+    git(&f, &["commit", "--amend", "--allow-empty", "-m", "new api"]);
+    let before = get_navigation_snapshot(&f, &repo);
+
+    let compact = f.run_butter(&repo, &["ls"]);
+    let long = f.run_butter(&repo, &["ls", "-l"]);
+
+    for out in [&compact, &long] {
+        assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(text.matches("(needs restack)").count(), 1, "{text}");
+        assert!(text.contains("◯ web (needs restack)\n"));
+    }
+    assert_eq!(
+        String::from_utf8_lossy(&compact.stdout),
+        "◯ ui\n◯ web (needs restack)\n◉ api\n◯ trunk\n"
+    );
+    assert!(String::from_utf8_lossy(&long.stdout).contains(" work on web\n"));
+    assert_eq!(get_navigation_snapshot(&f, &repo), before);
+
+    bs(&f, &["restack"]);
+
+    assert_eq!(bs(&f, &["ls"]), "◯ ui\n◯ web\n◉ api\n◯ trunk\n");
 }
 
 #[test]
@@ -446,7 +483,7 @@ fn ls_long_includes_saved_range_subjects_by_branch() {
     );
     assert_eq!(
         String::from_utf8_lossy(&compact.stdout),
-        "◯     a-empty\n│ ◉   feature\n│ ◯   parent\n│ │ ◯ z-later\n◯─┴─┘ trunk\n"
+        "◯     a-empty (needs restack)\n│ ◉   feature (needs restack)\n│ ◯   parent (needs restack)\n│ │ ◯ z-later (needs restack)\n◯─┴─┘ trunk\n"
     );
     assert!(
         explicit_long.status.success(),
@@ -455,8 +492,8 @@ fn ls_long_includes_saved_range_subjects_by_branch() {
     );
     let listing = String::from_utf8_lossy(&explicit_long.stdout);
     let fixed_output = format!(
-        "◯     a-empty\n\
-         │ ◉   feature\n\
+        "◯     a-empty (needs restack)\n\
+         │ ◉   feature (needs restack)\n\
          │ │   {terminal_control_abbrev} terminal \\u{{1b}}[31m\n\
          │ │   {empty_message_abbrev}\n\
          │ │   {printable_unicode_abbrev} printable λ\n\
@@ -471,10 +508,10 @@ fn ls_long_includes_saved_range_subjects_by_branch() {
          │ │   {side_commit_abbrev} merge side commit\n"
     );
     let fixed_output_suffix = format!(
-        "│ ◯   parent\n\
+        "│ ◯   parent (needs restack)\n\
          │ │   {feature_subject_abbrev} feature subject\n\
          │ │   {parent_baseline_abbrev} parent baseline\n\
-         │ │ ◯ z-later\n\
+         │ │ ◯ z-later (needs restack)\n\
          │ │ │ {later_lane_abbrev} later lane subject\n\
          ◯─┴─┘ trunk\n"
     );
@@ -885,9 +922,31 @@ fn ls_reports_an_unreachable_saved_cutoff_without_writing() {
     let rejected = fixture.run_butter(&checkout, &["ls"]);
 
     assert!(!rejected.status.success());
-    assert!(String::from_utf8_lossy(&rejected.stdout).contains("topic"));
+    assert_eq!(
+        String::from_utf8_lossy(&rejected.stdout),
+        "◯ topic\n◉ trunk\n"
+    );
     assert!(String::from_utf8_lossy(&rejected.stderr).contains("stale tracked stacks metadata"));
     assert_eq!(fs::read(&metadata).unwrap(), invalid.as_bytes());
+
+    let base =
+        String::from_utf8(fixture.run_git(&checkout, &["rev-parse", "trunk"]).stdout).unwrap();
+    fixture.run_git(&checkout, &["branch", "valid"]);
+    commit_empty(&fixture, &checkout, "advance trunk");
+    fs::write(
+        &metadata,
+        format!("{invalid}refs/heads/valid\trefs/heads/trunk\t{base}"),
+    )
+    .unwrap();
+
+    let mixed = fixture.run_butter(&checkout, &["ls"]);
+
+    assert!(!mixed.status.success());
+    assert!(String::from_utf8_lossy(&mixed.stderr).contains("stale tracked stacks metadata"));
+    assert_eq!(
+        String::from_utf8_lossy(&mixed.stdout),
+        "◯   topic\n│ ◯ valid (needs restack)\n◉─┘ trunk\n"
+    );
 }
 
 #[test]

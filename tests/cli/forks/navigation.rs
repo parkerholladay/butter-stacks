@@ -16,7 +16,7 @@ fn fork_b_listing_joins_sorted_children_and_uses_independent_cutoffs() {
 
     assert_eq!(
         compact,
-        "◉   mobile\n│ ◯ ui\n│ ◯ web\n◯─┘ api\n│ ◯ docs\n◯─┘ trunk\n"
+        "◉   mobile\n│ ◯ ui\n│ ◯ web (needs restack)\n◯─┘ api\n│ ◯ docs\n◯─┘ trunk\n"
     );
     let subjects: Vec<_> = long
         .lines()
