@@ -719,6 +719,14 @@ pub(super) struct CheckoutPreview {
 }
 
 impl CheckoutPreview {
+    pub(super) fn check_index(
+        common: &Path,
+        head: &str,
+        warnings: crate::terminal::Color,
+    ) -> CliResult<()> {
+        Self::new(&snapshot_index()?, common, head, warnings).map(drop)
+    }
+
     pub(super) fn scratch_dir(&self) -> &Path {
         self.repo.dir()
     }

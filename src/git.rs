@@ -15,6 +15,32 @@ pub(super) struct BranchTip {
     pub(super) oid: String,
 }
 
+pub(super) fn delete_branch(removed: &BranchTip, survivor: &BranchTip) -> CliResult<()> {
+    // A bare verify of the checked-out ref can log a spurious HEAD transition to zero.
+    // A same-OID update locks and checks the survivor without breaking the reflog.
+    let mut child = git_command(None, &["update-ref", "--no-deref", "--stdin"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .map_err(|e| failure("cannot start branch deletion").detail(e))?;
+    let written = writeln!(
+        child.stdin.take().unwrap(),
+        "update {} {} {}\ndelete {} {}",
+        survivor.reference,
+        survivor.oid,
+        survivor.oid,
+        removed.reference,
+        removed.oid
+    );
+    let status = child
+        .wait()
+        .map_err(|e| failure("cannot confirm branch deletion").detail(e))?;
+    if !status.success() || written.is_err() {
+        let name = removed.reference.strip_prefix("refs/heads/").unwrap();
+        return Err(failure(format!("could not delete {name}")).inspect("git branch -vv"));
+    }
+    Ok(())
+}
+
 pub(super) struct RefTransition<'a> {
     branch: &'a str,
     old: &'a str,

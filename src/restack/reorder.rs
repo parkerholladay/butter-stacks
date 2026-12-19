@@ -52,17 +52,24 @@ fn edit(view: &CheckoutPreview, original: &[&str], trunk: &str) -> Result<Vec<St
 }
 
 pub(super) fn check_reserved_branches(common: &std::path::Path, chain: &[&Edge]) -> Result<()> {
-    let moved: std::collections::HashSet<_> =
-        chain.iter().map(|edge| edge.child.as_bytes()).collect();
+    check_reserved_names(common, chain.iter().map(|edge| edge.child.as_str()))
+}
+
+pub(super) fn check_reserved_names<'a>(
+    common: &std::path::Path,
+    names: impl IntoIterator<Item = &'a str>,
+) -> Result<()> {
+    let names: Vec<_> = names.into_iter().collect();
+    let moved: std::collections::HashSet<_> = names.iter().map(|name| name.as_bytes()).collect();
     // Worktree porcelain reports a detached HEAD while Git still owns the branch.
     for dir in crate::untrack::worktree_dirs(common)? {
         let bisect = dir.join("BISECT_START");
         if bisect.try_exists().map_err(|e| e.to_string())? {
             let start =
                 fs::read(bisect).map_err(|e| failure("cannot verify worktree bisect").detail(e))?;
-            if chain
+            if names
                 .iter()
-                .any(|edge| short(&edge.child).as_bytes() == start.trim_ascii_end())
+                .any(|name| short(name).as_bytes() == start.trim_ascii_end())
             {
                 return Err(warning("a worktree has a bisect in progress")
                     .inspect("git worktree list")

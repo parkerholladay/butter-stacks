@@ -32,6 +32,8 @@ mod help;
 mod modify;
 #[path = "cli/move.rs"]
 mod move_branch;
+#[path = "cli/pop.rs"]
+mod pop;
 #[cfg(unix)]
 #[path = "cli/reorder.rs"]
 mod reorder;

@@ -41,6 +41,7 @@ From `web`, these commands have different scopes:
 | `bs submit` | `api`, `web` |
 | `bs submit --stack` | `api`, `web`, `ui` |
 | `bs modify` | Commit on `web`, then replay `ui` |
+| `bs pop` | Refuse because `web` has a child; from `ui`, return to `web` with the layer staged |
 | `bs fold` | Combine `web` and `api`, then restack both `ui` and `mobile` |
 | `bs squash` | Replace `web`'s own commits with one, then replay only `ui` |
 | `bs move main` | Move `web` onto `main`, then replay `ui` onto `web` |
@@ -557,6 +558,38 @@ branch with descendants it stops before replay rather than stashing your
 edits. Commit or stash them and preview `bs restack --dry-run` before
 running `bs restack`: it also includes the path to the current branch.
 For a rebase conflict, use `bs continue` or `bs abort` as described below.
+
+### `pop`
+
+`bs pop [--dry-run]`
+
+Remove the current tracked leaf and return to its saved parent, which can
+be trunk. For example, from `ui`, `bs pop` points HEAD at `web`, removes
+tracking for `ui`, then deletes the local `ui` branch. It doesn't move
+`web`, remove branch configuration, contact a remote or change any PR.
+
+| Option | Purpose | Default |
+| --- | --- | --- |
+| `--dry-run` | Preview the switch, tracking removal and deletion without writing | Perform the pop |
+| `-h`, `--help` | Show usage instead of popping | Off |
+
+The index and files stay intact. `git diff --cached` now compares the same
+index to `web`, so it shows the net effect of **all** `ui` commits plus
+your existing staged edits. Unstaged edits and untracked files stay put.
+An empty leaf works too.
+
+Finish any Git operation and resolve unmerged entries first. Neither
+branch may be in use in another worktree. Even missing children count
+until you remove their tracking. If the parent moved from the saved
+cutoff, run `bs restack` first.
+
+To recover the branch, find its old tip with `git reflog show HEAD` and
+run `git branch ui <old-tip>`. This does not restore tracking. If reflog
+recovery is uncertain, `bs pop` warns even with `--quiet` and proceeds
+without prompting. Save the printed command and recreate the branch
+before Git prunes unreachable commits. If a step fails, check `git status`,
+`git branch -vv` and `bs ls --long` before doing anything else: you may
+already be on the parent, with `ui` still present but no longer tracked.
 
 ### `fold`
 

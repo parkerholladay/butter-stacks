@@ -24,6 +24,7 @@ Explore
 
 Update and publish
   bs modify                    Amend this branch and restack its descendants
+  bs pop                       Remove this tip and keep its work staged
   bs fold                      Join this branch to its parent, keeping commits
   bs squash                    Combine this branch's own commits into one
   bs move [<destination>]      Move a branch and its descendants
@@ -256,6 +257,20 @@ Commit or stash the edits before running bs restack (which includes ancestors).
 For rebase conflicts, resolve and stage, then use bs continue, or use
 bs abort to cancel only the current rebase.",
                 examples: "bs modify --dry-run\n  bs modify -n\n  bs modify -cam \"Add validation\"",
+            },
+            Command {
+                name: "pop",
+                arguments: &["[--dry-run]"],
+                purpose: "Remove the current tracked leaf and return to its parent.",
+                details: "Keep the index and files intact. The entire layer becomes staged
+relative to the unchanged parent, including any existing staged edits.
+The parent can be trunk. If it moved, run bs restack first.
+
+  --dry-run   Preview the switch, tracking removal and local deletion.
+
+Remote branches and PRs stay unchanged. If HEAD reflog recovery is
+uncertain, a warning shows how to recreate the branch before pruning.",
+                examples: "bs pop --dry-run\n  bs pop",
             },
             Command {
                 name: "fold",
@@ -534,7 +549,7 @@ pub(super) fn render(args: &[String]) -> CliResult<Option<String>> {
 mod tests {
     use super::render;
 
-    const TOPICS: [&str; 28] = [
+    const TOPICS: [&str; 29] = [
         "init",
         "create",
         "track",
@@ -550,6 +565,7 @@ mod tests {
         "top",
         "bottom",
         "modify",
+        "pop",
         "fold",
         "squash",
         "move",

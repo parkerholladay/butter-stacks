@@ -314,8 +314,8 @@ fn options_for_command(previous: &[String]) -> Option<Vec<&'static str>> {
             None => vec!["-b", "--branch"],
             Some(_) => vec![],
         },
-        "reorder" if args.is_empty() => vec!["--dry-run"],
-        "reorder" if args == ["--dry-run"] => vec![],
+        "pop" | "reorder" if args.is_empty() => vec!["--dry-run"],
+        "pop" | "reorder" if args == ["--dry-run"] => vec![],
         "fold" | "squash" => get_combine_options(command, args)?,
         "move" => {
             let options = move_branch::parse_args(args).ok()?;
@@ -788,7 +788,7 @@ mod tests {
 
     #[test]
     fn distinguishes_command_and_help_topic_choices() {
-        let topics = "init create track untrack ls trunk parent children info switch up down top bottom modify fold squash move reorder restack sync continue abort submit upgrade uninstall completion help";
+        let topics = "init create track untrack ls trunk parent children info switch up down top bottom modify pop fold squash move reorder restack sync continue abort submit upgrade uninstall completion help";
         for (input, suffix) in [
             ("", "--help -h --version -V"),
             ("help", "--all all -h --help"),
