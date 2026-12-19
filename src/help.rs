@@ -299,6 +299,8 @@ From trunk only, --stack is required to select a stack root.
             details: "By default, publish the path through the current tracked branch.
 Authenticate the GitHub CLI (gh) first. bs uses trunk's upstream.
 The remote defaults to origin and the base branch to trunk's local name.
+Each push uses --set-upstream to set or replace the branch's upstream,
+even when up to date. Pushes and tracking changes survive later failures.
 
   --stack    Include descendants of the current branch.
   --dry-run  Preview with authenticated reads, without pushing or writing.",

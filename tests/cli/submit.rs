@@ -67,6 +67,58 @@ fn state(f: &Fixture) -> Value {
     serde_json::from_slice(&fs::read(f.root.join("state")).unwrap()).unwrap()
 }
 
+fn cache_path(f: &Fixture) -> PathBuf {
+    f.root.join("repo/.git/butter-stacks-remote")
+}
+
+fn cache(f: &Fixture) -> Value {
+    serde_json::from_slice(&fs::read(cache_path(f)).unwrap()).unwrap()
+}
+
+fn assert_tracking(f: &Fixture, branch: &str, remote: &str, target: &str) {
+    assert_eq!(
+        git(f, &["config", &format!("branch.{branch}.remote")]),
+        remote
+    );
+    assert_eq!(
+        git(f, &["config", &format!("branch.{branch}.merge")]),
+        format!("refs/heads/{target}")
+    );
+    assert_eq!(
+        git(
+            f,
+            &[
+                "rev-parse",
+                "--symbolic-full-name",
+                &format!("{branch}@{{upstream}}")
+            ]
+        ),
+        format!("refs/remotes/{remote}/{target}")
+    );
+}
+
+fn snapshot_preview(f: &Fixture) -> Value {
+    let files = [
+        "b",
+        ".git/config",
+        ".git/index",
+        ".git/HEAD",
+        ".git/butter-stacks",
+        ".git/butter-stacks-remote",
+        ".git/butter-stacks-remote.lock",
+        "../state",
+    ]
+    .map(|name| {
+        let path = f.root.join("repo").join(name);
+        (path.exists(), fs::read(path).ok())
+    });
+    json!([
+        files,
+        git(f, &["show-ref"]),
+        git(f, &["--git-dir=../remote", "show-ref"])
+    ])
+}
+
 fn calls(f: &Fixture) -> String {
     let path = f.root.join("calls");
     let log = fs::read_to_string(&path).unwrap();
@@ -152,6 +204,140 @@ fn submit_output(f: &Fixture, width: Option<u16>, term: &str, args: &[&str]) -> 
 }
 
 #[test]
+fn does_not_write_cache_until_a_push_succeeds() {
+    let f = setup();
+    git(&f, &["push", "../remote", "other:refs/heads/a"]);
+    git(&f, &["branch", "-u", "origin/trunk", "a"]);
+    calls(&f);
+
+    let error = run(&f, &["submit"], false);
+
+    assert!(error.contains("push of a stopped"), "{error}");
+    assert!(!cache_path(&f).exists());
+    assert!(!calls(&f).contains("%(upstream:remoteref)"));
+    assert_tracking(&f, "a", "origin", "trunk");
+}
+
+#[test]
+fn shares_observations_across_worktrees_and_remote_renames_not_repositories() {
+    let f = setup();
+    run(&f, &["submit"], true);
+    let saved = cache(&f);
+    git(&f, &["remote", "rename", "origin", "source"]);
+    git(&f, &["branch", "-u", "source/trunk", "trunk"]);
+    git(&f, &["branch", "-u", "source/trunk", "a"]);
+    git(&f, &["worktree", "add", "../linked", "a"]);
+    let mut data = state(&f);
+    data["prs"][0]["title"] = json!("Edited title");
+    data["prs"][0]["draft"] = json!(true);
+    save(&f, &data);
+
+    let out = f.run_butter(&f.root.join("linked"), &["submit"]);
+
+    assert!(out.status.success(), "{out:?}");
+    assert_tracking(&f, "a", "source", "a");
+    let mut changed = cache(&f);
+    assert_eq!(changed["remote"], "source");
+    assert_eq!(
+        changed["branches"]["refs/heads/b"],
+        saved["branches"]["refs/heads/b"]
+    );
+    let pr = &changed["branches"]["refs/heads/a"]["pr"];
+    assert_eq!(pr["title"], "Edited title");
+    assert_eq!(pr["draft"], true);
+
+    changed["repository"] = json!("github.com/another/project");
+    fs::write(cache_path(&f), changed.to_string()).unwrap();
+    let out = f.run_butter(&f.root.join("linked"), &["submit"]);
+
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(cache(&f)["branches"].as_object().unwrap().len(), 1);
+    assert_eq!(cache(&f)["repository"], "github.com/team/example");
+}
+
+#[test]
+fn records_only_the_push_on_create_failure_then_recovers_without_a_fetch_mapping() {
+    let f = setup();
+    let mut data = state(&f);
+    data["fail"] = json!("POST repos/team/example/pulls");
+    save(&f, &data);
+    fs::write(cache_path(&f), "{broken").unwrap();
+
+    let error = run(&f, &["submit"], false);
+
+    assert!(error.contains("pushed a; creating PR"));
+    assert_tracking(&f, "a", "origin", "a");
+    let branches = &cache(&f)["branches"];
+    assert_eq!(branches.as_object().unwrap().len(), 1);
+    assert_eq!(
+        branches["refs/heads/a"]["head_sha"],
+        git(&f, &["rev-parse", "origin/a"])
+    );
+    assert_eq!(branches["refs/heads/a"]["pr"], Value::Null);
+
+    data["fail"] = Value::Null;
+    save(&f, &data);
+    git(
+        &f,
+        &[
+            "config",
+            "remote.origin.fetch",
+            "+refs/heads/trunk:refs/remotes/origin/trunk",
+        ],
+    );
+    run(&f, &["submit"], true);
+
+    let row = &cache(&f)["branches"]["refs/heads/a"];
+    assert_eq!(row["pr"]["number"], 1);
+    assert_eq!(row["head_sha"], Value::Null);
+}
+
+#[test]
+fn warns_once_without_overwriting_unavailable_cache_or_masking_publication_failure() {
+    let f = setup();
+    let path = cache_path(&f);
+    let lock = path.with_extension("lock");
+    fs::write(&lock, "owned").unwrap();
+    let mut data = state(&f);
+    data["fail"] = json!("POST repos/team/example/pulls");
+    save(&f, &data);
+
+    let error = run(&f, &["submit", "-q"], false);
+
+    assert_eq!(error.matches("remote cache").count(), 1, "{error}");
+    assert!(!error.contains("butter-stacks-remote"), "{error}");
+    assert!(error.contains("pushed a; creating PR") && error.contains("rerun"));
+    assert_eq!(fs::read_to_string(&lock).unwrap(), "owned");
+    assert!(!path.exists());
+    fs::remove_file(&lock).unwrap();
+    data["fail"] = Value::Null;
+    save(&f, &data);
+    fs::write(&path, r#"{"version":2}"#).unwrap();
+
+    let out = f.run_butter(&f.root.join("repo"), &["submit", "-q"]);
+
+    assert!(out.status.success() && out.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8(out.stderr)
+            .unwrap()
+            .matches("remote cache")
+            .count(),
+        1
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), r#"{"version":2}"#);
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+
+    let warning = run(&f, &["submit", "-q"], true);
+
+    assert_eq!(warning.matches("remote cache").count(), 1);
+    assert!(path.is_dir() && !lock.exists());
+    calls(&f);
+    run(&f, &["ls"], true);
+    assert!(!calls(&f).contains("GET "));
+}
+
+#[test]
 fn global_options_keep_plain_progress_through_comment_failure_and_silence_retries() {
     let f = setup();
     let mut data = state(&f);
@@ -234,7 +420,7 @@ fn color_links_only_known_numbers_and_fits_terminal_cells() {
 
     assert_eq!(
         new,
-        "\x1b[1mDry run (no writes)\x1b[0m: push to origin\n界e\u{301}-middle-end: (created)\n"
+        "\x1b[1mDry run (no writes)\x1b[0m: push to origin, set upstream and cache PRs\n界e\u{301}-middle-end: (created)\n"
     );
     assert_eq!(published, format!("界e\u{301}…end: {link} (created)\n"));
     assert_eq!(
@@ -259,7 +445,7 @@ fn keeps_plain_terminal_numbers_and_unabridged_pipes_even_when_forced() {
     );
     assert_eq!(
         preview,
-        "Dry run (no writes): push to origin\na: #1 (up to date)\n"
+        "Dry run (no writes): push to origin, set upstream and cache PRs\na: #1 (up to date)\n"
     );
     assert_eq!(super::strip_color(&unknown), preview);
     assert_eq!(tiny, "…: #1 (up to date)\n");
@@ -281,6 +467,10 @@ fn fork_d_publishes_both_arms_from_root_and_protects_tree_comments() {
     let prs = data["prs"].as_array().unwrap();
 
     assert_eq!(prs.len(), 4);
+    for branch in ["a", "arm", "b", "c"] {
+        assert_tracking(&f, branch, "origin", branch);
+    }
+    assert_tracking(&f, "trunk", "origin", "main");
     for (pr, (head, base)) in prs
         .iter()
         .zip([("a", "main"), ("arm", "a"), ("b", "a"), ("c", "b")])
@@ -317,6 +507,8 @@ fn fork_d_reads_sibling_context_without_publishing_it_from_an_arm() {
     git(&f, &["switch", "arm"]);
     run(&f, &["submit"], true);
     git(&f, &["commit", "--allow-empty", "-m", "unpublished"]);
+    git(&f, &["branch", "-u", "origin/trunk", "arm"]);
+    let sibling = cache(&f)["branches"]["refs/heads/arm"].clone();
     git(&f, &["switch", "b"]);
     let mut before = state(&f);
     before["prs"][1]["base"]["ref"] = json!("trunk");
@@ -328,7 +520,7 @@ fn fork_d_reads_sibling_context_without_publishing_it_from_an_arm() {
 
     assert_eq!(
         preview,
-        "Dry run (no writes): push to origin\na: #1 (up to date)\nb: (created)\nc: (created)\n"
+        "Dry run (no writes): push to origin, set upstream and cache PRs\na: #1 (up to date)\nb: (created)\nc: (created)\n"
     );
     assert!(log.lines().any(|line| {
         line.starts_with("GET repos/team/example/pulls ") && line.contains(r#""head":"team:arm""#)
@@ -348,6 +540,8 @@ fn fork_d_reads_sibling_context_without_publishing_it_from_an_arm() {
     let log = calls(&f);
 
     assert_eq!(data["prs"][3]["head"]["ref"], "c");
+    assert_tracking(&f, "arm", "origin", "trunk");
+    assert_eq!(cache(&f)["branches"]["refs/heads/arm"], sibling);
     assert_eq!(data["prs"][1], before["prs"][1]);
     assert_eq!(data["comments"][1], before["comments"][1]);
     assert!(
@@ -371,20 +565,27 @@ fn previews_then_publishes_only_through_current_without_touching_local_work() {
     fs::write(f.root.join("repo/b"), "staged").unwrap();
     git(&f, &["add", "b"]);
     fs::write(f.root.join("repo/b"), "unstaged").unwrap();
+    git(&f, &["remote", "add", "fork", "../remote"]);
+    git(&f, &["fetch", "fork"]);
+    for branch in ["a", "other"] {
+        git(&f, &["branch", "-u", "fork/trunk", branch]);
+    }
+    calls(&f);
     let snapshot = || {
         ["b", ".git/index", ".git/HEAD", ".git/butter-stacks"]
             .map(|p| fs::read(f.root.join("repo").join(p)).unwrap())
     };
     let before = snapshot();
-    let refs = git(&f, &["show-ref"]);
+    let preview_before = snapshot_preview(&f);
     let initial = state(&f);
+    calls(&f);
 
     let preview = run(&f, &["submit", "--dry-run"], true);
     let log = calls(&f);
 
     assert_eq!(
         preview,
-        "Dry run (no writes): push to origin\na: (created)\nb: (created)\n"
+        "Dry run (no writes): push to origin, set upstream and cache PRs\na: (created)\nb: (created)\n"
     );
     assert!(!log.lines().any(|l| {
         ["POST", "PATCH", "git push", "git fetch"]
@@ -394,7 +595,9 @@ fn previews_then_publishes_only_through_current_without_touching_local_work() {
     assert!(log.contains("GET repos/team/example/pulls"));
     assert_eq!(state(&f), initial);
     assert_eq!(snapshot(), before);
-    assert_eq!(git(&f, &["show-ref"]), refs);
+    assert_eq!(snapshot_preview(&f), preview_before);
+    let preview_calls = log;
+    calls(&f);
 
     let output = run(&f, &["submit"], true);
     let data = state(&f);
@@ -408,6 +611,50 @@ fn previews_then_publishes_only_through_current_without_touching_local_work() {
     assert!(!log.contains("git fetch"));
     assert!(log.contains("--force-if-includes") && log.contains("--force-with-lease=refs/heads/a"));
     assert_eq!(snapshot(), before);
+    assert_tracking(&f, "a", "origin", "a");
+    assert_tracking(&f, "b", "origin", "b");
+    assert_tracking(&f, "other", "fork", "trunk");
+    assert_eq!(
+        git(
+            &f,
+            &[
+                "for-each-ref",
+                "--format=%(upstream)",
+                "refs/heads/c",
+                "refs/heads/trunk"
+            ]
+        ),
+        ""
+    );
+    assert_eq!(log.matches("GET ").count(), 6);
+    assert_eq!(log.matches("POST ").count(), 4);
+    assert_eq!(log.matches("%(upstream:remoteref)").count(), 1);
+    let git_reads = |log: &str| {
+        log.lines()
+            .filter(|line| {
+                line.starts_with("git ")
+                    && !line.starts_with("git push ")
+                    && !line.starts_with("git --git-dir=../remote ")
+            })
+            .count()
+    };
+    assert_eq!(git_reads(&log), git_reads(&preview_calls) + 1, "{log}");
+    let saved = cache(&f);
+    assert_eq!(saved["version"], 1);
+    assert_eq!(saved["repository"], "github.com/team/example");
+    assert_eq!(saved["remote"], "origin");
+    assert_eq!(saved["branches"].as_object().unwrap().len(), 2);
+    let row = &saved["branches"]["refs/heads/a"];
+    assert!(row["observed_at"].as_u64().unwrap() > 0);
+    assert_eq!(
+        row["head_sha"],
+        git(&f, &["--git-dir=../remote", "rev-parse", "a"])
+    );
+    assert_eq!(
+        row["pr"],
+        json!({"number":1,"base":"trunk","title":"Add a","draft":false,"state":"open"})
+    );
+    assert!(!saved.to_string().contains("human description"));
     assert_eq!(
         git(
             &f,
@@ -513,6 +760,8 @@ fn retries_partial_publication_retargets_expands_and_keeps_open_descendants() {
 
     assert!(error.contains("b: https://github.com/team/example/pull/2 (created)"));
     assert!(error.contains("writing comment for #2") && error.contains("bs submit"));
+    assert_eq!(cache(&f)["branches"]["refs/heads/b"]["pr"]["number"], 2);
+    assert_tracking(&f, "b", "origin", "b");
     let mut data = state(&f);
     assert_eq!(data["comments"].as_array().unwrap().len(), 1);
     data["fail"] = Value::Null;
@@ -529,7 +778,7 @@ fn retries_partial_publication_retargets_expands_and_keeps_open_descendants() {
 
     assert_eq!(
         preview,
-        "Dry run (no writes): push to origin\na: #1 (up to date)\nb: #2 (retargeted)\nc: (created)\n"
+        "Dry run (no writes): push to origin, set upstream and cache PRs\na: #1 (up to date)\nb: #2 (retargeted)\nc: (created)\n"
     );
     assert!(log.contains("GET repos/team/example/issues/2/comments"));
     assert_eq!(state(&f), data);
@@ -547,6 +796,7 @@ fn retries_partial_publication_retargets_expands_and_keeps_open_descendants() {
         "a: https://github.com/team/example/pull/1 (up to date)\nb: https://github.com/team/example/pull/2 (retargeted)\nc: https://github.com/team/example/pull/3 (created)\n"
     );
     assert_eq!(data["prs"][1]["base"]["ref"], "a");
+    assert_eq!(cache(&f)["branches"]["refs/heads/b"]["pr"]["base"], "a");
     assert_eq!(data["prs"][1]["body"], "human description");
     assert_eq!(data["prs"].as_array().unwrap().len(), 3);
     assert_eq!(data["comments"][1]["body"], "my thoughts");
@@ -611,10 +861,14 @@ fn refuses_edited_foreign_and_duplicate_navigation_comments() {
         save(&f, &data);
 
         if change == "edit" {
+            fs::write(cache_path(&f).with_extension("lock"), "busy").unwrap();
+            let before = snapshot_preview(&f);
             calls(&f);
             let preview = run(&f, &["submit", "--dry-run"], false);
             let log = calls(&f);
 
+            assert_eq!(snapshot_preview(&f), before);
+            fs::remove_file(cache_path(&f).with_extension("lock")).unwrap();
             assert!(
                 preview.contains("conflicting Butter comment on #1"),
                 "{preview}"
@@ -685,11 +939,13 @@ fn uses_configured_upstream_and_rejects_unsafe_targets() {
     let preview = run(&f, &["submit", "--dry-run"], true);
     assert_eq!(
         preview,
-        "Dry run (no writes): push to source\na: (created)\nb: (created)\n"
+        "Dry run (no writes): push to source, set upstream and cache PRs\na: (created)\nb: (created)\n"
     );
     run(&f, &["submit"], true);
 
     assert_eq!(state(&f)["prs"][0]["base"]["ref"], "main");
+    assert_tracking(&f, "a", "source", "a");
+    assert_tracking(&f, "b", "source", "b");
     for (key, value) in [
         ("branch.trunk.merge", "refs/heads/b"),
         ("remote.source.mirror", "true"),
@@ -734,7 +990,7 @@ fn accepts_restack_but_rejects_external_updates_even_after_background_fetch() {
 
     assert_eq!(
         preview,
-        "Dry run (no writes): push to origin\na: #1 (updated)\nb: #2 (updated, retargeted)\n"
+        "Dry run (no writes): push to origin, set upstream and cache PRs\na: #1 (updated)\nb: #2 (updated, retargeted)\n"
     );
     assert_eq!(
         output,
@@ -745,7 +1001,16 @@ fn accepts_restack_but_rejects_external_updates_even_after_background_fetch() {
         git(&f, &["rev-parse", "b"]),
         git(&f, &["rev-parse", "origin/b"])
     );
+    let saved = cache(&f)["branches"]["refs/heads/b"].clone();
+    assert_eq!(
+        saved["head_sha"],
+        git(&f, &["--git-dir=../remote", "rev-parse", "b"])
+    );
+    git(&f, &["branch", "-u", "origin/trunk", "b"]);
     git(&f, &["push", "../remote", "c:refs/heads/b"]);
+    let mut data = state(&f);
+    data["prs"][0]["title"] = json!("Parent before rejected push");
+    save(&f, &data);
     calls(&f);
     for fetched in [false, true] {
         if fetched {
@@ -762,6 +1027,12 @@ fn accepts_restack_but_rejects_external_updates_even_after_background_fetch() {
             "{error}"
         );
         assert!(!calls(&f).contains("git fetch"));
+        assert_tracking(&f, "b", "origin", "trunk");
+        assert_eq!(
+            cache(&f)["branches"]["refs/heads/a"]["pr"]["title"],
+            "Parent before rejected push"
+        );
+        assert_eq!(cache(&f)["branches"]["refs/heads/b"], saved);
         assert_eq!(
             git(&f, &["--git-dir=../remote", "rev-parse", "b"]),
             git(&f, &["rev-parse", "c"])
@@ -792,7 +1063,9 @@ fn color_highlights_only_unknown_heads_and_preserves_external_failure_detail() {
 
     assert_eq!(
         preview,
-        format!("\x1b[1mDry run (no writes)\x1b[0m: push to origin\n{results}")
+        format!(
+            "\x1b[1mDry run (no writes)\x1b[0m: push to origin, set upstream and cache PRs\n{results}"
+        )
     );
     assert_eq!(super::strip_color(&preview), plain);
     assert_eq!(state(&f), data);
@@ -827,10 +1100,16 @@ fn reports_completed_push_but_not_pr_success_when_retarget_fails() {
     assert!(!error.contains("/pull/2"));
     assert!(error.contains("pushed b") && error.contains("retargeting #2 to a"));
     assert!(error.contains("rerun `bs submit`"));
+    assert_eq!(cache(&f)["branches"]["refs/heads/b"]["pr"], Value::Null);
+    assert_tracking(&f, "b", "origin", "b");
 
     let quiet = f.run_butter(&f.root.join("repo"), &["submit", "--quiet"]);
     assert!(!quiet.status.success() && quiet.stdout.is_empty());
     assert_eq!(String::from_utf8(quiet.stderr).unwrap(), error);
+    data["fail"] = Value::Null;
+    save(&f, &data);
+    run(&f, &["submit"], true);
+    assert_eq!(cache(&f)["branches"]["refs/heads/b"]["pr"]["base"], "a");
 }
 
 #[test]
@@ -844,7 +1123,7 @@ fn avoids_claiming_head_changes_without_a_pr_sha() {
 
     assert_eq!(
         preview,
-        "Dry run (no writes): push to origin\na: #1 (head unknown)\nb: #2 (retargeted)\n"
+        "Dry run (no writes): push to origin, set upstream and cache PRs\na: #1 (head unknown)\nb: #2 (retargeted)\n"
     );
     assert_eq!(
         output,
@@ -878,4 +1157,5 @@ fn validates_scope_operations_and_selected_history_before_publication() {
     git(&f, &["branch", "-f", "c", "b"]);
     assert!(run(&f, &["submit", "--stack"], false).contains("empty"));
     assert!(!calls(&f).contains("git push"));
+    assert!(!cache_path(&f).exists());
 }
