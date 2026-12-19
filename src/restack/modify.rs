@@ -7,10 +7,10 @@ use super::{
 use crate::{Invocation, create::CheckoutPreview, failure, warning};
 
 pub(crate) struct ModifyPlan {
-    branch: String,
-    state: StackState,
-    inspection: stack::Inspection,
-    plan: ReplayPlan,
+    pub(super) branch: String,
+    pub(super) state: StackState,
+    pub(super) inspection: stack::Inspection,
+    pub(super) plan: ReplayPlan,
 }
 
 pub(crate) fn plan_modify(branch: &str, tip: &str, commit: bool) -> Result<ModifyPlan> {
@@ -132,7 +132,7 @@ impl Scope<'_> {
 }
 
 impl ModifyPlan {
-    fn prepared(&self) -> StackState {
+    pub(super) fn prepared(&self) -> StackState {
         let mut state = self.state.clone();
         for edge in &mut state.edges {
             if let Some(base) = self.plan.rewrites.get(&edge.child) {
@@ -229,6 +229,14 @@ impl ModifyPlan {
         };
         let tip = validate().map_err(|error| error.text("; no descendant replay started"))?;
         self.inspection.tips.get_mut(&self.branch).unwrap().oid = tip;
+        self.finish_verified(state, invocation)
+    }
+
+    pub(super) fn finish_verified(
+        self,
+        state: StackState,
+        invocation: &mut Invocation,
+    ) -> Result<()> {
         let scope = Scope::descendants(&self.branch);
         let edges = scope.edges(&state);
         if edges.is_empty() {

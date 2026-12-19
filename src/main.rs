@@ -40,6 +40,14 @@ fn dispatch(args: &[String], invocation: &mut Invocation) -> CliResult<()> {
         [command, rest @ ..] if command == "uninstall" => uninstall::run(rest, invocation),
         [command, rest @ ..] if command == "switch" => switch::run(rest, invocation),
         [command, rest @ ..] if command == "move" => restack::move_branch::run(rest, invocation),
+        [command, rest @ ..] if command == "fold" => {
+            git::require_supported_version()?;
+            restack::fold::run(rest, invocation)
+        }
+        [command, rest @ ..] if command == "squash" => {
+            git::require_supported_version()?;
+            restack::squash::run(rest, invocation)
+        }
         [command, rest @ ..] if command == "reorder" => {
             let dry_run = match rest {
                 [] => false,

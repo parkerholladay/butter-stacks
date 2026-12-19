@@ -165,6 +165,33 @@ fn completes_modify_only_with_compatible_remaining_options() {
 }
 
 #[test]
+fn completes_fold_and_squash_without_consuming_globals_as_messages() {
+    let f = Fixture::new();
+
+    let replies = run_completion(
+        &f,
+        &f.root,
+        "
+        tab fold --dry-run --k
+        tab fold -k --k
+        tab fold --keep --d
+        tab squash --dry-run --m
+        tab squash -m --q
+        tab squash --message --quiet fix --d
+        tab squash -m 'Add UI' --d
+        tab squash -n --e
+        tab squash --edit --m
+        tab squash --no-edit --d
+        ",
+    );
+
+    assert_eq!(
+        replies,
+        "[--keep]\n[]\n[--dry-run]\n[--message]\n[]\n[]\n[--dry-run]\n[]\n[]\n[--dry-run]\n"
+    );
+}
+
+#[test]
 fn completes_maintenance_commands_offline_without_versions_or_used_options() {
     let mut f = Fixture::new();
     f.record_curl_calls();
@@ -545,6 +572,8 @@ fn loads_powershell_profile_and_completes_literal_live_refs() {
         Tab 'bs help su'
         Tab 'bs down --h'
         Tab 'bs ls --l'
+        Tab 'bs fold --dry-run --k'
+        Tab 'bs squash -n --d'
         Tab 'bs reorder --d'
         Tab 'bs modify -cam --d'
         Tab 'bs modify -cam fix --d'
@@ -581,7 +610,7 @@ fn loads_powershell_profile_and_completes_literal_live_refs() {
     );
     assert_eq!(
         String::from_utf8(output.stdout).unwrap(),
-        "[--quiet]\n[--no-color]\n[track]\n[--version]\n[]\n[submit]\n[--help]\n[--long]\n[--dry-run]\n[]\n[--dry-run]\n[]\n[]\n[feature/auth]\n[]\n[--dry-run,-q,--quiet,--no-interactive,--no-color,base]\n[--dry-run]\n[--dry-run]\n[base]\n[base]\n[]\n[switch]\n[--stack]\n[base]\n[trunk]\n[]\n[]\n[base]\n[trunk]\n['literal/O''Brien$name']\n[trunk]\n[feature/login]\n"
+        "[--quiet]\n[--no-color]\n[track]\n[--version]\n[]\n[submit]\n[--help]\n[--long]\n[--keep]\n[--dry-run]\n[--dry-run]\n[]\n[--dry-run]\n[]\n[]\n[feature/auth]\n[]\n[--dry-run,-q,--quiet,--no-interactive,--no-color,base]\n[--dry-run]\n[--dry-run]\n[base]\n[base]\n[]\n[switch]\n[--stack]\n[base]\n[trunk]\n[]\n[]\n[base]\n[trunk]\n['literal/O''Brien$name']\n[trunk]\n[feature/login]\n"
     );
 }
 
@@ -703,6 +732,8 @@ fn loads_fish_completions_and_tracks_live_refs() {
         complete -C 'bs help su'
         complete -C 'bs down --h'
         complete -C 'bs ls --l'
+        complete -C 'bs fold --dry-run --k'
+        complete -C 'bs squash -n --d'
         complete -C 'bs reorder --d'
         complete -C 'bs modify -cam --d'
         complete -C 'bs modify -cam fix --d'
@@ -733,7 +764,7 @@ fn loads_fish_completions_and_tracks_live_refs() {
 
     assert_eq!(
         replies,
-        "--quiet\n--no-color\ntrack\n--check\nsubmit\n--help\n--long\n--dry-run\n--dry-run\nfeature/auth\nliteral/$name\n--dry-run\nbase\n--dry-run\n--dry-run\nbase\nbase\nswitch\n--stack\nbase\ntrunk\nbase\ntrunk\nfeature/login\n"
+        "--quiet\n--no-color\ntrack\n--check\nsubmit\n--help\n--long\n--keep\n--dry-run\n--dry-run\n--dry-run\nfeature/auth\nliteral/$name\n--dry-run\nbase\n--dry-run\n--dry-run\nbase\nbase\nswitch\n--stack\nbase\ntrunk\nbase\ntrunk\nfeature/login\n"
     );
 }
 
@@ -743,6 +774,7 @@ fn loads_zsh_completions_and_tracks_live_refs() {
     let fixture = Fixture::new();
     fs::write(fixture.home.join(".zshrc"), r#"
         lines=('bs --q' 'bs -q ls --no-c' 'bs tr' 'bs help su' 'bs down --h' 'bs ls --l' 'bs init missing' 'bs track feature/' 'bs track b' 'bs init literal/'
+               'bs fold --dry-run --k' 'bs squash -n --d'
                'bs upgrade --version 1.2.3 --c' 'bs reorder --d' 'bs modify -cam --d' 'bs modify -cam fix --d' 'bs modify --edit --c'
                'bs track --refresh --d' 'bs track --refresh --dry-run b' 'bs create api --d' 'bs restack --stack base --d' 'bs --quiet sync --dry-run --stack b'
                'bs sw' 'bs switch --s' 'bs switch b' 'bs switch -- t' 'bs switch --stack b' 'bs switch trunk b'
@@ -782,7 +814,7 @@ fn loads_zsh_completions_and_tracks_live_refs() {
     );
     assert_eq!(
         fs::read_to_string(fixture.home.join("replies")).unwrap(),
-        "bs --quiet\nbs -q ls --no-color\nbs track\nbs help submit\nbs down --help\nbs ls --long\nbs init missing\nbs track feature/auth\nbs track b\nbs init literal/\\$name\nbs upgrade --version 1.2.3 --check\nbs reorder --dry-run\nbs modify -cam --d\nbs modify -cam fix --dry-run\nbs modify --edit --c\nbs track --refresh --dry-run\nbs track --refresh --dry-run base\nbs create api --dry-run\nbs restack --stack base --dry-run\nbs --quiet sync --dry-run --stack base\nbs switch\nbs switch --stack\nbs switch base\nbs switch -- trunk\nbs switch --stack b\nbs switch trunk b\nbs move -s base\nbs move --source base trunk\nbs untrack base\nbs untrack --missing b\nbs init feature/login\n"
+        "bs --quiet\nbs -q ls --no-color\nbs track\nbs help submit\nbs down --help\nbs ls --long\nbs init missing\nbs track feature/auth\nbs track b\nbs init literal/\\$name\nbs fold --dry-run --keep\nbs squash -n --dry-run\nbs upgrade --version 1.2.3 --check\nbs reorder --dry-run\nbs modify -cam --d\nbs modify -cam fix --dry-run\nbs modify --edit --c\nbs track --refresh --dry-run\nbs track --refresh --dry-run base\nbs create api --dry-run\nbs restack --stack base --dry-run\nbs --quiet sync --dry-run --stack base\nbs switch\nbs switch --stack\nbs switch base\nbs switch -- trunk\nbs switch --stack b\nbs switch trunk b\nbs move -s base\nbs move --source base trunk\nbs untrack base\nbs untrack --missing b\nbs init feature/login\n"
     );
 }
 

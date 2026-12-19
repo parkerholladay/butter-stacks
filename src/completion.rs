@@ -311,6 +311,7 @@ fn options_for_command(previous: &[String]) -> Option<Vec<&'static str>> {
         "ls" if crate::list::parse_args(args).is_ok() => vec![],
         "reorder" if args.is_empty() => vec!["--dry-run"],
         "reorder" if args == ["--dry-run"] => vec![],
+        "fold" | "squash" => get_combine_options(command, args)?,
         "move" => {
             let options = move_branch::parse_args(args).ok()?;
             let mut flags = Vec::new();
@@ -417,6 +418,32 @@ fn options_for_command(previous: &[String]) -> Option<Vec<&'static str>> {
         flags.extend(help::ALIASES);
     }
     Some(flags)
+}
+
+fn get_combine_options(command: &str, args: &[String]) -> Option<Vec<&'static str>> {
+    let mut choices = if command == "fold" {
+        vec!["-k", "--keep"]
+    } else {
+        vec!["-m", "--message", "-n", "--no-edit", "--edit"]
+    };
+    let mut has_preview = false;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        if arg == "--dry-run" && !has_preview {
+            has_preview = true;
+        } else if choices.contains(&arg.as_str()) {
+            if matches!(arg.as_str(), "-m" | "--message") {
+                args.next().filter(|value| !value.starts_with('-'))?;
+            }
+            choices.clear();
+        } else {
+            return None;
+        }
+    }
+    if !has_preview {
+        choices.push("--dry-run");
+    }
+    Some(choices)
 }
 
 fn branches(previous: &[String]) -> CliResult<Vec<String>> {
@@ -616,6 +643,15 @@ mod tests {
             "create api -um",
             "modify -cam",
             "modify --message",
+            "squash -m",
+            "squash --message",
+            "squash -mtext",
+            "squash -n --edit",
+            "squash -m text --no-edit",
+            "squash --dry-run --dry-run",
+            "fold -k --keep",
+            "fold -kk",
+            "fold --dry-run --dry-run",
             "move -s",
             "move --source",
             "track --parent",
@@ -656,6 +692,8 @@ mod tests {
             "move api -s web --dry-run",
             "create api -am message --dry-run",
             "modify -ucm message --dry-run",
+            "fold --dry-run -k",
+            "squash --message help --dry-run",
             "sync --stack api --dry-run",
             "restack --dry-run --stack api",
             "top --stack api",
@@ -682,6 +720,9 @@ mod tests {
             ("create --dry-run", "-m -a --all -u --update --"),
             ("modify -ucm help", "--dry-run"),
             ("modify -an", "--dry-run"),
+            ("fold --dry-run", "-k --keep"),
+            ("squash --dry-run", "-m --message -n --no-edit --edit"),
+            ("squash --edit", "--dry-run"),
             ("modify --edit", "-a --all -u --update --dry-run"),
             (
                 "modify --commit",
@@ -731,7 +772,7 @@ mod tests {
 
     #[test]
     fn distinguishes_command_and_help_topic_choices() {
-        let topics = "init create track untrack ls switch up down top bottom modify move reorder restack sync continue abort submit upgrade uninstall completion help";
+        let topics = "init create track untrack ls switch up down top bottom modify fold squash move reorder restack sync continue abort submit upgrade uninstall completion help";
         for (input, suffix) in [
             ("", "--help -h --version -V"),
             ("help", "--all all -h --help"),

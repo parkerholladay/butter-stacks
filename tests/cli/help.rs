@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) const COMMANDS: [&str; 22] = [
+pub(super) const COMMANDS: [&str; 24] = [
     "init",
     "create",
     "track",
@@ -12,6 +12,8 @@ pub(super) const COMMANDS: [&str; 22] = [
     "top",
     "bottom",
     "modify",
+    "fold",
+    "squash",
     "move",
     "reorder",
     "restack",
@@ -140,6 +142,32 @@ fn modify_help_explains_commit_and_replay_choices() {
 }
 
 #[test]
+fn distinguishes_combining_branches_from_combining_commits() {
+    let f = Fixture::new();
+
+    let fold = get_help(&f, &["help", "fold"]);
+    let squash = get_help(&f, &["help", "squash"]);
+
+    for text in ["--keep", "parent", "preserve", "trunk"] {
+        assert!(fold.contains(text), "{text}: {fold}");
+    }
+    for text in [
+        "oldest",
+        "--message",
+        "--no-edit",
+        "--edit",
+        "non-interactive",
+    ] {
+        assert!(squash.contains(text), "{text}: {squash}");
+    }
+    for page in [fold, squash] {
+        for text in ["descendants", "bs continue", "bs abort"] {
+            assert!(page.contains(text), "{text}: {page}");
+        }
+    }
+}
+
+#[test]
 fn distinguishes_the_quick_reference_from_the_full_index() {
     let f = Fixture::new();
 
@@ -181,6 +209,8 @@ fn distinguishes_the_quick_reference_from_the_full_index() {
         "up",
         "down",
         "bs modify",
+        "bs fold",
+        "bs squash",
         "bs move [<destination>]",
         "bs reorder",
         "restack",
@@ -261,6 +291,8 @@ fn lists_preview_only_on_supported_command_forms() {
                 | "track"
                 | "untrack"
                 | "modify"
+                | "fold"
+                | "squash"
                 | "move"
                 | "reorder"
                 | "restack"

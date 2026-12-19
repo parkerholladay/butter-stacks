@@ -41,6 +41,8 @@ From `web`, these commands have different scopes:
 | `bs submit` | `api`, `web` |
 | `bs submit --stack` | `api`, `web`, `ui` |
 | `bs modify` | Commit on `web`, then replay `ui` |
+| `bs fold` | Combine `web` and `api`, then restack both `ui` and `mobile` |
+| `bs squash` | Replace `web`'s own commits with one, then replay only `ui` |
 | `bs move main` | Move `web` onto `main`, then replay `ui` onto `web` |
 | `bs reorder` | Edit `api` and `web`; replay the stack including `mobile` and `ui` |
 | `bs restack` | `api`, `web`, `ui` |
@@ -511,6 +513,64 @@ edits. Commit or stash them and preview `bs restack --dry-run` before
 running `bs restack`: it also includes the path to the current branch.
 For a rebase conflict, use `bs continue` or `bs abort` as described below.
 
+### `fold`
+
+`bs fold [-k|--keep] [--dry-run]`
+
+Combine the current tracked branch with its parent **without rewriting
+their commits**. The parent must be a tracked branch, not trunk, and its
+tip must match the current branch's replay cutoff. If the parent moved,
+restack first.
+
+| Option | Purpose | Default |
+| --- | --- | --- |
+| `-k`, `--keep` | Keep the current name and delete the local parent branch | Advance the parent to the current tip and delete the current local branch |
+| `--dry-run` | Preview the surviving name, local deletion and replays without writing | Perform the fold |
+| `-h`, `--help` | Show usage instead of folding | Off |
+
+From `web`, `bs fold` leaves you on `api`. To stay on `web` and remove
+`api` instead, preview with `bs fold --keep --dry-run`, then run
+`bs fold --keep`. Either way, `ui` and `mobile` become children of the
+surviving branch. Both arms are restacked. Remote branches and PRs stay
+unchanged.
+
+`bs fold` leaves the deleted branch's Git configuration in place. If you
+reuse its name, check the upstream before pushing: Git may still use the
+old one.
+
+Git replacement refs or a nonempty legacy graft file can hide the true
+commit ancestry. If either is present, `bs fold` refuses to run, even
+with `--dry-run`.
+
+### `squash`
+
+`bs squash [-m|--message <message> | -n|--no-edit | --edit] [--dry-run]`
+
+Replace two or more linear commits belonging to the current tracked branch
+with one commit on its replay cutoff. Keep the oldest commit's author and
+the final tree. From `web`, this restacks `ui` and returns to `web` without
+changing `api`, `mobile`, remote branches or PRs.
+
+Git replacement refs or a nonempty legacy graft file can hide the true
+commit ancestry. If either is present, `bs squash` refuses to run, even
+with `--dry-run`.
+
+| Option | Purpose | Default |
+| --- | --- | --- |
+| `-m`, `--message <message>` | Supply a new message as a separate argument | Edit the oldest message interactively |
+| `-n`, `--no-edit` | Reuse the oldest commit's message unchanged | Off |
+| `--edit` | Open Git's editor with the oldest message | On interactively unless `-m` or `-n` is given |
+| `--dry-run` | Preview the squash and replays without writing, running hooks or opening the editor | Perform the squash |
+| `-h`, `--help` | Show usage instead of squashing | Off |
+
+Choose at most one message option. Non-interactive execution requires
+`-m` or `-n`; previews need neither.
+
+```sh
+bs squash --dry-run
+bs squash -m "Add web interface"
+```
+
 ### `move`
 
 `bs move [<destination>] [-s|--source <branch>] [--dry-run]`
@@ -586,9 +646,10 @@ pushing. Run from a fork to include all its arms.
 | `--dry-run` | Show replay order, commit ranges, target parents and cutoff updates without changing the checkout or tracking | Apply the restack |
 | `-h`, `--help` | Show usage instead of rebasing | Off |
 
-Before `move`, `reorder`, `restack` or `sync`, finish any Git operation and commit or stash
-tracked changes. Move aside files that would be overwritten. Ranges to be
-replayed must be linear. A preview shows the effective `cutoff..tip` for
+Before `fold`, `squash`, `move`, `reorder`, `restack` or `sync`, finish any
+Git operation and commit or stash tracked changes. Move aside files that
+would be overwritten. Replay ranges must be linear.
+A preview shows the effective `cutoff..tip` for
 each replay. It can't predict new commit IDs or guarantee that checkouts
 and rebases will succeed.
 
@@ -602,9 +663,10 @@ bs restack --stack api
 
 `bs continue`
 
-Resume a rebase paused by `modify`, `move`, `reorder`, `restack` or `sync`. Resolve conflicts and stage
-the resolutions first. Repeat for any further conflicts as `bs continue`
-works through the remaining layers.
+Resume a rebase paused by `modify`, `fold`, `squash`, `move`, `reorder`,
+`restack` or `sync`. Resolve conflicts and stage the resolutions first.
+Repeat for any further conflicts as `bs continue` works through the
+remaining layers.
 
 | Option | Purpose | Default |
 | --- | --- | --- |
@@ -622,9 +684,9 @@ bs continue
 `bs abort`
 
 Cancel **only the current rebase** and return to the starting branch.
-Completed layers stay restacked. This does not undo the commit made by
-`modify`, links saved by `move` or `reorder`, trunk updates or tracking changes made by `sync`. Save unrelated
-edits before aborting.
+Completed layers stay restacked. This does not undo a fold, a commit made
+by `modify` or `squash`, links saved by `move` or `reorder`, or trunk updates
+or tracking changes made by `sync`. Save unrelated edits before aborting.
 
 | Option | Purpose | Default |
 | --- | --- | --- |

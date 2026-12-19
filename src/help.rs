@@ -21,6 +21,8 @@ Explore
 
 Update and publish
   bs modify                    Amend this branch and restack its descendants
+  bs fold                      Join this branch to its parent, keeping commits
+  bs squash                    Combine this branch's own commits into one
   bs move [<destination>]      Move a branch and its descendants
   bs reorder                   Edit the order from trunk to this branch
   bs restack                   Rebase branches onto their parents
@@ -210,6 +212,40 @@ bs abort to cancel only the current rebase.",
                 examples: "bs modify --dry-run\n  bs modify -n\n  bs modify -cam \"Add validation\"",
             },
             Command {
+                name: "fold",
+                arguments: &["[-k|--keep] [--dry-run]"],
+                purpose: "Combine this branch with its parent and preserve their commits.",
+                details: "Advance the parent to this tip and delete the current local branch.
+Neither branch can be trunk. If the parent moved, restack first.
+
+  -k, --keep   Keep the current branch and delete its local parent instead.
+  --dry-run    Preview the local deletion and replays without writing.
+
+Restack descendants of both branches and finish on the surviving branch.
+Remote branches and PRs stay unchanged. For conflicts, resolve and stage,
+then use bs continue. Use bs abort to cancel only the active rebase,
+not the fold.",
+                examples: "bs fold --keep --dry-run\n  bs fold --keep",
+            },
+            Command {
+                name: "squash",
+                arguments: &["[-m|--message <message> | -n|--no-edit | --edit] [--dry-run]"],
+                purpose: "Combine this branch's own commits into one and restack its descendants.",
+                details: "Start on a tracked branch with at least two linear commits of its own.
+Keep the oldest commit's author and the final tree. Leave siblings and
+the parent unchanged.
+
+  -m, --message <message>  Supply a new message as a separate argument.
+  -n, --no-edit            Keep the oldest commit's message.
+  --edit                   Edit that message in Git (interactive default).
+  --dry-run                Preview without writes, hooks or an editor.
+
+Choose at most one message option. In non-interactive mode, supply -m
+or -n unless previewing. For conflicts, resolve and stage, then use
+bs continue. Use bs abort to cancel only the active rebase, not the squash.",
+                examples: "bs squash --dry-run\n  bs squash -m \"Add web interface\"",
+            },
+            Command {
                 name: "move",
                 arguments: &["[<destination>] [-s|--source <branch>] [--dry-run]"],
                 purpose: "Move a tracked branch and its descendants onto a local branch.",
@@ -277,15 +313,17 @@ From trunk only, --stack is required to select a stack root.
             Command {
                 name: "continue",
                 arguments: &[],
-                purpose: "Resume a rebase stopped during modify, move, reorder, restack or sync.",
-                details: "Resolve conflicts and stage the resolutions with git add first.",
+                purpose: "Resume a paused rebase after resolving conflicts.",
+                details: "For modify, fold, squash, move, reorder, restack or sync, stage the
+resolutions with git add first.",
                 examples: "git add api.rs\n  bs continue",
             },
             Command {
                 name: "abort",
                 arguments: &[],
                 purpose: "Cancel only the current restack rebase.",
-                details: "The modify commit, moved or reordered links and completed replays are not rolled back.",
+                details: "This does not undo a fold, a modify or squash commit, moved or
+reordered links, or completed replays.",
                 examples: "bs abort",
             },
         ],
@@ -450,7 +488,7 @@ pub(super) fn render(args: &[String]) -> CliResult<Option<String>> {
 mod tests {
     use super::render;
 
-    const TOPICS: [&str; 22] = [
+    const TOPICS: [&str; 24] = [
         "init",
         "create",
         "track",
@@ -462,6 +500,8 @@ mod tests {
         "top",
         "bottom",
         "modify",
+        "fold",
+        "squash",
         "move",
         "reorder",
         "restack",
