@@ -1,6 +1,6 @@
 use super::{
     Fixture,
-    dry_run::check,
+    dry_run::{check, check_preview},
     fs,
     harness::{add_layer, bs, git, reject_without_changes, setup},
 };
@@ -138,8 +138,7 @@ fn previews_both_names_and_rejects_partial_sibling_overlap_without_writes() {
         (&["fold", "--dry-run"][..], "Would delete web"),
         (&["fold", "--dry-run", "-k"], "Would delete api"),
     ] {
-        check(&f, &repo, args, true);
-        let preview = bs(&f, args);
+        let preview = check_preview(&f, &repo, args);
 
         assert!(preview.contains(deletion), "{preview}");
         assert!(preview.contains("Would replay mobile"), "{preview}");

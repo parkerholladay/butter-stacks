@@ -5,4 +5,4 @@ repo_root=$(git rev-parse --show-toplevel)
 cd -- "$repo_root"
 cargo fmt --all -- --check
 cargo clippy --locked --offline --all-targets -- -D warnings
-cargo test --locked --offline
+cargo test --locked --offline -- --test-threads=14

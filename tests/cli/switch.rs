@@ -128,7 +128,7 @@ fn preserves_conflicting_edits_and_points_to_occupied_worktrees() {
 #[cfg(unix)]
 mod picker {
     use super::*;
-    use crate::Terminal;
+    use crate::{Terminal, harness::add_chain};
 
     fn choose(f: &Fixture, args: &[&str], keys: &str, change: &str, success: bool) -> String {
         choose_at_size(f, args, keys, change, success, (120, 24))
@@ -427,12 +427,8 @@ sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
     #[test]
     fn pages_ten_aligned_rows_with_direction_indicators() {
         let f = setup();
-        let mut parent = "trunk".to_owned();
-        for i in 1..=11 {
-            let branch = format!("layer{i}");
-            add_layer(&f, &branch, &parent);
-            parent = branch;
-        }
+        let names: Vec<_> = (1..=11).map(|i| format!("layer{i}")).collect();
+        add_chain(&f, &names);
 
         let text = choose(&f, &["--no-color"], "\x1b[A\r", "", true);
 
@@ -464,12 +460,10 @@ sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
     #[test]
     fn keeps_wrapped_choices_on_screen_after_moving_down_twice() {
         let f = setup();
-        let mut parent = "trunk".to_owned();
-        for i in 1..=8 {
-            let branch = format!("feature/HOL-{i}-implement-a-new-switch-command");
-            add_layer(&f, &branch, &parent);
-            parent = branch;
-        }
+        let names: Vec<_> = (1..=8)
+            .map(|i| format!("feature/HOL-{i}-implement-a-new-switch-command"))
+            .collect();
+        add_chain(&f, &names);
 
         for args in [&[][..], &["--no-color"]] {
             let text = choose_at_size(&f, args, "\x1b[B\x1b[B\x1b", "", false, (42, 12));
@@ -481,7 +475,7 @@ sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
                 moved.lines().next().unwrap().contains("feature/HOL-6"),
                 "{text}"
             );
-            assert_eq!(current(&f), parent);
+            assert_eq!(current(&f), *names.last().unwrap());
         }
     }
 

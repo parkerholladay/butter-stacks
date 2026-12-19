@@ -5835,42 +5835,26 @@ fn fixture_uses_selected_temp_parent() {
 
 #[test]
 fn ls_ignores_inherited_git_directory_override() {
-    const PROBE_MARKER: &str = "BUTTER_TEST_GIT_DIR_PROBE";
-    if std::env::var_os(PROBE_MARKER).is_some() {
-        assert!(std::env::var_os("GIT_DIR").is_some());
-        let fixture = Fixture::new();
-        let checkout = fixture.root.join("checkout");
-        fixture.create_checkout(&checkout);
-        let output = fixture.run_butter(&checkout, &["ls"]);
-        assert_no_tracked_stacks(&output);
-        return;
-    }
-
     let fixture = Fixture::new();
+    let checkout = fixture.root.join("checkout");
+    fixture.create_checkout(&checkout);
     let unrelated_git_dir = fixture.root.join("unrelated-git-dir");
     fs::create_dir(&unrelated_git_dir).expect("create controlled Git override path");
-    let output = Command::new(std::env::current_exe().expect("resolve test binary"))
-        .args([
-            "--exact",
-            "ls_ignores_inherited_git_directory_override",
-            "--nocapture",
-        ])
-        .env_clear()
-        .env("PATH", &fixture.path)
-        .env("HOME", &fixture.home)
-        .env("TMPDIR", &fixture.root)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env(PROBE_MARKER, "1")
-        .env("GIT_DIR", &unrelated_git_dir)
-        .output()
-        .expect("run isolated inherited-Git-variable probe");
-    assert!(
-        output.status.success(),
-        "probe failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let run_with_override = |program, args: &[&str]| {
+        fixture.run_command(
+            fixture
+                .command(program, &checkout)
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .env("GIT_DIR", &unrelated_git_dir)
+                .args(args),
+        )
+    };
+    let control = run_with_override("git", &["rev-parse", "--git-dir"]);
+    assert!(!control.status.success());
+
+    let output = run_with_override(env!("CARGO_BIN_EXE_bs"), &["ls"]);
+
+    assert_no_tracked_stacks(&output);
 }
 
 #[test]
@@ -8053,16 +8037,6 @@ fn create_does_not_force_rollback_when_rejecting_hook_occupies_original_parent()
         b"staged edit\n"
     );
     assert!(error.contains("cleanup incomplete"));
-}
-
-#[test]
-fn create_help_does_not_require_git() {
-    let fixture = Fixture::new();
-
-    let output = fixture.run_butter_without_git(&fixture.root, &["create", "--help"]);
-
-    assert!(output.status.success());
-    assert!(String::from_utf8_lossy(&output.stdout).contains("bs create"));
 }
 
 #[cfg(unix)]

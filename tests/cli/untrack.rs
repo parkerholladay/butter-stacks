@@ -1,6 +1,6 @@
 use super::{
     fs, get_navigation_snapshot,
-    harness::{add_layer, bs, git, reject_without_changes, setup},
+    harness::{add_chain, add_layer, bs, git, reject_without_changes, setup},
 };
 
 mod missing {
@@ -10,17 +10,13 @@ mod missing {
     fn removes_twelve_deleted_layers_not_cached_remotes_or_local_work() {
         let f = setup();
         let repo = f.root.join("repo");
-        let mut parent = "trunk".to_owned();
-        let mut names = Vec::new();
-        for n in 1..=12 {
-            let name = format!("feat/{n}");
-            add_layer(&f, &name, &parent);
+        let names: Vec<_> = (1..=12).map(|n| format!("feat/{n}")).collect();
+        add_chain(&f, &names);
+        for name in &names {
             git(
                 &f,
-                &["update-ref", &format!("refs/remotes/origin/{name}"), "HEAD"],
+                &["update-ref", &format!("refs/remotes/origin/{name}"), name],
             );
-            names.push(name.clone());
-            parent = name;
         }
         git(&f, &["switch", "trunk"]);
         git(&f, &["commit", "--allow-empty", "-m", "rewritten landing"]);

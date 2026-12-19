@@ -29,6 +29,21 @@ pub(super) fn check(
     args: &[&str],
     should_succeed: bool,
 ) -> String {
+    let output = check_output(fixture, checkout, args, should_succeed);
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+pub(super) fn check_preview(fixture: &Fixture, checkout: &Path, args: &[&str]) -> String {
+    let output = check_output(fixture, checkout, args, true);
+    String::from_utf8(output.stdout).unwrap()
+}
+
+fn check_output(
+    fixture: &Fixture,
+    checkout: &Path,
+    args: &[&str],
+    should_succeed: bool,
+) -> std::process::Output {
     let before = snapshot(&fixture.root);
 
     let output = fixture.run_butter(checkout, args);
@@ -48,7 +63,7 @@ pub(super) fn check(
     } else {
         assert!(!output.stderr.is_empty(), "{args:?}");
     }
-    String::from_utf8_lossy(&output.stderr).into_owned()
+    output
 }
 
 fn age(path: &Path) {
