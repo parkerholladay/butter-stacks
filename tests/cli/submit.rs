@@ -175,10 +175,14 @@ fi
     f
 }
 
+fn switch_to_tracked_branch(f: &Fixture, branch: &str, parent: &str) {
+    git(f, &["switch", "-c", branch, parent]);
+    run(f, &["track", branch, "--parent", parent], true);
+}
+
 fn setup_fork() -> Fixture {
     let f = setup();
-    git(&f, &["switch", "a"]);
-    run(&f, &["create", "arm", "--no-interactive"], true);
+    switch_to_tracked_branch(&f, "arm", "a");
     git(&f, &["commit", "--allow-empty", "-m", "Add arm"]);
     git(&f, &["switch", "a"]);
     f
@@ -374,7 +378,7 @@ fn global_options_keep_plain_progress_through_comment_failure_and_silence_retrie
 fn global_options_keep_full_plain_failure_progress_with_narrow_link_capable_stdout() {
     let f = setup();
     let branch = "feature/long-branch-for-narrow-terminal";
-    run(&f, &["create", branch, "--no-interactive"], true);
+    switch_to_tracked_branch(&f, branch, "b");
     git(&f, &["commit", "--allow-empty", "-m", "New layer"]);
     let mut data = state(&f);
     data["fail"] = json!("POST repos/team/example/issues/3/comments");
@@ -400,12 +404,7 @@ fn global_options_keep_full_plain_failure_progress_with_narrow_link_capable_stdo
 #[test]
 fn color_links_only_known_numbers_and_fits_terminal_cells() {
     let f = setup();
-    git(&f, &["switch", "trunk"]);
-    run(
-        &f,
-        &["create", "界e\u{301}-middle-end", "--no-interactive"],
-        true,
-    );
+    switch_to_tracked_branch(&f, "界e\u{301}-middle-end", "trunk");
     git(&f, &["commit", "--allow-empty", "-m", "New layer"]);
     let link = "\x1b]8;;https://github.com/team/example/pull/1\x1b\\#1\x1b]8;;\x1b\\";
 
@@ -676,8 +675,7 @@ fn previews_then_publishes_only_through_current_without_touching_local_work() {
 #[test]
 fn joins_nested_forks_in_list_order() {
     let f = setup_fork();
-    git(&f, &["switch", "b"]);
-    run(&f, &["create", "d", "--no-interactive"], true);
+    switch_to_tracked_branch(&f, "d", "b");
     git(&f, &["commit", "--allow-empty", "-m", "Add d"]);
     git(&f, &["switch", "a"]);
 
