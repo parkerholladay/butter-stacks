@@ -7117,8 +7117,13 @@ fn create_preserves_trailing_space_in_linked_worktree_admin_path() {
     fs::write(primary.join("tracked.txt"), b"tracked\n").unwrap();
     fixture.run_git(&primary, &["add", "--", "tracked.txt"]);
     commit_empty(&fixture, &primary, "tracked parent");
-    fixture.run_butter(&primary, &["create", "child", "--no-interactive"]);
-    fixture.run_git(&primary, &["switch", "--quiet", "trunk"]);
+    fixture.run_git(&primary, &["branch", "child", "trunk"]);
+    let tracking = fixture.run_butter(&primary, &["track", "child", "--parent", "trunk"]);
+    assert!(
+        tracking.status.success(),
+        "{}",
+        String::from_utf8_lossy(&tracking.stderr)
+    );
     let linked = fixture.root.join("linked ");
     fixture.run_git(
         &primary,
@@ -10244,17 +10249,16 @@ fn create_refuses_detached_untracked_and_active_operation_sources() {
         &["config", "user.email", "butter-tests@example.invalid"],
     );
     fixture.run_butter(&checkout, &["init", "trunk"]);
-    let root = fixture.run_butter(&checkout, &["create", "root", "--no-interactive"]);
-    assert!(
-        root.status.success(),
-        "{}",
-        String::from_utf8_lossy(&root.stderr)
+    fixture.run_git(&checkout, &["branch", "root", "trunk"]);
+    fixture.run_git(&checkout, &["switch", "--quiet", "-c", "child", "root"]);
+    let tracking = fixture.run_butter(
+        &checkout,
+        &["track", "child", "--parent", "root", "--parent", "trunk"],
     );
-    let child = fixture.run_butter(&checkout, &["create", "child", "--no-interactive"]);
     assert!(
-        child.status.success(),
+        tracking.status.success(),
         "{}",
-        String::from_utf8_lossy(&child.stderr)
+        String::from_utf8_lossy(&tracking.stderr)
     );
 
     fixture.run_git(&checkout, &["switch", "--quiet", "-c", "untracked"]);
