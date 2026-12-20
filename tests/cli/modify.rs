@@ -19,17 +19,36 @@ fn write(f: &Fixture, path: &str, text: &str) {
 }
 
 fn layer(f: &Fixture, branch: &str, file: &str) {
-    let parent = git(f, &["branch", "--show-current"]);
     git(f, &["switch", "-c", branch]);
     write(f, file, branch);
     git(f, &["add", file]);
     git(f, &["commit", "-m", branch]);
-    bs(f, &["track", branch, "--parent", &parent]);
+}
+
+fn track_path(f: &Fixture, tip: &str, parents: &[&str]) {
+    let mut args = vec!["track", tip];
+    for parent in parents {
+        args.extend(["--parent", *parent]);
+    }
+    bs(f, &args);
+}
+
+fn setup_untracked_web() -> Fixture {
+    let f = setup_trunk();
+    layer(&f, "web", "page");
+    f
 }
 
 fn setup() -> Fixture {
-    let f = setup_trunk();
-    layer(&f, "web", "page");
+    let f = setup_untracked_web();
+    track_path(&f, "web", &["trunk"]);
+    f
+}
+
+fn setup_ui(file: &str) -> Fixture {
+    let f = setup_untracked_web();
+    layer(&f, "ui", file);
+    track_path(&f, "ui", &["web", "trunk"]);
     f
 }
 
@@ -112,8 +131,7 @@ fn modify_and_create_refuse_unmerged_paths_even_with_literal_pathspecs() {
 
 #[test]
 fn refuses_an_amend_that_would_empty_the_commit_before_replay() {
-    let f = setup();
-    layer(&f, "ui", "ui");
+    let f = setup_ui("ui");
     git(&f, &["switch", "web"]);
     fs::remove_file(f.root.join("repo/page")).unwrap();
     let before = snapshot(&f);
@@ -140,8 +158,7 @@ fn refuses_an_amend_that_would_empty_the_commit_before_replay() {
 #[cfg(unix)]
 #[test]
 fn refuses_to_report_success_after_a_hook_reverses_a_reword() {
-    let f = setup();
-    layer(&f, "ui", "ui");
+    let f = setup_ui("ui");
     git(&f, &["switch", "web"]);
     let old = oid(&f, "web");
     let child = oid(&f, "ui");
@@ -267,8 +284,7 @@ fn protects_trunk_untracked_detached_locked_and_in_progress_checkouts() {
 
 #[test]
 fn rejects_a_stale_layer_before_staging() {
-    let f = setup();
-    layer(&f, "ui", "ui");
+    let f = setup_ui("ui");
     git(&f, &["reset", "--hard", "trunk"]);
     write(&f, "new", "pending");
     let before = snapshot(&f);
@@ -280,8 +296,7 @@ fn rejects_a_stale_layer_before_staging() {
 
 #[test]
 fn leaves_occupied_descendants_in_their_worktree() {
-    let f = setup();
-    layer(&f, "ui", "ui");
+    let f = setup_ui("ui");
     git(&f, &["switch", "web"]);
     git(&f, &["worktree", "add", "../linked", "ui"]);
     let child = oid(&f, "ui");
@@ -296,9 +311,9 @@ fn leaves_occupied_descendants_in_their_worktree() {
 
 #[test]
 fn protects_empty_and_inherited_layers_but_allows_a_first_commit() {
-    let f = setup();
+    let f = setup_untracked_web();
     git(&f, &["switch", "-c", "ui"]);
-    bs(&f, &["track", "ui", "--parent", "web"]);
+    track_path(&f, "ui", &["web", "trunk"]);
     write(&f, "new", "pending");
     let before = snapshot(&f);
 
@@ -316,13 +331,16 @@ fn protects_empty_and_inherited_layers_but_allows_a_first_commit() {
 
 #[test]
 fn replays_only_descendants_across_forks_in_both_modes() {
-    let f = setup();
+    let f = setup_untracked_web();
     layer(&f, "mobile", "mobile");
+    track_path(&f, "mobile", &["web", "trunk"]);
     git(&f, &["switch", "web"]);
     layer(&f, "ui", "ui");
     layer(&f, "a", "a");
+    track_path(&f, "a", &["ui", "web"]);
     git(&f, &["switch", "ui"]);
     layer(&f, "b", "b");
+    track_path(&f, "b", &["ui"]);
     git(&f, &["switch", "ui"]);
     git(&f, &["branch", "unrelated", "a"]);
     git(&f, &["config", "rebase.updateRefs", "true"]);
@@ -356,9 +374,9 @@ fn replays_only_descendants_across_forks_in_both_modes() {
 
 #[test]
 fn uses_inherited_child_cutoff_after_amend() {
-    let f = setup();
+    let f = setup_untracked_web();
     git(&f, &["branch", "ui"]);
-    bs(&f, &["track", "ui", "--parent", "web"]);
+    track_path(&f, "ui", &["web", "trunk"]);
     git(&f, &["commit", "--allow-empty", "-m", "parent"]);
     git(&f, &["switch", "ui"]);
     git(&f, &["merge", "--ff-only", "web"]);
@@ -390,8 +408,7 @@ fn uses_inherited_child_cutoff_after_amend() {
 
 #[test]
 fn predicts_then_preserves_partial_commit_without_switching() {
-    let f = setup();
-    layer(&f, "ui", "ui");
+    let f = setup_ui("ui");
     git(&f, &["switch", "web"]);
     let child = oid(&f, "ui");
     write(&f, "page", "selected");
@@ -416,13 +433,15 @@ fn predicts_then_preserves_partial_commit_without_switching() {
 #[test]
 fn resumes_or_aborts_only_descendants_keeping_completed_work() {
     for action in ["continue", "abort"] {
-        let f = setup();
+        let f = setup_untracked_web();
         layer(&f, "sibling", "other");
+        track_path(&f, "sibling", &["web", "trunk"]);
         git(&f, &["switch", "web"]);
         layer(&f, "parent", "parent");
         layer(&f, "a", "a");
         layer(&f, "b", "page");
         layer(&f, "c", "c");
+        track_path(&f, "c", &["b", "a", "parent", "web"]);
         git(&f, &["switch", "web"]);
         git(&f, &["commit", "--allow-empty", "-m", "advance ancestor"]);
         git(&f, &["switch", "parent"]);
@@ -468,8 +487,7 @@ fn install_hook(f: &Fixture, name: &str, script: &str) {
 #[cfg(unix)]
 #[test]
 fn skips_hooks_editor_and_unsafe_filters_in_ordered_preview() {
-    let f = setup();
-    layer(&f, "ui", "ui");
+    let f = setup_ui("ui");
     git(&f, &["switch", "web"]);
     git(&f, &["update-ref", "refs/remotes/origin/web", "web"]);
     git(&f, &["config", "core.editor", "touch editor; false"]);
@@ -512,8 +530,7 @@ fn stops_if_staging_changes_the_checkout() {
 #[cfg(unix)]
 #[test]
 fn preserves_hook_changes_and_stops_before_replay_on_unexpected_checkout() {
-    let f = setup();
-    layer(&f, "ui", "ui");
+    let f = setup_ui("ui");
     git(&f, &["switch", "web"]);
     let old = oid(&f, "web");
     let child = oid(&f, "ui");

@@ -3,8 +3,7 @@ use super::*;
 #[cfg(unix)]
 #[test]
 fn protects_ignored_files_in_intermediate_commits_with_literal_pathspecs() {
-    let f = setup();
-    layer(&f, "ui", "temp");
+    let f = setup_ui("temp");
     git(&f, &["rm", "temp"]);
     git(&f, &["commit", "-m", "remove temp"]);
     git(&f, &["switch", "web"]);
@@ -52,9 +51,9 @@ fn reject_before_staging(f: &Fixture, problem: &str) {
 
 #[test]
 fn rejects_partial_inheritance_before_replaying_reverted_parent_work() {
-    let f = setup();
+    let f = setup_untracked_web();
     git(&f, &["branch", "ui"]);
-    bs(&f, &["track", "ui", "--parent", "web"]);
+    track_path(&f, "ui", &["web", "trunk"]);
     write(&f, "temp", "temporary");
     git(&f, &["add", "temp"]);
     git(&f, &["commit", "-m", "temporary"]);
@@ -78,10 +77,12 @@ fn rejects_current_branch_checked_out_in_another_worktree() {
 }
 
 fn fork(first_file: &str) -> Fixture {
-    let f = setup();
+    let f = setup_untracked_web();
     layer(&f, "a", first_file);
+    track_path(&f, "a", &["web", "trunk"]);
     git(&f, &["switch", "web"]);
     layer(&f, "b", "b");
+    track_path(&f, "b", &["web"]);
     git(&f, &["switch", "web"]);
     write(&f, "page", "parent");
     f
@@ -243,8 +244,7 @@ fn recovery_still_refuses_moved_selected_tips() {
 #[cfg(unix)]
 #[test]
 fn rejects_repeated_reword_reversals_with_identical_timestamps() {
-    let f = setup();
-    layer(&f, "ui", "ui");
+    let f = setup_ui("ui");
     git(&f, &["switch", "web"]);
     let old = oid(&f, "web");
     let child = oid(&f, "ui");
@@ -278,9 +278,10 @@ fn rejects_repeated_reword_reversals_with_identical_timestamps() {
 
 #[cfg(unix)]
 fn reject_reset_after_replay(conflict: bool) {
-    let f = setup();
+    let f = setup_untracked_web();
     layer(&f, "ui", if conflict { "page" } else { "ui" });
     layer(&f, "widget", "widget");
+    track_path(&f, "widget", &["ui", "web", "trunk"]);
     git(&f, &["switch", "web"]);
     let grandchild = oid(&f, "widget");
     let state = f.root.join("repo/.git/butter-stacks");
@@ -328,8 +329,7 @@ fn rejects_post_rewrite_reset_on_continue() {
 
 #[cfg(unix)]
 fn reject_redirected_restore(action: &str) {
-    let f = setup();
-    layer(&f, "ui", if action == "modify" { "ui" } else { "page" });
+    let f = setup_ui(if action == "modify" { "ui" } else { "page" });
     git(&f, &["switch", "web"]);
     write(&f, "page", "parent");
     install_hook(
@@ -381,10 +381,10 @@ fn detects_redirected_restore_after_abort() {
 
 #[test]
 fn replays_empty_and_nonempty_layers_without_reflogs() {
-    let f = setup();
+    let f = setup_untracked_web();
     git(&f, &["switch", "-c", "empty"]);
-    bs(&f, &["track", "empty", "--parent", "web"]);
     layer(&f, "ui", "ui");
+    track_path(&f, "ui", &["empty", "web", "trunk"]);
     git(&f, &["switch", "web"]);
     git(&f, &["config", "core.logAllRefUpdates", "false"]);
     fs::remove_dir_all(f.root.join("repo/.git/logs")).unwrap();
