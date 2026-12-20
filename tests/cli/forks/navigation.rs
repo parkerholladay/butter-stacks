@@ -1,12 +1,10 @@
-use super::{add_layer, bs, git, reject_without_changes, setup};
+use super::{add_chain, add_layer, bs, git, reject_without_changes, setup};
 
 #[test]
 fn fork_b_listing_joins_sorted_children_and_uses_independent_cutoffs() {
     let f = setup();
     add_layer(&f, "docs", "trunk");
-    add_layer(&f, "api", "trunk");
-    add_layer(&f, "web", "api");
-    add_layer(&f, "ui", "web");
+    add_chain(&f, &["api", "web", "ui"]);
     git(&f, &["switch", "api"]);
     git(&f, &["commit", "--amend", "--allow-empty", "-m", "new api"]);
     add_layer(&f, "mobile", "api");
@@ -74,8 +72,7 @@ fn fork_b_listing_reports_stale_arms_separately_and_keeps_healthy_history() {
 fn fork_b_noninteractive_choices_stop_before_switching_even_from_trunk() {
     let f = setup();
     add_layer(&f, "docs", "trunk");
-    add_layer(&f, "api", "trunk");
-    add_layer(&f, "web", "api");
+    add_chain(&f, &["api", "web"]);
     add_layer(&f, "mobile", "api");
     git(&f, &["switch", "trunk"]);
 
@@ -96,8 +93,7 @@ fn fork_b_noninteractive_choices_stop_before_switching_even_from_trunk() {
 #[test]
 fn fork_b_top_stops_at_nested_fork_and_unique_paths_respect_worktrees() {
     let f = setup();
-    add_layer(&f, "api", "trunk");
-    add_layer(&f, "mobile", "api");
+    add_chain(&f, &["api", "mobile"]);
     add_layer(&f, "web", "api");
     add_layer(&f, "ui", "web");
     git(&f, &["switch", "web"]);

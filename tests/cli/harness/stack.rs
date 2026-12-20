@@ -24,16 +24,17 @@ pub(crate) fn add_layer(f: &Fixture, branch: &str, parent: &str) {
     bs(f, &["track", branch, "--parent", parent]);
 }
 
-pub(crate) fn add_chain(f: &Fixture, names: &[String]) {
+pub(crate) fn add_chain(f: &Fixture, names: &[impl AsRef<str>]) {
     let mut parent = "trunk";
     for branch in names {
+        let branch = branch.as_ref();
         create_layer(f, branch, parent);
         parent = branch;
     }
     let (tip, parents) = names.split_last().unwrap();
-    let mut args = vec!["track", tip.as_str()];
+    let mut args = vec!["track", tip.as_ref()];
     for branch in parents.iter().rev() {
-        args.extend(["--parent", branch]);
+        args.extend(["--parent", branch.as_ref()]);
     }
     args.extend(["--parent", "trunk"]);
     bs(f, &args);

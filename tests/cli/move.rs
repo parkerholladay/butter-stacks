@@ -2,21 +2,16 @@ use super::{
     Fixture,
     dry_run::{check, check_preview},
     fs,
-    harness::{add_layer, bs, git, reject_without_changes, setup},
+    harness::{add_chain, add_layer, bs, git, reject_without_changes, setup},
 };
 
 #[test]
 fn moves_only_the_selected_subtree_and_returns_to_trunk() {
     let f = setup();
-    for (child, parent) in [
-        ("api", "trunk"),
-        ("other", "api"),
-        ("web", "api"),
-        ("ui", "web"),
-        ("mobile", "web"),
-    ] {
-        add_layer(&f, child, parent);
-    }
+    add_chain(&f, &["api", "other"]);
+    add_layer(&f, "web", "api");
+    add_layer(&f, "ui", "web");
+    add_layer(&f, "mobile", "web");
     git(&f, &["switch", "trunk"]);
     git(&f, &["config", "rebase.updateRefs", "true"]);
     git(&f, &["config", "rebase.autoSquash", "true"]);
@@ -39,8 +34,7 @@ fn moves_only_the_selected_subtree_and_returns_to_trunk() {
 #[test]
 fn defaults_to_current_and_restacks_even_with_the_same_parent() {
     let f = setup();
-    add_layer(&f, "help", "trunk");
-    add_layer(&f, "web", "help");
+    add_chain(&f, &["help", "web"]);
     git(&f, &["switch", "help"]);
     git(&f, &["commit", "--allow-empty", "-m", "new parent work"]);
     git(&f, &["switch", "web"]);
@@ -58,9 +52,7 @@ fn defaults_to_current_and_restacks_even_with_the_same_parent() {
 #[test]
 fn previews_the_original_ranges_and_new_cutoffs_without_touching_either_repo() {
     let f = setup();
-    add_layer(&f, "api", "trunk");
-    add_layer(&f, "web", "api");
-    add_layer(&f, "ui", "web");
+    add_chain(&f, &["api", "web", "ui"]);
     add_layer(&f, "help", "trunk");
     git(&f, &["switch", "-c", "outside"]);
     f.run_git(&f.root, &["clone", "repo", "remote"]);
@@ -122,8 +114,7 @@ fn rejects_ambiguous_or_invalid_arguments_before_running_git() {
 #[test]
 fn refuses_noninteractive_picker_cycles_revisions_and_untracked_names() {
     let f = setup();
-    add_layer(&f, "api", "trunk");
-    add_layer(&f, "web", "api");
+    add_chain(&f, &["api", "web"]);
     git(&f, &["branch", "outside"]);
     git(&f, &["switch", "api"]);
 
@@ -158,8 +149,7 @@ fn refuses_noninteractive_picker_cycles_revisions_and_untracked_names() {
 #[test]
 fn records_full_inheritance_but_refuses_partial_inheritance() {
     let f = setup();
-    add_layer(&f, "api", "trunk");
-    add_layer(&f, "web", "api");
+    add_chain(&f, &["api", "web"]);
     git(&f, &["branch", "-f", "api", "web"]);
     git(&f, &["switch", "api"]);
     git(&f, &["commit", "--allow-empty", "-m", "more api"]);
@@ -241,8 +231,7 @@ fn allows_a_fully_inherited_destination_without_trimming_the_original_range() {
 fn respects_exact_update_refs_reservations_in_a_detached_worktree() {
     let f = setup();
     let repo = f.root.join("repo");
-    add_layer(&f, "api", "trunk");
-    add_layer(&f, "we", "api");
+    add_chain(&f, &["api", "we"]);
     add_layer(&f, "web", "api");
     git(&f, &["switch", "-c", "topic"]);
     git(&f, &["commit", "--allow-empty", "-m", "topic"]);
@@ -294,9 +283,7 @@ fn respects_exact_update_refs_reservations_in_a_detached_worktree() {
 #[test]
 fn rejects_occupied_and_detached_reserved_descendants_before_saving() {
     let f = setup();
-    add_layer(&f, "api", "trunk");
-    add_layer(&f, "web", "api");
-    add_layer(&f, "ui", "web");
+    add_chain(&f, &["api", "web", "ui"]);
     git(&f, &["switch", "web"]);
     git(&f, &["worktree", "add", "../linked", "ui"]);
     assert!(reject_without_changes(&f, &["move", "trunk"]).contains("another worktree"));
@@ -316,8 +303,7 @@ fn rejects_occupied_and_detached_reserved_descendants_before_saving() {
 fn rejects_obstructions_tracked_changes_and_stale_history_before_writing() {
     let f = setup();
     let repo = f.root.join("repo");
-    add_layer(&f, "api", "trunk");
-    add_layer(&f, "web", "api");
+    add_chain(&f, &["api", "web"]);
     fs::write(repo.join("notes"), "web").unwrap();
     git(&f, &["add", "notes"]);
     git(&f, &["commit", "-m", "notes"]);
@@ -377,8 +363,7 @@ fn pause_on_descendant() -> Fixture {
 fn refuses_an_active_operation_or_merge_in_the_selected_range() {
     let f = setup();
     let repo = f.root.join("repo");
-    add_layer(&f, "api", "trunk");
-    add_layer(&f, "web", "api");
+    add_chain(&f, &["api", "web"]);
     add_layer(&f, "other", "trunk");
     git(&f, &["switch", "web"]);
     git(&f, &["merge", "--no-commit", "other"]);
@@ -483,8 +468,7 @@ fn abort_returns_to_external_start_preserves_links_and_retries_only_the_subtree(
 #[test]
 fn rechecks_destination_under_the_metadata_lock_before_saving() {
     let mut f = setup();
-    add_layer(&f, "api", "trunk");
-    add_layer(&f, "web", "api");
+    add_chain(&f, &["api", "web"]);
     add_layer(&f, "other", "trunk");
     git(&f, &["switch", "web"]);
     let repo = f.root.join("repo");
@@ -514,8 +498,7 @@ fn rechecks_destination_under_the_metadata_lock_before_saving() {
 fn styles_move_preview_and_diagnostics_on_their_own_streams() {
     use super::Terminal;
     let f = setup();
-    add_layer(&f, "api", "trunk");
-    add_layer(&f, "web", "api");
+    add_chain(&f, &["api", "web"]);
     let preview = ["move", "trunk", "--dry-run"];
 
     let (styled, plain) = f.assert_color_parity(Terminal::Stdout(120), &preview, true);

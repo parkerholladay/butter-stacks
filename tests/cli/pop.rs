@@ -2,7 +2,7 @@ use super::{
     Fixture,
     dry_run::{check, check_preview},
     fs,
-    harness::{add_layer, bs, git, oid, reject, setup},
+    harness::{add_chain, add_layer, bs, git, oid, reject, setup},
 };
 
 fn assert_refused(f: &Fixture, reason: &str) {
@@ -258,8 +258,7 @@ fn rejects_invalid_selection_and_saved_children_even_when_missing() {
 #[test]
 fn requires_restack_for_a_moved_parent_and_rejects_a_divergent_leaf() {
     let f = setup();
-    add_layer(&f, "api", "trunk");
-    add_layer(&f, "web", "api");
+    add_chain(&f, &["api", "web"]);
     let api = oid(&f, "api");
     git(&f, &["branch", "-f", "api", "web"]);
     assert_refused(&f, "bs restack");

@@ -1,6 +1,6 @@
 use super::{
     get_navigation_snapshot,
-    harness::{add_layer, bs, git, reject_without_changes, setup},
+    harness::{add_chain, add_layer, bs, git, reject_without_changes, setup},
 };
 
 #[path = "forks/navigation.rs"]
@@ -9,8 +9,7 @@ mod navigation;
 #[test]
 fn fork_a_create_preserves_the_existing_child_and_its_cutoff() {
     let f = setup();
-    add_layer(&f, "api", "trunk");
-    add_layer(&f, "mobile", "api");
+    add_chain(&f, &["api", "mobile"]);
     let mobile = git(&f, &["rev-parse", "mobile"]);
     let old_api = git(&f, &["rev-parse", "api"]);
     git(&f, &["switch", "api"]);
@@ -58,8 +57,7 @@ fn fork_a_track_accepts_equal_tips_and_corrects_only_one_edge() {
 fn fork_a_refresh_is_atomic_and_excludes_stale_siblings() {
     let f = setup();
     let repo = f.root.join("repo");
-    add_layer(&f, "api", "trunk");
-    add_layer(&f, "mobile", "api");
+    add_chain(&f, &["api", "mobile"]);
     add_layer(&f, "web", "api");
     add_layer(&f, "ui", "web");
     git(&f, &["switch", "api"]);

@@ -1,7 +1,7 @@
 use super::{
     dry_run::check,
     fs,
-    harness::{add_layer, bs, git, oid, setup},
+    harness::{add_chain, add_layer, bs, git, oid, setup},
 };
 
 #[cfg(unix)]
@@ -11,10 +11,8 @@ use super::{Terminal, install_executable};
 fn relinks_an_amended_fork_without_replaying_or_staging() {
     let f = setup();
     let repo = f.root.join("repo");
-    add_layer(&f, "api", "trunk");
-    for child in ["mobile", "web"] {
-        add_layer(&f, child, "api");
-    }
+    add_chain(&f, &["api", "mobile"]);
+    add_layer(&f, "web", "api");
     git(&f, &["switch", "api"]);
     git(&f, &["commit", "--amend", "--allow-empty", "-m", "changed"]);
     git(&f, &["config", "branch.api.description", "keep"]);
