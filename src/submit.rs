@@ -5,7 +5,7 @@ use crate::{
     upstream::Upstream,
     warning,
 };
-use github::{Entry, Github};
+use github::{CommentCheck, Entry, Github};
 use std::collections::HashMap;
 
 mod github;
@@ -105,6 +105,14 @@ fn submit(options: Options, invocation: &mut crate::Invocation) -> Result<()> {
     } else {
         output::Output::stdout(preview, invocation.stdout())
     };
+    let find_comment = |layer: &Layer, number| {
+        gh.find_comment(number).map_err(|e| {
+            e.context(format!(
+                "checking comments for {} (#{number}): ",
+                layer.head
+            ))
+        })
+    };
     if preview {
         println!("{}", output.header(&upstream.remote));
         for layer in &layers {
@@ -113,7 +121,14 @@ fn submit(options: Options, invocation: &mut crate::Invocation) -> Result<()> {
                 output.result(layer, gh.repo, entries[layer.index].number)
             );
         }
-    } else {
+        for layer in &layers {
+            if let Some(number) = entries[layer.index].number {
+                find_comment(layer, number)?;
+            }
+        }
+        return Ok(());
+    }
+    {
         let mut observations = remote::Observations::default();
         let publication = layers.iter().try_for_each(|layer| -> Result<()> {
             push(&upstream.remote, layer.head, options.no_verify)?;
@@ -136,24 +151,26 @@ fn submit(options: Options, invocation: &mut crate::Invocation) -> Result<()> {
         publication?;
         invocation.status("Updating stack navigation comments…");
     }
-    for layer in &layers {
-        let Some(number) = entries[layer.index].number else {
-            continue;
-        };
-        let existing = gh.find_comment(number).map_err(|e| {
-            e.context(format!(
-                "checking comments for {} (#{number}): ",
-                layer.head
-            ))
-        })?;
-        if preview {
-            continue;
-        }
-        let body = github::navigation(&entries, layer.index);
-        if existing.as_ref().is_none_or(|comment| comment.body != body) {
-            gh.write_comment(number, existing.as_ref(), &body)?;
-            if invocation.quiet {
-                invocation.completed(format_args!("Wrote navigation comment for #{number}"));
+    for chunk in layers.chunks(5) {
+        let batch: Vec<_> = chunk
+            .iter()
+            .map(|layer| {
+                let number = entries[layer.index].number.unwrap();
+                (number, github::navigation(&entries, layer.index))
+            })
+            .collect();
+        let checks = gh.check_comments(&batch)?;
+        for ((layer, (number, body)), check) in chunk.iter().zip(batch).zip(checks) {
+            let existing = match check {
+                CommentCheck::Current => continue,
+                CommentCheck::Create => None,
+                CommentCheck::Verify => find_comment(layer, number)?,
+            };
+            if existing.as_ref().is_none_or(|comment| comment.body != body) {
+                gh.write_comment(number, existing.as_ref(), &body)?;
+                if invocation.quiet {
+                    invocation.completed(format_args!("Wrote navigation comment for #{number}"));
+                }
             }
         }
     }

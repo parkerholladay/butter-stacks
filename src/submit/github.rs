@@ -20,6 +20,43 @@ pub(super) struct Comment {
     pub body: String,
 }
 
+pub(super) enum CommentCheck {
+    Create,
+    Current,
+    Verify,
+}
+
+const PAGE_SIZE: usize = 20;
+
+fn check_page(pr: &Value, number: u64, desired: &str) -> Option<CommentCheck> {
+    let comments = &pr["comments"];
+    let nodes = comments["nodes"].as_array()?;
+    let total = comments["totalCount"].as_u64()?;
+    let has_next = comments["pageInfo"]["hasNextPage"].as_bool()?;
+    if pr["number"] != number
+        || nodes.len() as u64 != total.min(PAGE_SIZE as u64)
+        || has_next != (total > PAGE_SIZE as u64)
+    {
+        return None;
+    }
+    let mut check = if has_next {
+        CommentCheck::Verify
+    } else {
+        CommentCheck::Create
+    };
+    for node in nodes {
+        let body = node["body"].as_str()?;
+        let is_owner = node["viewerDidAuthor"].as_bool()?;
+        if body.contains(MARKER) {
+            check = match check {
+                CommentCheck::Create if is_owner && body == desired => CommentCheck::Current,
+                _ => CommentCheck::Verify,
+            };
+        }
+    }
+    Some(check)
+}
+
 fn api(method: &str, path: &str, fields: &[(&str, &str)], paginate: bool) -> Result<Vec<u8>> {
     let mut command = Command::new("gh");
     command.args(["api", "--hostname", "github.com", "--method", method, path]);
@@ -123,6 +160,48 @@ impl<'a> Github<'a> {
             return Value::Null;
         }
         super::remote::snapshot_pr(pr, Some(base))
+    }
+
+    pub fn check_comments(&self, batch: &[(u64, String)]) -> Result<Vec<CommentCheck>> {
+        if batch.len() == 1 {
+            return Ok(vec![CommentCheck::Verify]);
+        }
+        let (owner, name) = self.repo.split_once('/').unwrap();
+        let mut query = String::from(
+            "query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) {",
+        );
+        for (number, _) in batch {
+            query.push_str(&format!(
+                " p{number}: pullRequest(number: {number}) {{ number comments(first: {PAGE_SIZE}) \
+                 {{ totalCount pageInfo {{ hasNextPage }} nodes {{ body viewerDidAuthor }} }} }}"
+            ));
+        }
+        query.push_str(" } }");
+        let context = || {
+            let prs = batch
+                .iter()
+                .map(|(n, _)| format!("#{n}"))
+                .collect::<Vec<_>>();
+            format!("checking comments for {}: ", prs.join(", "))
+        };
+        let response = object(
+            "POST",
+            "graphql",
+            &[("query", &query), ("owner", owner), ("name", name)],
+        )
+        .map_err(|e| e.context(context()))?;
+        if response.get("errors").is_some() {
+            return Err(failure("GitHub returned GraphQL errors").context(context()));
+        }
+        let repo = &response["data"]["repository"];
+        batch
+            .iter()
+            .map(|(number, body)| {
+                check_page(&repo[format!("p{number}")], *number, body).ok_or_else(|| {
+                    failure(format!("invalid GraphQL comment response for #{number}"))
+                })
+            })
+            .collect()
     }
 
     pub fn find_comment(&self, number: u64) -> Result<Option<Comment>> {
@@ -440,6 +519,30 @@ mod tests {
     }
 
     const BODY: &str = "<!-- butter-stacks:navigation:v1 -->\n**Butter Stacks**\n\n- #17 ← current";
+
+    #[test]
+    fn rejects_untrusted_comment_pages_even_without_a_marker() {
+        let page = json!({"number":17, "comments":{
+            "nodes":[{"body":"note","viewerDidAuthor":false}],
+            "totalCount":1, "pageInfo":{"hasNextPage":false}
+        }});
+        for (path, value) in [
+            ("/number", json!(18)),
+            ("/comments/nodes", Value::Null),
+            ("/comments/nodes/0", Value::Null),
+            ("/comments/nodes/0/body", json!(1)),
+            ("/comments/nodes/0/viewerDidAuthor", Value::Null),
+            ("/comments/totalCount", json!(0)),
+            ("/comments/totalCount", json!(2)),
+            ("/comments/pageInfo/hasNextPage", json!(true)),
+            ("/comments/pageInfo/hasNextPage", Value::Null),
+        ] {
+            let mut invalid = page.clone();
+            *invalid.pointer_mut(path).unwrap() = value;
+
+            assert!(super::check_page(&invalid, 17, BODY).is_none(), "{invalid}");
+        }
+    }
 
     #[test]
     fn selects_only_the_viewers_navigation_among_unrelated_notes() {
