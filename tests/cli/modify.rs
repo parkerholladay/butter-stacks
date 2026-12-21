@@ -486,6 +486,21 @@ fn install_hook(f: &Fixture, name: &str, script: &str) {
 
 #[cfg(unix)]
 #[test]
+fn no_verify_keeps_pre_rebase_protection_for_descendants() {
+    let f = setup_ui("ui");
+    git(&f, &["switch", "web"]);
+    let ui = oid(&f, "ui");
+    install_hook(&f, "pre-rebase", "touch .git/rejected; exit 1");
+
+    reject(&f, &["modify", "--no-verify", "-m", "updated"]);
+
+    assert!(f.root.join("repo/.git/rejected").exists());
+    assert_eq!(git(&f, &["log", "-1", "--format=%s", "web"]), "updated");
+    assert_eq!(oid(&f, "ui"), ui);
+}
+
+#[cfg(unix)]
+#[test]
 fn skips_hooks_editor_and_unsafe_filters_in_ordered_preview() {
     let f = setup_ui("ui");
     git(&f, &["switch", "web"]);

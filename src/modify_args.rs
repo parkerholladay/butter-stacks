@@ -6,6 +6,7 @@ pub(crate) struct Options {
     pub(crate) stage_all: bool,
     pub(crate) stage_update: bool,
     pub(crate) dry_run: bool,
+    pub(crate) no_verify: bool,
     pub(crate) commit: bool,
     pub(crate) no_edit: bool,
     pub(crate) edit: bool,
@@ -26,11 +27,11 @@ pub(crate) fn parse_args(args: &[String]) -> CliResult<Options> {
             "--message" => "m",
             "--commit" => "c",
             "--no-edit" => "n",
-            "--edit" | "--dry-run" => {
-                let flag = if arg == "--edit" {
-                    &mut options.edit
-                } else {
-                    &mut options.dry_run
+            "--edit" | "--dry-run" | "--no-verify" => {
+                let flag = match arg.as_str() {
+                    "--edit" => &mut options.edit,
+                    "--no-verify" => &mut options.no_verify,
+                    _ => &mut options.dry_run,
                 };
                 if *flag {
                     return Err(warning(format!("duplicate {arg}")));

@@ -162,6 +162,9 @@ pub(crate) fn commit(
 ) -> CliResult<()> {
     let mut command = git::git_command(None, &["commit", "--quiet"]);
     command.args(extra_args);
+    if options.no_verify {
+        command.arg("--no-verify");
+    }
     if !options.commit {
         command.arg("--amend");
         if allow_empty_amend {

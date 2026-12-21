@@ -57,7 +57,7 @@ replace names in angle brackets with your own values.
 
 ## Global options
 
-Use these with any command, before or after its name or between complete
+Unless noted, use these with any command, before or after its name or between complete
 arguments. Keep each option separate and use it only once (`-q` and `--quiet`
 are the same option). Don't put `-q` in a cluster, put a flag between an
 option and its value, or put global options after the literal `--` separator.
@@ -68,6 +68,7 @@ Command options such as `--dry-run` still go **after** the command.
 | `-q`, `--quiet` | Hide routine success and no-op messages, including navigation, installation, Git commit summaries and PR results | Show progress as it happens |
 | `--no-interactive` | Skip Butter Stacks prompts and the commit editor, even in a terminal | Prompt when needed if stdin and stderr are terminals |
 | `--no-color` | Disable `bs` colors and bold text, including selection prompt colors, without disabling clickable PR links | Style listings, previews, PR results and diagnostics on supported terminals; use the prompt library's default colors |
+| `--no-verify` | Skip `pre-commit`, `commit-msg`, or `pre-push` Git hooks. Available only for `create`, `modify`, `squash`, and `submit` | Off |
 
 Quiet mode still shows prompts, warnings, recovery steps, help, version,
 listings, query results, completion scripts and all previews. On failure, check stderr for
@@ -224,8 +225,8 @@ bs init main
 ### `create`
 
 ```text
-bs create <branch> [-m <message>] [-a | -u] [--dry-run]
-bs create [--dry-run] -- <branch>
+bs create <branch> [-m <message>] [-a | -u] [--no-verify] [--dry-run]
+bs create [--no-verify] [--dry-run] -- <branch>
 ```
 
 Start on trunk or a tracked branch. `bs create` stages your selection, creates
@@ -247,6 +248,7 @@ before retrying.
 | `-m <message>` | Supply the commit message | Git editor interactively; required for a commit otherwise |
 | `-a`, `--all` | Stage all changes, including new non-ignored files | No automatic staging |
 | `-u`, `--update` | Stage tracked changes, including deletions | No automatic staging |
+| `--no-verify` | Skip `pre-commit` and `commit-msg` if creating a commit | Off |
 | `--dry-run` | Preview the child, parent, files to stage and final files to commit | Create the branch and commit staged changes |
 | `-h`, `--help` | Show usage instead of creating a branch | Off |
 
@@ -522,7 +524,7 @@ can suggest a `cd` command instead of switching here.
 ### `modify`
 
 ```text
-bs modify [-c|--commit] [-a|--all | -u|--update] [-m|--message <message> | -n|--no-edit | --edit] [--dry-run]
+bs modify [-c|--commit] [-a|--all | -u|--update] [-m|--message <message> | -n|--no-edit | --edit] [--no-verify] [--dry-run]
 ```
 
 Amend the last commit on the current tracked branch, replay only its
@@ -538,6 +540,7 @@ the first one. You can't modify trunk.
 | `-m`, `--message <message>` | Set the commit message instead of opening the editor | Git editor interactively; required otherwise unless amending with `-n` |
 | `-n`, `--no-edit` | Keep the existing message when amending | Off |
 | `--edit` | Open the Git editor when amending | On interactively unless `-m` or `-n` is given |
+| `--no-verify` | Skip `pre-commit` and `commit-msg` for the amend or new commit, not descendant replay | Off |
 | `--dry-run` | Preview staging, commit and descendant replay without changing files, index, branches or tracking | Apply the changes |
 | `-h`, `--help` | Show usage instead of modifying the branch | Off |
 
@@ -625,7 +628,7 @@ with `--dry-run`.
 
 ### `squash`
 
-`bs squash [-m|--message <message> | -n|--no-edit | --edit] [--dry-run]`
+`bs squash [-m|--message <message> | -n|--no-edit | --edit] [--no-verify] [--dry-run]`
 
 Replace two or more linear commits belonging to the current tracked branch
 with one commit on its replay cutoff. Keep the oldest commit's author and
@@ -641,6 +644,7 @@ with `--dry-run`.
 | `-m`, `--message <message>` | Supply a new message as a separate argument | Edit the oldest message interactively |
 | `-n`, `--no-edit` | Reuse the oldest commit's message unchanged | Off |
 | `--edit` | Open Git's editor with the oldest message | On interactively unless `-m` or `-n` is given |
+| `--no-verify` | Skip `pre-commit` and `commit-msg` for the squash commit, not descendant replay | Off |
 | `--dry-run` | Preview the squash and replays without writing, running hooks or opening the editor | Perform the squash |
 | `-h`, `--help` | Show usage instead of squashing | Off |
 
@@ -880,7 +884,7 @@ bs ls
 
 ### `submit`
 
-`bs submit [--stack] [--dry-run]`
+`bs submit [--stack] [--no-verify] [--dry-run]`
 
 Publish one GitHub PR per selected layer, starting at the root. Each PR
 targets its parent; the root targets remote trunk. Start on a tracked
@@ -890,6 +894,7 @@ and restack if a child is missing its non-trunk parent's commits.
 | Option | Purpose | Default |
 | --- | --- | --- |
 | `--stack` | Also publish all descendants of the current branch; takes **no value** | Root through current branch only |
+| `--no-verify` | Skip the local `pre-push` hook for every selected branch, including `--stack` descendants; lease checks still apply | Off |
 | `--dry-run` | Preview pushes and PR actions and check navigation comments using authenticated reads | Publish immediately |
 | `-h`, `--help` | Show usage without contacting GitHub | Off |
 

@@ -106,7 +106,7 @@ fn completes_global_options_without_consuming_prefixes_values_or_literals() {
 
     assert_eq!(
         replies,
-        "[--quiet]\n[track]\n[submit]\n[--no-interactive]\n[-q]\n[--quiet]\n[]\n[]\n[]\n[]\n[]\n[]\n[--quiet]\n[]\n[]\n[]\n[--dry-run]\n"
+        "[--quiet]\n[track]\n[submit]\n[--no-verify --no-interactive]\n[-q]\n[--quiet]\n[]\n[]\n[]\n[]\n[]\n[]\n[--quiet]\n[]\n[]\n[]\n[--dry-run]\n"
     );
 }
 
@@ -126,7 +126,7 @@ fn completes_create_short_cluster_only_after_the_message() {
         ",
     );
 
-    let remaining = "[--dry-run -q --quiet --no-interactive --no-color]\n";
+    let remaining = "[--dry-run --no-verify -q --quiet --no-interactive --no-color]\n";
     assert_eq!(replies, format!("[]\n{}[]\n", remaining.repeat(3)));
 }
 
@@ -159,7 +159,7 @@ fn completes_modify_only_with_compatible_remaining_options() {
     assert_eq!(
         replies,
         format!(
-            "[modify move]\n[modify move]\n[-c --commit -a --all -u --update -m --message -n --no-edit --edit --dry-run help --help -h {globals}]\n[]\n[]\n[--dry-run {globals}]\n[-c --commit {globals}]\n[--dry-run {globals}]\n[]\n[]\n[]\n[]\n[]\n[--message]\n"
+            "[modify move]\n[modify move]\n[-c --commit -a --all -u --update -m --message -n --no-edit --edit --dry-run --no-verify help --help -h {globals}]\n[]\n[]\n[--dry-run --no-verify {globals}]\n[-c --commit --no-verify {globals}]\n[--dry-run --no-verify {globals}]\n[]\n[]\n[]\n[]\n[]\n[--message]\n"
         )
     );
 }
@@ -447,7 +447,7 @@ fn completes_previews_only_in_valid_option_positions() {
             "[--dry-run]\n[]\n[--dry-run]\n[]\n[--dry-run]\n[]\n[--dry-run]\n[]\n",
             "[--dry-run]\n[]\n",
             "[]\n[]\n[]\n[]\n[]\n[]\n",
-            "[--all --update -- --quiet --no-interactive --no-color]\n[]\n[]\n[--parent --refresh -- --quiet --no-interactive --no-color]\n[]\n[]\n",
+            "[--all --update --no-verify -- --quiet --no-interactive --no-color]\n[]\n[]\n[--parent --refresh -- --quiet --no-interactive --no-color]\n[]\n[]\n",
             "[]\n[--dry-run]\n[]\n[]\n[--dry-run]\n[--refresh]\n",
             "[]\n[--dry-run]\n[--stack]\n[-q --quiet --no-interactive --no-color]\n[]\n[--dry-run]\n[--stack]\n[-q --quiet --no-interactive --no-color]\n"
         )
