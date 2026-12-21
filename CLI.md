@@ -917,12 +917,14 @@ api: #42 (retargeted)
 web: (created)
 ```
 
-By default, publication shows the same statuses as each push and PR action
-succeeds:
+By default, publication announces the initial checks, shows each successful
+push and PR action, then announces the navigation comment updates:
 
 ```text
+Checking stack and existing PRs…
 api: #42 (retargeted)
 web: #43 (created)
+Updating stack navigation comments…
 ```
 
 In both modes, PR numbers are clickable in terminals that support links.
