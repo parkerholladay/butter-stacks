@@ -51,7 +51,7 @@ fn edit(view: &CheckoutPreview, original: &[&str], trunk: &str) -> Result<Vec<St
     parse_order(&text, original)
 }
 
-fn check_reserved_branches(common: &std::path::Path, chain: &[&Edge]) -> Result<()> {
+pub(super) fn check_reserved_branches(common: &std::path::Path, chain: &[&Edge]) -> Result<()> {
     let moved: std::collections::HashSet<_> =
         chain.iter().map(|edge| edge.child.as_bytes()).collect();
     // Worktree porcelain reports a detached HEAD while Git still owns the branch.

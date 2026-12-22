@@ -16,6 +16,8 @@ use harness::{Terminal, expected_problem, install_executable, strip_color};
 mod completion;
 #[path = "cli/dry_run.rs"]
 mod dry_run;
+#[path = "cli/fold.rs"]
+mod fold;
 #[path = "cli/forks.rs"]
 mod forks;
 #[path = "cli/global_options.rs"]
@@ -35,6 +37,8 @@ mod reorder;
 mod repair;
 #[path = "cli/restack.rs"]
 mod restack;
+#[path = "cli/squash.rs"]
+mod squash;
 #[cfg(unix)]
 #[path = "cli/submit.rs"]
 mod submit;

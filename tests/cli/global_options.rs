@@ -207,6 +207,35 @@ mod tty {
     use super::*;
 
     #[test]
+    fn fold_and_squash_previews_style_only_the_receiving_terminal() {
+        let f = harness::setup();
+        harness::add_layer(&f, "web", "trunk");
+        let args = ["squash", "--dry-run"];
+
+        let (error, plain) = f.assert_color_parity(Terminal::Stderr, &args, false);
+        let redirected = f.terminal_output(Terminal::Stdout(120), &args);
+
+        assert!(error.starts_with(&expected_problem(33, "need at least two commits on web")));
+        assert!(error.contains("\x1b[36mbs ls --long\x1b[0m"));
+        assert_eq!(redirected.status.code(), Some(1));
+        assert_eq!(redirected.stderr, plain.as_bytes());
+
+        let assert_preview = |args: &[&str], action: &str| {
+            let (preview, plain) = f.assert_color_parity(Terminal::Stdout(120), args, true);
+            let redirected = f.terminal_output(Terminal::Stderr, args);
+
+            assert!(preview.contains(action), "{preview:?}");
+            assert!(redirected.status.success());
+            assert_eq!(redirected.stdout, plain.as_bytes());
+        };
+
+        harness::git(&f, &["commit", "--allow-empty", "-m", "second"]);
+        assert_preview(&args, "\x1b[1mWould squash\x1b[0m web");
+        harness::add_layer(&f, "ui", "web");
+        assert_preview(&["fold", "--dry-run"], "\x1b[1mWould delete\x1b[0m ui");
+    }
+
+    #[test]
     fn color_separates_untracked_branch_problems_from_explanations() {
         let f = harness::setup();
         harness::git(&f, &["switch", "-c", "other"]);

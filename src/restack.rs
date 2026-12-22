@@ -13,11 +13,13 @@ use crate::{
 };
 
 mod checkout;
+pub(crate) mod fold;
 mod history;
 mod modify;
 pub(crate) mod move_branch;
 pub(crate) mod reorder;
 mod scope;
+pub(crate) mod squash;
 mod sync;
 use history::History;
 pub(crate) use modify::plan_modify;
@@ -25,6 +27,37 @@ use scope::{Reparent, Scope};
 
 fn short(reference: &str) -> &str {
     reference.strip_prefix("refs/heads/").unwrap_or(reference)
+}
+
+fn check_history_overlays(common: &Path) -> Result<()> {
+    let grafts = common.join("info/grafts");
+    match fs::symlink_metadata(&grafts) {
+        Ok(info) if !info.is_file() => {
+            return Err(failure("cannot inspect Git grafts").detail(grafts.display()));
+        }
+        Ok(info) if info.len() != 0 => {
+            return Err(
+                warning("legacy Git grafts can hide commit parents").text(format!(
+                    "; review {} and retry with unmodified history",
+                    grafts.display()
+                )),
+            );
+        }
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            return Err(failure("cannot inspect Git grafts").detail(error));
+        }
+        _ => {}
+    }
+    let refs = git::run_git_output(&["for-each-ref", "--count=1", "refs/replace/"])?;
+    if !refs.status.success() || !refs.stderr.is_empty() {
+        return Err(failure("cannot inspect Git replacement refs").stderr(&refs.stderr));
+    }
+    if !refs.stdout.is_empty() {
+        return Err(warning("Git replacement refs can hide commit parents")
+            .inspect("git replace -l")
+            .text(" and retry with unmodified history"));
+    }
+    Ok(())
 }
 
 fn current() -> Result<String> {

@@ -87,7 +87,7 @@ pub(super) fn run(options: Options, invocation: &mut Invocation) -> CliResult<()
     let transition = (!has_changes)
         .then(|| git::RefTransition::start(&branch, &tip))
         .transpose()?;
-    commit(&options, has_changes).map_err(|error| {
+    commit(&options, !has_changes, &[]).map_err(|error| {
         error
             .text(format!(
                 " on {name} (original tip {tip}); no replay started"
@@ -148,18 +148,23 @@ fn plan_commit(
     Ok(parents)
 }
 
-fn check_operations(common: &Path) -> CliResult<()> {
+pub(crate) fn check_operations(common: &Path) -> CliResult<()> {
     if common.join("butter-stacks.lock").exists() {
         return Err(store::locked());
     }
     create::ensure_no_operation_files()
 }
 
-fn commit(options: &Options, has_changes: bool) -> CliResult<()> {
+pub(crate) fn commit(
+    options: &Options,
+    allow_empty_amend: bool,
+    extra_args: &[&str],
+) -> CliResult<()> {
     let mut command = git::git_command(None, &["commit", "--quiet"]);
+    command.args(extra_args);
     if !options.commit {
         command.arg("--amend");
-        if !has_changes {
+        if allow_empty_amend {
             command.arg("--allow-empty");
         }
     }
@@ -181,7 +186,7 @@ fn commit(options: &Options, has_changes: bool) -> CliResult<()> {
     Ok(())
 }
 
-fn commit_info(tip: &str, format: &str) -> CliResult<String> {
+pub(crate) fn commit_info(tip: &str, format: &str) -> CliResult<String> {
     Ok(run_git(&[
         "--no-replace-objects",
         "show",

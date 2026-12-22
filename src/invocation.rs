@@ -34,6 +34,7 @@ impl Invocation {
                     expects_value = matches!(
                         (local.first().map(String::as_str), arg.as_str()),
                         (Some("create"), "-m" | "-am" | "-um")
+                            | (Some("squash"), "-m" | "--message")
                             | (
                                 Some("modify"),
                                 "--message"
@@ -174,6 +175,7 @@ mod tests {
         for (command, options) in [
             ("create", "-m -am -um"),
             ("modify", "--message -m -am -um -cm -cam -acm -cum -ucm"),
+            ("squash", "-m --message"),
             ("track", "--parent"),
             ("upgrade", "--version"),
             ("move", "-s --source"),

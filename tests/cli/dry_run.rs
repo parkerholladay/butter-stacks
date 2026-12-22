@@ -400,7 +400,7 @@ fn rejects_unsupported_and_repeated_flags_without_writing() {
     ] {
         check(&fixture, &checkout, &[command, "--dry-run"], false);
     }
-    for command in ["track", "create", "restack", "sync"] {
+    for command in ["track", "create", "fold", "squash", "restack", "sync"] {
         check(
             &fixture,
             &checkout,
