@@ -44,23 +44,6 @@ fn get_help(fixture: &Fixture, args: &[&str]) -> String {
 }
 
 #[test]
-fn submit_help_discloses_upstream_replacement_and_partial_effects() {
-    let f = Fixture::new();
-
-    let page = get_help(&f, &["help", "submit"]);
-
-    assert!(!page.to_ascii_lowercase().contains("cache"), "{page}");
-    for text in [
-        "--set-upstream",
-        "replace",
-        "later",
-        "without pushing or writing",
-    ] {
-        assert!(page.contains(text), "{page}");
-    }
-}
-
-#[test]
 fn upgrade_help_distinguishes_checking_from_an_explicit_downgrade() {
     let f = Fixture::new();
 
@@ -92,84 +75,6 @@ fn uninstall_help_explains_consent_and_cleanup_scope() {
         "bs uninstall --yes",
     ] {
         assert!(page.contains(text), "{text}: {page}");
-    }
-}
-
-#[test]
-fn sync_help_explains_optional_local_cleanup() {
-    let f = Fixture::new();
-
-    let page = get_help(&f, &["help", "sync"]);
-
-    for text in [
-        "eligible local branches",
-        "default: No",
-        "non-interactive",
-        "cleanup candidates",
-    ] {
-        assert!(page.contains(text), "{page}");
-    }
-}
-
-#[test]
-fn create_help_explains_short_cluster_messages() {
-    let f = Fixture::new();
-
-    let help = get_help(&f, &["help", "create"]);
-
-    assert!(help.contains("Switch to the child before committing"));
-    assert!(help.contains("-am \"Add API\""));
-    assert!(help.contains("-um"));
-    assert!(help.contains("separate argument"));
-}
-
-#[test]
-fn modify_help_explains_commit_and_replay_choices() {
-    let f = Fixture::new();
-
-    let page = get_help(&f, &["help", "modify"]);
-
-    for text in [
-        "Amend",
-        "descendants",
-        "--commit",
-        "--message",
-        "--no-edit",
-        "--edit",
-        "--all",
-        "--update",
-        "-cam",
-        "non-interactive",
-        "bs continue",
-        "bs abort",
-    ] {
-        assert!(page.contains(text), "{text}: {page}");
-    }
-}
-
-#[test]
-fn distinguishes_combining_branches_from_combining_commits() {
-    let f = Fixture::new();
-
-    let fold = get_help(&f, &["help", "fold"]);
-    let squash = get_help(&f, &["help", "squash"]);
-
-    for text in ["--keep", "parent", "preserve", "trunk"] {
-        assert!(fold.contains(text), "{text}: {fold}");
-    }
-    for text in [
-        "oldest",
-        "--message",
-        "--no-edit",
-        "--edit",
-        "non-interactive",
-    ] {
-        assert!(squash.contains(text), "{text}: {squash}");
-    }
-    for page in [fold, squash] {
-        for text in ["descendants", "bs continue", "bs abort"] {
-            assert!(page.contains(text), "{text}: {page}");
-        }
     }
 }
 
@@ -272,46 +177,6 @@ fn distinguishes_the_quick_reference_from_the_full_index() {
         assert!(full.contains(flag), "{flag}");
     }
     assert!(!full.contains("__complete"));
-}
-
-#[test]
-fn explains_switch_picker_filter_and_literal_destination() {
-    let f = Fixture::new();
-
-    let page = get_help(&f, &["help", "switch"]);
-
-    for text in [
-        "bs switch --stack",
-        "bs switch --trunk",
-        "-t, --trunk",
-        "ancestors",
-        "descendants",
-        "trunk",
-        "bs switch -- help",
-    ] {
-        assert!(page.contains(text), "{page}");
-    }
-    assert!(!page.contains("--stack <"));
-}
-
-#[test]
-fn explains_leaf_first_recovery_and_read_only_inspection() {
-    let f = Fixture::new();
-
-    let untrack = get_help(&f, &["help", "untrack"]);
-    let ls = get_help(&f, &["help", "ls"]);
-
-    for text in [
-        "current branch",
-        "leaf",
-        "bs untrack --missing --dry-run",
-        "bs untrack -- help",
-        "Restore",
-    ] {
-        assert!(untrack.contains(text), "{untrack}");
-    }
-    assert!(ls.contains("bs untrack --missing --dry-run"));
-    assert!(ls.contains("stale"));
 }
 
 #[test]

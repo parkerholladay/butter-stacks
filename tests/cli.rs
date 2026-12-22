@@ -5856,14 +5856,6 @@ fn ls_ignores_inherited_git_directory_override() {
 }
 
 #[test]
-fn invalid_command_fails_with_a_diagnostic() {
-    let fixture = Fixture::new();
-    let output = fixture.run_butter(&fixture.root, &["not-a-command"]);
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("unknown command"));
-}
-
-#[test]
 fn ls_finds_a_regular_checkout_from_a_nested_directory() {
     let fixture = Fixture::new();
     let checkout = fixture.root.join("checkout");

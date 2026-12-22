@@ -608,6 +608,131 @@ mod tests {
         "help",
     ];
 
+    fn get_help(topic: &str) -> String {
+        render(&["help".into(), topic.into()]).unwrap().unwrap()
+    }
+
+    #[test]
+    fn submit_help_discloses_upstream_replacement_and_partial_effects() {
+        let page = get_help("submit");
+
+        assert!(!page.to_ascii_lowercase().contains("cache"), "{page}");
+        for text in [
+            "--set-upstream",
+            "replace",
+            "later",
+            "without pushing or writing",
+        ] {
+            assert!(page.contains(text), "{page}");
+        }
+    }
+
+    #[test]
+    fn sync_help_explains_optional_local_cleanup() {
+        let page = get_help("sync");
+
+        for text in [
+            "eligible local branches",
+            "default: No",
+            "non-interactive",
+            "cleanup candidates",
+        ] {
+            assert!(page.contains(text), "{page}");
+        }
+    }
+
+    #[test]
+    fn create_help_explains_short_cluster_messages() {
+        let help = get_help("create");
+
+        assert!(help.contains("Switch to the child before committing"));
+        assert!(help.contains("-am \"Add API\""));
+        assert!(help.contains("-um"));
+        assert!(help.contains("separate argument"));
+    }
+
+    #[test]
+    fn modify_help_explains_commit_and_replay_choices() {
+        let page = get_help("modify");
+
+        for text in [
+            "Amend",
+            "descendants",
+            "--commit",
+            "--message",
+            "--no-edit",
+            "--edit",
+            "--all",
+            "--update",
+            "-cam",
+            "non-interactive",
+            "bs continue",
+            "bs abort",
+        ] {
+            assert!(page.contains(text), "{text}: {page}");
+        }
+    }
+
+    #[test]
+    fn distinguishes_combining_branches_from_combining_commits() {
+        let fold = get_help("fold");
+        let squash = get_help("squash");
+
+        for text in ["--keep", "parent", "preserve", "trunk"] {
+            assert!(fold.contains(text), "{text}: {fold}");
+        }
+        for text in [
+            "oldest",
+            "--message",
+            "--no-edit",
+            "--edit",
+            "non-interactive",
+        ] {
+            assert!(squash.contains(text), "{text}: {squash}");
+        }
+        for page in [fold, squash] {
+            for text in ["descendants", "bs continue", "bs abort"] {
+                assert!(page.contains(text), "{text}: {page}");
+            }
+        }
+    }
+
+    #[test]
+    fn explains_switch_picker_filter_and_literal_destination() {
+        let page = get_help("switch");
+
+        for text in [
+            "bs switch --stack",
+            "bs switch --trunk",
+            "-t, --trunk",
+            "ancestors",
+            "descendants",
+            "trunk",
+            "bs switch -- help",
+        ] {
+            assert!(page.contains(text), "{page}");
+        }
+        assert!(!page.contains("--stack <"));
+    }
+
+    #[test]
+    fn explains_leaf_first_recovery_and_read_only_inspection() {
+        let untrack = get_help("untrack");
+        let ls = get_help("ls");
+
+        for text in [
+            "current branch",
+            "leaf",
+            "bs untrack --missing --dry-run",
+            "bs untrack -- help",
+            "Restore",
+        ] {
+            assert!(untrack.contains(text), "{untrack}");
+        }
+        assert!(ls.contains("bs untrack --missing --dry-run"));
+        assert!(ls.contains("stale"));
+    }
+
     #[test]
     fn lists_preview_only_on_supported_command_forms() {
         let full = render(&["help".into(), "--all".into()]).unwrap().unwrap();
