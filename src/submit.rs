@@ -183,12 +183,9 @@ fn validate(
     remote_trunk: &str,
 ) -> Result<()> {
     let trunk = &selected[0].parent;
-    if nav::is_symbolic_branch(trunk)? {
-        return Err(warning("configure a direct local branch as trunk"));
-    }
     for edge in selected {
         let head = short(&edge.child);
-        if head == remote_trunk || nav::is_symbolic_branch(&edge.child)? {
+        if head == remote_trunk {
             return Err(warning(format!("cannot publish {head}"))
                 .text("; choose a direct branch distinct from remote trunk"));
         }
@@ -200,12 +197,14 @@ fn validate(
         }
         let tip = &inspection.tips[&edge.child].oid;
         let parent = &inspection.tips[&edge.parent].oid;
-        if tip == &edge.cutoff || git::is_ancestor(tip, parent)? {
+        // Inspection already proved the fresh cutoff is an ancestor of this tip.
+        let parent_moved = parent != &edge.cutoff;
+        if tip == &edge.cutoff || (parent_moved && git::is_ancestor(tip, parent)?) {
             return Err(warning(format!("empty layer {head}"))
                 .text("; add a commit or check for landed work with ")
                 .command("bs sync"));
         }
-        if &edge.parent != trunk && !git::is_ancestor(parent, tip)? {
+        if parent_moved && &edge.parent != trunk && !git::is_ancestor(parent, tip)? {
             return Err(
                 warning(format!("{head} does not include {}", short(&edge.parent)))
                     .text("; run ")
@@ -228,13 +227,20 @@ fn prepare<'a>(
     let mut layers = Vec::new();
     let mut entries = Vec::new();
     let mut depths = HashMap::new();
-    for edge in tree {
-        let head = short(&edge.child);
-        let tip = &inspection.tips[&edge.child].oid;
-        let publish = selected.iter().any(|e| e.child == edge.child);
-        let pr = gh.find_pr(head, publish.then_some(tip.as_str()))?;
+    let heads: Vec<_> = tree
+        .iter()
+        .map(|edge| {
+            let tip = selected
+                .iter()
+                .any(|e| e.child == edge.child)
+                .then(|| inspection.tips[&edge.child].oid.as_str());
+            (short(&edge.child), tip)
+        })
+        .collect();
+    let pulls = gh.find_prs(&heads)?;
+    for ((edge, (head, tip)), pr) in tree.iter().zip(heads).zip(pulls) {
         let depth = depths.get(&edge.parent).copied().unwrap_or(0);
-        let visible = publish || pr.is_some();
+        let visible = tip.is_some() || pr.is_some();
         depths.insert(&edge.child, depth + usize::from(visible));
         if !visible {
             continue;
@@ -244,9 +250,9 @@ fn prepare<'a>(
             depth,
             number: pr.as_ref().map(|pr| pr.number),
         });
-        if !publish {
+        let Some(tip) = tip else {
             continue;
-        }
+        };
         let base = if edge.parent == selected[0].parent {
             remote_trunk
         } else {

@@ -3,6 +3,8 @@ use crate::{failure, warning};
 use serde_json::Value;
 use std::process::Command;
 
+mod pulls;
+
 pub(super) struct Github<'a> {
     pub repo: &'a str,
     viewer: u64,
@@ -119,7 +121,7 @@ impl<'a> Github<'a> {
         Ok(items)
     }
 
-    pub fn find_pr(&self, head: &str, tip: Option<&str>) -> Result<Option<Pull>> {
+    fn find_pr(&self, head: &str, tip: Option<&str>) -> Result<Option<Pull>> {
         let owner = self.repo.split_once('/').unwrap().0;
         let pulls = self
             .list(
