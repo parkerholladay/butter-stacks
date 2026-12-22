@@ -27,6 +27,7 @@ Update and publish
   bs pop                       Remove this tip and keep its work staged
   bs fold                      Join this branch to its parent, keeping commits
   bs squash                    Combine this branch's own commits into one
+  bs rename [<new-name>]       Rename this branch and keep its stack links
   bs move [<destination>]      Move a branch and its descendants
   bs reorder                   Edit the order from trunk to this branch
   bs restack                   Rebase branches onto their parents
@@ -307,6 +308,27 @@ bs continue. Use bs abort to cancel only the active rebase, not the squash.",
                 examples: "bs squash --dry-run\n  bs squash -m \"Add web interface\"",
             },
             Command {
+                name: "rename",
+                arguments: &[
+                    "[<new-name>] [-f|--force] [--dry-run]",
+                    "[-f|--force] [--dry-run] -- <new-name>",
+                ],
+                purpose: "Rename the current tracked branch locally without replaying commits.",
+                details: "Trunk cannot be renamed. Give an exact new Git branch name or edit
+the current name in a terminal. Use -- before a literal name of help.
+The same name does nothing. Child links follow; replay cutoffs stay put.
+
+  -f, --force  Acknowledge a PR last seen open for either name.
+               Never overwrite a branch or existing branch settings.
+  --dry-run    Preview the rename and stack links without writing.
+
+Git keeps the upstream. Remote branches and PRs do not move. Preview
+the next publish with bs submit --dry-run; it may create a PR or update
+one for the new name. If Git moves but saving fails, follow the recovery
+instructions before continuing.",
+                examples: "bs rename api-v2 --dry-run\n  bs rename api-v2\n  bs rename -- help",
+            },
+            Command {
                 name: "move",
                 arguments: &["[<destination>] [-s|--source <branch>] [--dry-run]"],
                 purpose: "Move a tracked branch and its descendants onto a local branch.",
@@ -496,7 +518,7 @@ even an empty NO_COLOR disables prompt colors.
 
 Put help, -h or --help before or after a command for details and examples.
 Use -- before a literal branch named help with init, create, track, untrack,
-switch or move.",
+switch, rename or move.",
     );
     index
 }
@@ -549,7 +571,7 @@ pub(super) fn render(args: &[String]) -> CliResult<Option<String>> {
 mod tests {
     use super::render;
 
-    const TOPICS: [&str; 29] = [
+    const TOPICS: [&str; 30] = [
         "init",
         "create",
         "track",
@@ -568,6 +590,7 @@ mod tests {
         "pop",
         "fold",
         "squash",
+        "rename",
         "move",
         "reorder",
         "restack",
@@ -625,6 +648,7 @@ mod tests {
         for words in [
             ["create", "--", "help"],
             ["move", "--", "help"],
+            ["rename", "--", "help"],
             ["create", "-m", "help"],
             ["up", "--stack", "help"],
             ["submit", "--stack", "help"],

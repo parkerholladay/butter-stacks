@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) const COMMANDS: [&str; 29] = [
+pub(super) const COMMANDS: [&str; 30] = [
     "init",
     "create",
     "track",
@@ -19,6 +19,7 @@ pub(super) const COMMANDS: [&str; 29] = [
     "pop",
     "fold",
     "squash",
+    "rename",
     "move",
     "reorder",
     "restack",
@@ -221,6 +222,7 @@ fn distinguishes_the_quick_reference_from_the_full_index() {
         "bs fold",
         "bs pop",
         "bs squash",
+        "bs rename [<new-name>]",
         "bs move [<destination>]",
         "bs reorder",
         "restack",
@@ -233,6 +235,7 @@ fn distinguishes_the_quick_reference_from_the_full_index() {
     }
     for option in [
         "--refresh",
+        "--force",
         "--branch",
         "--missing",
         "--stack",
@@ -305,6 +308,7 @@ fn lists_preview_only_on_supported_command_forms() {
                 | "fold"
                 | "pop"
                 | "squash"
+                | "rename"
                 | "move"
                 | "reorder"
                 | "restack"

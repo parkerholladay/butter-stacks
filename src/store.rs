@@ -21,6 +21,29 @@ pub(super) fn transact(
     color: Color,
     validate: impl Fn() -> CliResult<()>,
 ) -> CliResult<bool> {
+    replace(
+        common_dir,
+        state_path,
+        lock_name,
+        expected,
+        desired,
+        color,
+        (&validate, &validate),
+    )
+}
+
+pub(super) fn replace(
+    common_dir: &Path,
+    state_path: &Path,
+    lock_name: &str,
+    expected: Option<&[u8]>,
+    desired: &[u8],
+    color: Color,
+    (before_stage, before_replace): (
+        impl FnOnce() -> CliResult<()>,
+        impl FnOnce() -> CliResult<()>,
+    ),
+) -> CliResult<bool> {
     let lock = common_dir.join(lock_name);
     fs::create_dir(&lock).map_err(|error| {
         if error.kind() == io::ErrorKind::AlreadyExists {
@@ -42,7 +65,7 @@ pub(super) fn transact(
         if current.as_deref() != expected {
             return Err("tracked stacks metadata changed during operation".into());
         }
-        validate()?;
+        before_stage()?;
         if current.as_deref() == Some(desired) {
             return Ok(false);
         }
@@ -59,7 +82,7 @@ pub(super) fn transact(
         file.sync_all()
             .map_err(|error| failure("could not sync temporary metadata").detail(error))?;
         drop(file);
-        validate()?;
+        before_replace()?;
         fs::rename(&temp, state_path)
             .map_err(|error| failure("could not replace tracked stacks metadata").detail(error))?;
         owned_temp = None;

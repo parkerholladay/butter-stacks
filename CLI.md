@@ -45,6 +45,7 @@ From `web`, these commands have different scopes:
 | `bs fold` | Combine `web` and `api`, then restack both `ui` and `mobile` |
 | `bs squash` | Replace `web`'s own commits with one, then replay only `ui` |
 | `bs move main` | Move `web` onto `main`, then replay `ui` onto `web` |
+| `bs rename site` | Rename `web` locally and update the saved parent of `ui` |
 | `bs reorder` | Edit `api` and `web`; replay the stack including `mobile` and `ui` |
 | `bs restack` | `api`, `web`, `ui` |
 | `bs sync` | Updates `main` and its remote-tracking ref, checks for landings and restacks the whole `api` stack (including `mobile`) if behind |
@@ -131,7 +132,7 @@ bs submit --help
 no longer disambiguate a branch: `bs create help --no-interactive` now shows
 help too. Use `bs create --no-interactive -- help` to create it unattended.
 Use `bs create -- help`, `bs init -- help`, `bs track -- help`,
-`bs untrack -- help`, `bs switch -- help` or `bs move -- help` to pass a single
+`bs untrack -- help`, `bs switch -- help`, `bs rename -- help` or `bs move -- help` to pass a single
 literal branch name. These forms still validate the name. With more arguments,
 `bs track help --parent main` already treats `help` as a branch. Values such as
 `-m help`, `--parent help`, `bs info -b help` and `bs up --stack help` also stay literal.
@@ -649,6 +650,43 @@ bs squash --dry-run
 bs squash -m "Add web interface"
 ```
 
+### `rename`
+
+```text
+bs rename [<new-name>] [-f|--force] [--dry-run]
+bs rename [-f|--force] [--dry-run] -- <new-name>
+```
+
+Rename the current tracked branch, not trunk. Stay on the same commit with
+the same staged and unstaged work. Saved child links follow the rename,
+even for missing children. Replay cutoffs don't change: if you amended
+`api` in Git, its children may still need `bs restack` after the rename.
+
+| Argument or option | Purpose | Default |
+| --- | --- | --- |
+| `<new-name>` | Exact local Git branch name, without shorthand expansion. The same name does nothing | Edit the current name interactively, even for previews; required in scripts |
+| `-f`, `--force` | Acknowledge cached open PRs, never overwrite a branch, saved name or branch settings | Stop before writing if either name was last seen with an open PR |
+| `--dry-run` | Preview the rename and stack links without writing or requiring PR acknowledgement | Perform the rename |
+| `--` | Treat the following name literally, as in `bs rename -- help` | Off |
+| `-h`, `--help` | Show usage instead of renaming | Off |
+
+```sh
+bs rename api-v2 --dry-run
+bs rename api-v2
+```
+
+This works offline. The local reflog and Git upstream follow the branch.
+Remote branches, PRs and cached observations stay under their original
+names. Cached PRs for the same GitHub repository can be stale or missing;
+`bs rename` never checks live PRs. Run `bs submit --dry-run` before
+publishing: submit may create a new PR or update one for the destination.
+A successful submit push sets the upstream.
+
+Git and the stack file are separate writes. If Git moves the branch but
+the old stack file remains, check refs and branch settings before using
+the suggested inverse rename. If the state is uncertain, stop and inspect
+`git status`, `git branch -vv`, `git reflog` and `bs ls` before changing anything.
+
 ### `move`
 
 `bs move [<destination>] [-s|--source <branch>] [--dry-run]`
@@ -920,6 +958,10 @@ For `switch`, completion suggests trunk and live tracked branches, but
 no branch names after `--stack` or a destination.
 For `move`, completion suggests tracked sources and excludes the source
 and its descendants from destination choices.
+For `rename`, completion suggests flags and only the current tracked
+branch name (never trunk). To fix a typo, type `bs rename feat/` and
+press Tab to fill in a name like `feat/fxi-login`, then edit it before
+pressing Enter. For a branch named `help`, type `bs rename -- he` and press Tab.
 For `untrack`, completion suggests live tracked leaves available here,
 not branch names after `--missing`.
 

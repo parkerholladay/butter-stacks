@@ -268,8 +268,11 @@ fn options_for_command(previous: &[String]) -> Option<Vec<&'static str>> {
     if matches!(command.as_str(), "-V" | "--version") && args.is_empty() {
         return Some(vec![]);
     }
-    let can_add_branch_options =
-        args == ["help"] && matches!(command.as_str(), "create" | "track" | "untrack" | "move");
+    let can_add_branch_options = args == ["help"]
+        && matches!(
+            command.as_str(),
+            "create" | "track" | "untrack" | "move" | "rename"
+        );
     if args.len() == 1
         && !can_add_branch_options
         && help::render(previous).is_ok_and(|page| page.is_some())
@@ -317,6 +320,20 @@ fn options_for_command(previous: &[String]) -> Option<Vec<&'static str>> {
         "pop" | "reorder" if args.is_empty() => vec!["--dry-run"],
         "pop" | "reorder" if args == ["--dry-run"] => vec![],
         "fold" | "squash" => get_combine_options(command, args)?,
+        "rename" => {
+            let options = crate::rename::parse_args(args).ok()?;
+            let mut flags = Vec::new();
+            if !options.force {
+                flags.extend(["-f", "--force"]);
+            }
+            if !options.dry_run {
+                flags.push("--dry-run");
+            }
+            if options.name.is_none() {
+                flags.push("--");
+            }
+            flags
+        }
         "move" => {
             let options = move_branch::parse_args(args).ok()?;
             let mut flags = Vec::new();
@@ -453,6 +470,17 @@ fn get_combine_options(command: &str, args: &[String]) -> Option<Vec<&'static st
 
 fn branches(previous: &[String]) -> CliResult<Vec<String>> {
     match previous {
+        [command, args @ ..] if command == "rename" && can_complete_rename(args) => {
+            let (file, _, state) = crate::nav::read_metadata()?;
+            let current = crate::rename::read_source(file.parent().unwrap(), &state)?;
+            Ok(vec![
+                current
+                    .reference
+                    .strip_prefix("refs/heads/")
+                    .unwrap()
+                    .to_owned(),
+            ])
+        }
         [command, args @ ..] if command == "move" => complete_move(args),
         [command, args @ ..]
             if (command == "switch" && (args.is_empty() || args == ["--"]))
@@ -558,6 +586,14 @@ fn branches(previous: &[String]) -> CliResult<Vec<String>> {
         }
         _ => Ok(vec![]),
     }
+}
+
+fn can_complete_rename(args: &[String]) -> bool {
+    let args = match args {
+        [before @ .., separator] if separator == "--" => before,
+        _ => args,
+    };
+    crate::rename::parse_args(args).is_ok_and(|options| options.name.is_none())
 }
 
 fn complete_move(args: &[String]) -> CliResult<Vec<String>> {
@@ -766,10 +802,46 @@ mod tests {
     }
 
     #[test]
+    fn rename_accepts_one_trailing_separator_only_before_the_name() {
+        for (input, expected) in [
+            ("", true),
+            ("--", true),
+            ("--force --dry-run --", true),
+            ("--dry-run -f", true),
+            ("-- --", false),
+            ("-- help", false),
+            ("new --", false),
+            ("-f --force", false),
+            ("--bad", false),
+        ] {
+            let args = input
+                .split_whitespace()
+                .map(String::from)
+                .collect::<Vec<_>>();
+
+            let available = super::can_complete_rename(&args);
+
+            assert_eq!(available, expected, "{input}");
+        }
+    }
+
+    #[test]
+    fn rename_offers_only_unused_flags_and_separator_before_the_name() {
+        assert_eq!(get_options("rename -f"), Some(vec!["--dry-run", "--"]));
+        assert_eq!(
+            get_options("rename x --dry-run"),
+            Some(vec!["-f", "--force"])
+        );
+        assert_eq!(get_options("rename --force --dry-run --"), None);
+        assert_eq!(get_options("rename x y"), None);
+    }
+
+    #[test]
     fn allows_branch_options_after_bare_help_but_not_explicit_help_flags() {
         for (command, expected) in [
             ("create", "-m --dry-run -a --all -u --update"),
             ("move", "-s --source --dry-run"),
+            ("rename", "-f --force --dry-run"),
             ("track", "--dry-run --parent --refresh"),
             ("untrack", "--dry-run"),
         ] {
@@ -788,7 +860,7 @@ mod tests {
 
     #[test]
     fn distinguishes_command_and_help_topic_choices() {
-        let topics = "init create track untrack ls trunk parent children info switch up down top bottom modify pop fold squash move reorder restack sync continue abort submit upgrade uninstall completion help";
+        let topics = "init create track untrack ls trunk parent children info switch up down top bottom modify pop fold squash rename move reorder restack sync continue abort submit upgrade uninstall completion help";
         for (input, suffix) in [
             ("", "--help -h --version -V"),
             ("help", "--all all -h --help"),

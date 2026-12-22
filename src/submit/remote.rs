@@ -8,6 +8,67 @@ use std::{
 
 const FILE: &str = "butter-stacks-remote";
 
+fn read_cache(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() => fs::read(path).map(Some),
+        Ok(_) => Err(io::Error::other("expected a regular file")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Publication {
+    Unknown,
+    Unusable,
+    Pushed,
+    Open(u64),
+}
+
+pub(crate) fn read_publications(common: &Path, trunk: &str, names: [&str; 2]) -> [Publication; 2] {
+    match read_cache(&common.join(FILE)) {
+        Ok(None) => [Publication::Unknown; 2],
+        Err(_) => [Publication::Unusable; 2],
+        Ok(Some(bytes)) => {
+            let repo = crate::upstream::Upstream::resolve(trunk)
+                .ok()
+                .and_then(|u| u.repo);
+            classify_publications(&bytes, repo.as_deref(), names)
+        }
+    }
+}
+
+fn classify_publications(bytes: &[u8], repo: Option<&str>, names: [&str; 2]) -> [Publication; 2] {
+    use Publication::*;
+    let cache: Value = serde_json::from_slice(bytes).unwrap_or_default();
+    let (Some(repo), Some(repository), Some(branches)) = (
+        repo,
+        cache["repository"].as_str(),
+        cache["branches"].as_object(),
+    ) else {
+        return [Unusable; 2];
+    };
+    if cache["version"] != 1 {
+        return [Unusable; 2];
+    }
+    if !repository.eq_ignore_ascii_case(repo) {
+        return [Unknown; 2];
+    }
+    names.map(|name| {
+        let Some(row) = branches.get(name) else {
+            return Unknown;
+        };
+        if row["observed_at"].as_u64().is_none() {
+            return Unusable;
+        }
+        match snapshot_pr(&row["pr"], None)["number"].as_u64() {
+            Some(number) => Open(number),
+            None if row["pr"].is_null() => Pushed,
+            None => Unusable,
+        }
+    })
+}
+
 fn is_oid(oid: &str) -> bool {
     matches!(oid.len(), 40 | 64) && oid.bytes().all(|b| b.is_ascii_hexdigit())
 }
@@ -79,12 +140,7 @@ impl Observations {
     }
 
     fn write(self, common: &Path, path: &Path, repo: &str, remote: &str) -> io::Result<()> {
-        let bytes = match fs::symlink_metadata(path) {
-            Ok(metadata) if metadata.is_file() => fs::read(path)?,
-            Ok(_) => return Err(io::Error::other("expected a regular file")),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
-            Err(e) => return Err(e),
-        };
+        let bytes = read_cache(path)?.unwrap_or_default();
         let snapshot = self.merge(&bytes, repo, remote)?;
         let mut temp = tempfile::NamedTempFile::new_in(common)?;
         serde_json::to_writer(&mut temp, &snapshot)?;
@@ -130,6 +186,44 @@ impl Observations {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rename_uses_exact_observations_for_the_same_repository_even_after_tip_changes() {
+        use Publication::*;
+        let mut cache = json!({"version":1,"repository":"github.com/Team/Project","remote":"fork",
+            "branches":{"refs/heads/api":{"observed_at":1,"head_sha":"a".repeat(40),"pr":{"number":9,"state":"open","draft":true}},
+            "refs/heads/API":{"observed_at":2,"pr":null}}});
+        let lookup = |cache: &Value, repo| {
+            classify_publications(
+                cache.to_string().as_bytes(),
+                repo,
+                ["refs/heads/api", "refs/heads/API"],
+            )
+        };
+        let repo = Some("github.com/team/project");
+
+        assert_eq!(lookup(&cache, repo), [Open(9), Pushed]);
+        assert_eq!(
+            lookup(&cache, Some("github.com/other/project")),
+            [Unknown; 2]
+        );
+        assert_eq!(lookup(&cache, None), [Unusable; 2]);
+        cache["branches"]
+            .as_object_mut()
+            .unwrap()
+            .remove("refs/heads/API");
+        assert_eq!(lookup(&cache, repo), [Open(9), Unknown]);
+        for pr in [
+            json!({"number":0,"state":"open"}),
+            json!({"number":9,"state":"closed"}),
+        ] {
+            cache["branches"]["refs/heads/api"]["pr"] = pr;
+            assert_eq!(lookup(&cache, repo), [Unusable, Unknown]);
+        }
+        cache["version"] = json!(2);
+        assert_eq!(lookup(&cache, repo), [Unusable; 2]);
+        assert_eq!(classify_publications(b"{", repo, ["a", "b"]), [Unusable; 2]);
+    }
 
     #[test]
     fn retains_only_open_pr_fields_and_preserves_unknown_draft() {

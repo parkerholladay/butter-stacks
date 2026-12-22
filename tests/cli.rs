@@ -34,6 +34,8 @@ mod modify;
 mod move_branch;
 #[path = "cli/pop.rs"]
 mod pop;
+#[path = "cli/rename.rs"]
+mod rename;
 #[cfg(unix)]
 #[path = "cli/reorder.rs"]
 mod reorder;

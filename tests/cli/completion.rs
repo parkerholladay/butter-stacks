@@ -165,6 +165,107 @@ fn completes_modify_only_with_compatible_remaining_options() {
 }
 
 #[test]
+fn completes_rename_flags_but_not_trunk() {
+    let f = harness::setup();
+
+    let replies = run_completion(
+        &f,
+        &f.root.join("repo"),
+        "tab ren
+         tab help ren
+         tab rename --f
+         tab rename -f --f
+         tab rename trunk --d
+         tab rename tr
+         tab rename -- tr",
+    );
+
+    assert_eq!(
+        replies,
+        "[rename]\n[rename]\n[--force]\n[]\n[--dry-run]\n[]\n[]\n"
+    );
+}
+
+#[test]
+fn completes_rename_with_only_the_current_tracked_name_in_an_open_slot() {
+    let f = harness::setup();
+    let repo = f.root.join("repo");
+    harness::add_layer(&f, "feat/other", "trunk");
+    harness::add_layer(&f, "feat/fxi-login", "trunk");
+    harness::git(&f, &["branch", "feat/fix-login"]);
+
+    let replies = run_completion(
+        &f,
+        &repo,
+        "tab rename feat/
+         tab -q rename -f --dry-run feat/
+         tab rename --dry-run --force -- ''
+         tab rename feat/fix
+         tab rename other feat/
+         tab rename -- other feat/
+         tab rename -- -- feat/
+         tab rename -f --force feat/
+         git switch -q feat/fix-login
+         tab rename feat/
+         git switch -q --detach
+         tab rename feat/
+         git symbolic-ref HEAD refs/heads/feat/fxi-login
+         git update-ref -d refs/heads/feat/fxi-login
+         tab rename feat/",
+    );
+
+    assert_eq!(
+        replies,
+        "[feat/fxi-login]\n[feat/fxi-login]\n[feat/fxi-login]\n[]\n[]\n[]\n[]\n[]\n[]\n[]\n[]\n"
+    );
+}
+
+#[test]
+fn suppresses_rename_for_invalid_saved_names_and_indirect_or_missing_refs() {
+    let f = harness::setup();
+    let repo = f.root.join("repo");
+    harness::add_layer(&f, "feat/other", "trunk");
+    harness::add_layer(&f, "feat/fxi-login", "trunk");
+
+    let replies = run_completion(
+        &f,
+        &repo,
+        "tab rename feat/
+         cp .git/butter-stacks saved
+         sed 's/trunk/bad..trunk/g' saved > .git/butter-stacks
+         tab rename feat/
+         sed 's/other/other..bad/g' saved > .git/butter-stacks
+         tab rename feat/
+         mv saved .git/butter-stacks
+         git update-ref -d refs/heads/feat/fxi-login
+         git tag refs/heads/feat/fxi-login trunk
+         tab rename feat/
+         git tag -d refs/heads/feat/fxi-login > /dev/null
+         ln -s ../trunk .git/refs/heads/feat/fxi-login
+         tab rename feat/",
+    );
+
+    assert_eq!(replies, "[feat/fxi-login]\n[]\n[]\n[]\n[]\n");
+}
+
+#[test]
+fn completes_literal_help_for_rename_only_with_usable_tracking_data() {
+    let f = harness::setup();
+    let repo = f.root.join("repo");
+    harness::add_layer(&f, "help", "trunk");
+
+    let replies = run_completion(
+        &f,
+        &repo,
+        "tab rename -- he
+        printf 'invalid' > .git/butter-stacks
+        tab rename -- he",
+    );
+
+    assert_eq!(replies, "[help]\n[]\n");
+}
+
+#[test]
 fn completes_pop_and_its_unused_preview_flag_offline() {
     let f = Fixture::new();
 
@@ -623,6 +724,9 @@ fn loads_powershell_profile_and_completes_literal_live_refs() {
         Tab 'bs info --b'
         Tab 'bs -q parent -b b'
         Tab 'bs children --branch t'
+        Tab 'bs rename --f'
+        git switch -q base
+        Tab 'bs rename --force b'
     "#,
         ],
     );
@@ -633,7 +737,7 @@ fn loads_powershell_profile_and_completes_literal_live_refs() {
     );
     assert_eq!(
         String::from_utf8(output.stdout).unwrap(),
-        "[--quiet]\n[--no-color]\n[track]\n[--version]\n[]\n[submit]\n[--help]\n[--long]\n[--keep]\n[--dry-run]\n[--dry-run]\n[--dry-run]\n[]\n[--dry-run]\n[]\n[]\n[feature/auth]\n[]\n[--dry-run,-q,--quiet,--no-interactive,--no-color,base]\n[--dry-run]\n[--dry-run]\n[base]\n[base]\n[]\n[switch]\n[--stack]\n[base]\n[trunk]\n[]\n[]\n[base]\n[trunk]\n['literal/O''Brien$name']\n[trunk]\n[feature/login]\n[--branch]\n[base]\n[trunk]\n"
+        "[--quiet]\n[--no-color]\n[track]\n[--version]\n[]\n[submit]\n[--help]\n[--long]\n[--keep]\n[--dry-run]\n[--dry-run]\n[--dry-run]\n[]\n[--dry-run]\n[]\n[]\n[feature/auth]\n[]\n[--dry-run,-q,--quiet,--no-interactive,--no-color,base]\n[--dry-run]\n[--dry-run]\n[base]\n[base]\n[]\n[switch]\n[--stack]\n[base]\n[trunk]\n[]\n[]\n[base]\n[trunk]\n['literal/O''Brien$name']\n[trunk]\n[feature/login]\n[--branch]\n[base]\n[trunk]\n[--force]\n[base]\n"
     );
 }
 
@@ -786,12 +890,15 @@ fn loads_fish_completions_and_tracks_live_refs() {
         complete -C 'bs info --b'
         complete -C 'bs -q parent -b b'
         complete -C 'bs children --branch t'
+        complete -C 'bs rename --f'
+        git switch -q base
+        complete -C 'bs rename --dry-run b'
     ",
     );
 
     assert_eq!(
         replies,
-        "--quiet\n--no-color\ntrack\n--check\nsubmit\n--help\n--long\n--keep\n--dry-run\n--dry-run\n--dry-run\n--dry-run\nfeature/auth\nliteral/$name\n--dry-run\nbase\n--dry-run\n--dry-run\nbase\nbase\nswitch\n--stack\nbase\ntrunk\nbase\ntrunk\nfeature/login\n--branch\nbase\ntrunk\n"
+        "--quiet\n--no-color\ntrack\n--check\nsubmit\n--help\n--long\n--keep\n--dry-run\n--dry-run\n--dry-run\n--dry-run\nfeature/auth\nliteral/$name\n--dry-run\nbase\n--dry-run\n--dry-run\nbase\nbase\nswitch\n--stack\nbase\ntrunk\nbase\ntrunk\nfeature/login\n--branch\nbase\ntrunk\n--force\nbase\n"
     );
 }
 
@@ -807,7 +914,7 @@ fn loads_zsh_completions_and_tracks_live_refs() {
                'bs sw' 'bs switch --s' 'bs switch b' 'bs switch -- t' 'bs switch --stack b' 'bs switch trunk b'
                'bs move -s b' 'bs move --source base t'
                'bs untrack b' 'bs untrack --missing b' 'bs init feature/'
-               'bs info --b' 'bs -q parent -b b' 'bs children --branch t')
+               'bs info --b' 'bs -q parent -b b' 'bs children --branch t' 'bs rename --f' 'bs rename -- b')
         zle-line-init() {
             if (( ! $#lines )); then
                 BUFFER=exit
@@ -815,6 +922,7 @@ fn loads_zsh_completions_and_tracks_live_refs() {
                 BUFFER=$lines[1]
                 [[ $BUFFER == 'bs track feature/' ]] && cd repo
                 [[ $BUFFER == 'bs init feature/' ]] && git branch -m feature/auth feature/login
+                [[ $BUFFER == 'bs rename -- b' ]] && git switch -q base
                 CURSOR=$#BUFFER
                 shift lines
                 zle complete-word
@@ -842,7 +950,7 @@ fn loads_zsh_completions_and_tracks_live_refs() {
     );
     assert_eq!(
         fs::read_to_string(fixture.home.join("replies")).unwrap(),
-        "bs --quiet\nbs -q ls --no-color\nbs track\nbs help submit\nbs down --help\nbs ls --long\nbs init missing\nbs track feature/auth\nbs track b\nbs init literal/\\$name\nbs fold --dry-run --keep\nbs pop --dry-run\nbs squash -n --dry-run\nbs upgrade --version 1.2.3 --check\nbs reorder --dry-run\nbs modify -cam --d\nbs modify -cam fix --dry-run\nbs modify --edit --c\nbs track --refresh --dry-run\nbs track --refresh --dry-run base\nbs create api --dry-run\nbs restack --stack base --dry-run\nbs --quiet sync --dry-run --stack base\nbs switch\nbs switch --stack\nbs switch base\nbs switch -- trunk\nbs switch --stack b\nbs switch trunk b\nbs move -s base\nbs move --source base trunk\nbs untrack base\nbs untrack --missing b\nbs init feature/login\nbs info --branch\nbs -q parent -b base\nbs children --branch trunk\n"
+        "bs --quiet\nbs -q ls --no-color\nbs track\nbs help submit\nbs down --help\nbs ls --long\nbs init missing\nbs track feature/auth\nbs track b\nbs init literal/\\$name\nbs fold --dry-run --keep\nbs pop --dry-run\nbs squash -n --dry-run\nbs upgrade --version 1.2.3 --check\nbs reorder --dry-run\nbs modify -cam --d\nbs modify -cam fix --dry-run\nbs modify --edit --c\nbs track --refresh --dry-run\nbs track --refresh --dry-run base\nbs create api --dry-run\nbs restack --stack base --dry-run\nbs --quiet sync --dry-run --stack base\nbs switch\nbs switch --stack\nbs switch base\nbs switch -- trunk\nbs switch --stack b\nbs switch trunk b\nbs move -s base\nbs move --source base trunk\nbs untrack base\nbs untrack --missing b\nbs init feature/login\nbs info --branch\nbs -q parent -b base\nbs children --branch trunk\nbs rename --force\nbs rename -- base\n"
     );
 }
 
