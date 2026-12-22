@@ -479,12 +479,34 @@ mod tty {
     }
 
     #[test]
-    fn color_keeps_help_version_scripts_and_candidates_plain() {
+    fn bolds_only_overview_headings_on_supported_stdout() {
+        let f = setup();
+        for args in [&["help"][..], &["help", "--all"]] {
+            let output = f.terminal_output(Terminal::Stderr, args);
+            let plain = String::from_utf8(output.stdout).unwrap();
+            let mut expected = plain.clone();
+            for section in plain.split("\n\n").skip(2) {
+                let heading = section.lines().next().unwrap();
+                expected = expected.replace(
+                    &format!("\n{heading}\n"),
+                    &format!("\n\x1b[1m{heading}\x1b[0m\n"),
+                );
+            }
+
+            assert!(!plain.contains('\x1b'));
+            assert_eq!(f.terminal(Terminal::Stdout(80), args, true), expected);
+            assert_eq!(run(&f, args, "", "dumb", None, true), plain);
+            assert_eq!(run(&f, args, "", "xterm", Some("1"), true), plain);
+            let disabled = [args, &["--no-color"]].concat();
+            assert_eq!(run(&f, &disabled, "", "xterm", None, true), plain);
+        }
+    }
+
+    #[test]
+    fn color_keeps_topics_version_scripts_and_candidates_plain() {
         let f = setup();
         for args in [
-            &["help"][..],
-            &["help", "--all"],
-            &["help", "ls"],
+            &["help", "ls"][..],
             &["help", "uninstall"],
             &["--version"],
             &["__complete", "ls", "--"],

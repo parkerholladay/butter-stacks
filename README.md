@@ -1,4 +1,6 @@
-# Butter Stacks
+<h1 align="center">
+  <img alt="Butter Stack" height="300" src="./butter-stacks.svg" />
+</h1>
 
 Butter Stacks helps you manage local branch stacks with regular Git.
 
@@ -62,10 +64,6 @@ bs create login
 
 ## Navigating a stack
 
-Inspect a branch without switching: `bs info` shows its relationships,
-restack status and commits. For just the saved names, use `bs trunk`,
-`bs parent` or `bs children`. Try `bs children -b api` to see a fork.
-
 Run `bs switch` to search all tracked branches and trunk, or jump directly
 with `bs switch web`. Use `bs switch --stack` to narrow the menu to the
 current branch, its ancestors and its descendants.
@@ -80,21 +78,17 @@ current branch, its ancestors and its descendants.
 At a fork, `bs up` and `bs top` ask which child to follow in interactive mode.
 `bs top` resolves all choices before switching once. From trunk, `bs up`,
 `bs top` and `bs bottom` accept `--stack <root-branch>` to select a stack,
-not an arm. If the destination is
-checked out elsewhere, `bs` can suggest a `cd` command.
+not an arm. If the destination is checked out elsewhere, `bs` can suggest
+a `cd` command.
 
 ## Restacking
 
-| Command       | Action                                            |
-| ------------- | ------------------------------------------------- |
-| `bs restack`  | Rebase each branch onto its parent, bottom up     |
-| `bs pop`      | Remove a tip and keep its work staged on its parent |
-| `bs fold`     | Join this branch to its parent, keeping commits   |
-| `bs squash`   | Combine this branch's own commits into one        |
-| `bs move`     | Move a branch and its descendants to a new parent |
-| `bs reorder`  | Edit the current path in Git's editor and restack |
-| `bs continue` | Resume after staging conflict resolutions         |
-| `bs abort`    | Cancel only the current rebase                    |
+| Command       | Action                                                        |
+| ------------- | ------------------------------------------------------------- |
+| `bs restack`  | Rebase each selected branch onto its parent, bottom up        |
+| `bs sync`     | Update trunk, check for landed branches and restack as needed |
+| `bs continue` | Resume after staging conflict resolutions                     |
+| `bs abort`    | Cancel only the current rebase                                |
 
 Consider this forked stack:
 
@@ -117,6 +111,9 @@ syncing from `web` restacks both surviving arms onto trunk, then `ui` onto
 `web`. `bs sync` stops tracking landed branches but keeps them locally by
 default. After a successful sync, you can review and delete eligible branches
 together.
+
+**Recovery:** Aborting doesn't undo completed restacks. See
+[Restack and recover](CLI.md#restack-and-recover) for details.
 
 ## Shell completion
 

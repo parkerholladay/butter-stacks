@@ -1,0 +1,17 @@
+<svg aria-label="Butter Stacks" role="img" viewBox="0 0 460 580" xmlns="http://www.w3.org/2000/svg">
+<g stroke="#222426" stroke-linecap="round" stroke-linejoin="round" stroke-width="15">
+<g transform="translate(0 260)">
+<path d="M20 132L205 218L440 106L440 185L205 297L20 211Z" fill="#ffe68a" />
+<path d="M20 132L255 20L440 106L205 218Z" fill="#ffd54f" />
+<path d="M205 218V297" fill="none" />
+</g>
+<g transform="translate(0 130)">
+<path d="M20 132L205 218L440 106L440 185L205 297L20 211Z" fill="#ffe68a" />
+<path d="M20 132L255 20L440 106L205 218Z" fill="#ffd54f" />
+<path d="M205 218V297" fill="none" />
+</g>
+<path d="M20 132L205 218L440 106L440 185L205 297L20 211Z" fill="#ffe68a" />
+<path d="M20 132L255 20L440 106L205 218Z" fill="#ffd54f" />
+<path d="M205 218V297" fill="none" />
+</g>
+</svg>

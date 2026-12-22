@@ -1,45 +1,20 @@
-use crate::{CliResult, Diagnostic, warning};
+use crate::{CliResult, Diagnostic, terminal::Color, warning};
 use std::fmt::Write;
 
 pub(super) const ALIASES: [&str; 3] = ["help", "--help", "-h"];
 pub(super) const INDEX_TOPICS: [&str; 2] = ["--all", "all"];
 
-const QUICK_REFERENCE: &str = "Usage: bs <COMMAND>
+const INTRO: &str = "Usage: bs <COMMAND>
 
-Butter Stacks helps you review and land Git branches one layer at a time.
+Butter Stacks helps you review and land Git branches one layer at a time.";
 
-Start a stack
-  bs init [<local-trunk>]      Set the local trunk
-  bs create <branch>           Add a branch above the current one
-  bs track [<branch>]          Adopt a branch; optionally use --parent <parent>
-
-Explore
-  bs ls                        See tracked stacks
-  bs trunk                     Print the configured trunk
-  bs parent / bs children      Print saved neighbors
-  bs info                      Show relationships and branch commits
-  bs switch [<branch>]         Pick a tracked branch or trunk by menu or name
-  bs switch --trunk            Jump directly to the configured trunk
-  bs up / bs down              Switch to a child or parent
-  bs top / bs bottom           Jump to a tip or the first branch above trunk
-
-Update and publish
-  bs modify                    Amend this branch and restack its descendants
-  bs pop                       Remove this tip and keep its work staged
-  bs fold                      Join this branch to its parent, keeping commits
-  bs squash                    Combine this branch's own commits into one
-  bs rename [<new-name>]       Rename this branch and keep its stack links
-  bs move [<destination>]      Move a branch and its descendants
-  bs reorder                   Edit the order from trunk to this branch
-  bs restack                   Rebase branches onto their parents
-  bs sync                      Update trunk and restack the selected stack
-  bs submit                    Publish GitHub PRs through the current branch
-
-  bs help --all                Browse all commands and global options
-  bs help <command>            Read details and examples, e.g. bs help submit";
+const EVERYDAY: &[&str] = &[
+    "init", "create", "track", "ls", "switch", "up", "down", "modify", "restack", "sync", "submit",
+];
 
 struct Command {
     name: &'static str,
+    summary: &'static str,
     arguments: &'static [&'static str],
     purpose: &'static str,
     details: &'static str,
@@ -54,6 +29,7 @@ const GROUPS: &[(&str, &[Command])] = &[
         &[
             Command {
                 name: "init",
+                summary: "Set the local trunk",
                 arguments: &["[<local-trunk>]", "-- <local-trunk>"],
                 purpose: "Set the local trunk for this repository.",
                 details: "Choose an existing local branch. Omit it to pick in a terminal.
@@ -62,6 +38,7 @@ Use -- before a branch named help. An existing trunk cannot be replaced.",
             },
             Command {
                 name: "create",
+                summary: "Add a branch above the current one",
                 arguments: &[
                     "<branch> [-m <message>] [-a|--all | -u|--update] [--no-verify] [--dry-run]",
                     "[--no-verify] [--dry-run] -- <branch>",
@@ -86,6 +63,7 @@ Combine -a or -u with -m as -am or -um. Put the message in a separate argument."
             },
             Command {
                 name: "track",
+                summary: "Adopt a local branch or repair its tracking",
                 arguments: &[
                     "[<branch>] [--parent <parent> ...] [--dry-run]",
                     "--refresh [<branch>] [--dry-run]",
@@ -107,6 +85,7 @@ Press Enter to accept the suggested parent or choose another.
             },
             Command {
                 name: "untrack",
+                summary: "Stop tracking without deleting branches",
                 arguments: &[
                     "[<branch>] [--dry-run]",
                     "--missing [--dry-run]",
@@ -131,6 +110,7 @@ history to keep their relationships, or deliberately untrack leaves first.",
         &[
             Command {
                 name: "ls",
+                summary: "See tracked stacks as a tree",
                 arguments: &["[-l|--long]"],
                 purpose: "List tracked stacks as a tree.",
                 details:
@@ -144,6 +124,7 @@ bs untrack --missing --dry-run.",
             },
             Command {
                 name: "trunk",
+                summary: "Print the configured trunk",
                 arguments: &[],
                 purpose: "Print the saved trunk name without switching branches.",
                 details: "Works even with detached HEAD or an untracked current branch.
@@ -153,6 +134,7 @@ Requires initialized stack metadata.",
             },
             Command {
                 name: "parent",
+                summary: "Print the saved parent",
                 arguments: BRANCH,
                 purpose: "Print the saved direct parent without switching branches.",
                 details: "Defaults to the current branch. Use -b or --branch with a short name
@@ -163,6 +145,7 @@ and succeeds. An untracked target is an error.",
             },
             Command {
                 name: "children",
+                summary: "Print the direct children",
                 arguments: BRANCH,
                 purpose: "Print saved direct children without switching branches.",
                 details: "Defaults to the current branch. Use -b or --branch with a short name
@@ -173,6 +156,7 @@ A leaf prints nothing and succeeds. An untracked target is an error.",
             },
             Command {
                 name: "info",
+                summary: "Show relationships, restack status and commits",
                 arguments: BRANCH,
                 purpose: "Show saved relationships, restack status and branch commits.",
                 details: "Defaults to the current branch. Use -b or --branch with a short name
@@ -186,6 +170,7 @@ without printing a summary.",
             },
             Command {
                 name: "switch",
+                summary: "Pick a tracked branch or trunk by menu or name",
                 arguments: &["[<branch>]", "--stack", "--trunk", "-t", "-- <branch>"],
                 purpose: "Switch to a tracked branch or trunk.",
                 details: "Type to search all local tracked branches and trunk, or use the arrow
@@ -202,6 +187,7 @@ Choose only one of --trunk, --stack or a branch name.",
             },
             Command {
                 name: "up",
+                summary: "Switch to a child branch",
                 arguments: STACK,
                 purpose: "Switch to a child of the current branch.",
                 details: "Choose at a fork in a terminal. From trunk only, use --stack to name
@@ -210,6 +196,7 @@ the child directly.",
             },
             Command {
                 name: "down",
+                summary: "Switch to the parent branch",
                 arguments: &[],
                 purpose: "Switch to the saved parent.",
                 details: "Move one level toward trunk. At trunk, stay there.",
@@ -217,6 +204,7 @@ the child directly.",
             },
             Command {
                 name: "top",
+                summary: "Jump to a tip of the stack",
                 arguments: STACK,
                 purpose: "Follow children to a tip of the stack.",
                 details: "Choose at each fork in a terminal. From trunk only, use --stack to
@@ -225,6 +213,7 @@ name the first child. Later forks can still require a choice.",
             },
             Command {
                 name: "bottom",
+                summary: "Jump to the first branch above trunk",
                 arguments: STACK,
                 purpose: "Switch to the first branch above trunk.",
                 details: "Follow the current branch's parents. From trunk, choose a root at a
@@ -234,10 +223,11 @@ fork in a terminal or name it with --stack (trunk only).",
         ],
     ),
     (
-        "Update and recover",
+        "Update a stack",
         &[
             Command {
                 name: "modify",
+                summary: "Amend this branch and restack its descendants",
                 arguments: &[
                     "[-c|--commit] [-a|--all | -u|--update] [-m|--message <message> | -n|--no-edit | --edit] [--no-verify] [--dry-run]",
                 ],
@@ -268,6 +258,7 @@ bs abort to cancel only the current rebase.",
             },
             Command {
                 name: "pop",
+                summary: "Remove this tip and keep its work staged",
                 arguments: &["[--dry-run]"],
                 purpose: "Remove the current tracked leaf and return to its parent.",
                 details: "Keep the index and files intact. The entire layer becomes staged
@@ -282,6 +273,7 @@ uncertain, a warning shows how to recreate the branch before pruning.",
             },
             Command {
                 name: "fold",
+                summary: "Join this branch to its parent, keeping commits",
                 arguments: &["[-k|--keep] [--dry-run]"],
                 purpose: "Combine this branch with its parent and preserve their commits.",
                 details: "Advance the parent to this tip and delete the current local branch.
@@ -298,6 +290,7 @@ not the fold.",
             },
             Command {
                 name: "squash",
+                summary: "Combine this branch's own commits into one",
                 arguments: &[
                     "[-m|--message <message> | -n|--no-edit | --edit] [--no-verify] [--dry-run]",
                 ],
@@ -320,6 +313,7 @@ bs continue. Use bs abort to cancel only the active rebase, not the squash.",
             },
             Command {
                 name: "rename",
+                summary: "Rename this branch and keep its stack links",
                 arguments: &[
                     "[<new-name>] [-f|--force] [--dry-run]",
                     "[-f|--force] [--dry-run] -- <new-name>",
@@ -341,6 +335,7 @@ instructions before continuing.",
             },
             Command {
                 name: "move",
+                summary: "Move a branch and its descendants",
                 arguments: &["[<destination>] [-s|--source <branch>] [--dry-run]"],
                 purpose: "Move a tracked branch and its descendants onto a local branch.",
                 details: "Start clean. Choose trunk or a tracked branch outside the source subtree.
@@ -359,6 +354,7 @@ parent or completed replays.",
             },
             Command {
                 name: "reorder",
+                summary: "Edit the order from trunk to this branch",
                 arguments: &["[--dry-run]"],
                 purpose: "Reorder the current tracked path in your Git editor.",
                 details: "Start clean, off trunk. Move whole lines, tip first, keeping each branch
@@ -375,6 +371,7 @@ to the starting branch, keeping the new order and completed replays.",
             },
             Command {
                 name: "restack",
+                summary: "Rebase branches onto their parents",
                 arguments: &["[--stack <root-branch>] [--dry-run]"],
                 purpose: "Rebase branches onto their saved parents.",
                 details: "Start clean. By default, rebase the path to the current tracked branch
@@ -389,6 +386,7 @@ If a rebase stops, resolve and stage conflicts, then run bs continue.",
             },
             Command {
                 name: "sync",
+                summary: "Update trunk and restack the selected stack",
                 arguments: &["[--stack <root-branch>] [--dry-run]"],
                 purpose: "Update trunk and restack the selected stack.",
                 details: "Start clean. Fetch and fast-forward trunk, then refresh its
@@ -406,6 +404,7 @@ From trunk only, --stack is required to select a stack root.
             },
             Command {
                 name: "continue",
+                summary: "Resume a rebase after resolving conflicts",
                 arguments: &[],
                 purpose: "Resume a paused rebase after resolving conflicts.",
                 details: "For modify, fold, squash, move, reorder, restack or sync, stage the
@@ -414,6 +413,7 @@ resolutions with git add first.",
             },
             Command {
                 name: "abort",
+                summary: "Cancel only the current restack rebase",
                 arguments: &[],
                 purpose: "Cancel only the current restack rebase.",
                 details: "This does not undo a fold, a modify or squash commit, moved or
@@ -426,6 +426,7 @@ reordered links, or completed replays.",
         "Publish",
         &[Command {
             name: "submit",
+            summary: "Publish GitHub PRs through the current branch",
             arguments: &["[--stack] [--no-verify] [--dry-run]"],
             purpose: "Push branches and publish GitHub pull requests.",
             details: "By default, publish the path through the current tracked branch.
@@ -446,6 +447,7 @@ even when up to date. Pushes and tracking changes survive later failures.
         &[
             Command {
                 name: "upgrade",
+                summary: "Update Butter Stacks to the latest stable release",
                 arguments: &["[--check] [--version <version>]"],
                 purpose: "Update Butter Stacks to the latest stable release.",
                 details: "Use curl to check GitHub releases. Only installer-managed copies
@@ -457,6 +459,7 @@ can update in place. For package installs, use your package manager.
             },
             Command {
                 name: "uninstall",
+                summary: "Remove the installer-managed copy of Butter Stacks",
                 arguments: &["[--yes]"],
                 purpose: "Remove the running installer-managed copy of Butter Stacks.",
                 details: "Requires a matching .bs-install receipt. Review the plan on stderr
@@ -472,6 +475,7 @@ Directories stay on PATH. Git data is untouched.
             },
             Command {
                 name: "completion",
+                summary: "Install shell completion or print the script",
                 arguments: &["<bash|zsh|fish|powershell> [--print]"],
                 purpose: "Install shell completion or print the script.",
                 details: "Choose a shell. By default, install a loader in .bashrc, .zshrc,
@@ -483,6 +487,7 @@ Open a new session after installation.
             },
             Command {
                 name: "help",
+                summary: "Read usage and examples for a command",
                 arguments: &["[<command>]", "--all", "all"],
                 purpose: "Show the quick reference, a command page or the full index.",
                 details: "With no topic, bs help shows the same quick reference as bs.
@@ -502,37 +507,48 @@ pub(super) fn names() -> impl Iterator<Item = &'static str> {
     commands().map(|command| command.name)
 }
 
-fn render_index() -> String {
-    let mut index = String::from("Usage: bs <COMMAND>\n\nButter Stacks commands and options");
+fn render_index(show_all: bool, color: Color) -> String {
+    let mut index = String::from(INTRO);
     for (heading, group) in GROUPS {
-        write!(index, "\n\n{heading}").unwrap();
-        for command in *group {
-            write!(index, "\n  {:12}{}", command.name, command.purpose).unwrap();
-            for arguments in command.arguments {
-                write!(index, "\n    bs {} {arguments}", command.name).unwrap();
+        let visible = group
+            .iter()
+            .filter(|cmd| show_all || EVERYDAY.contains(&cmd.name));
+        for (i, command) in visible.enumerate() {
+            if i == 0 {
+                write!(index, "\n\n{}", color.bold(heading)).unwrap();
             }
+            let hint = match command.name {
+                "init" => " [<local-trunk>]",
+                "create" => " <branch>",
+                "track" | "untrack" | "switch" => " [<branch>]",
+                "rename" => " [<new-name>]",
+                "move" => " [<destination>]",
+                "completion" => " <shell>",
+                "help" => " <command>",
+                _ => "",
+            };
+            let usage = format!("bs {}{hint}", command.name);
+            write!(index, "\n  {usage:26}{}", command.summary).unwrap();
         }
     }
-    index.push_str(
-        "\n\nGlobal options (once each, before or after the command, before --)
-  -q, --quiet       Hide routine success output, not prompts, previews,
-                    requested data, warnings or recovery instructions.
-  --no-interactive  Skip prompts and the commit editor. Give explicit choices.
-  --no-color        Disable bs colors and bold text, including prompt colors.
-                    PR links and external programs are unaffected.
-
-Listings, previews, PR results and diagnostics use color on supported
-terminals only. Each stream needs a nonempty TERM other than dumb.
-A nonempty NO_COLOR disables styling. Prompts use their own defaults;
-even an empty NO_COLOR disables prompt colors.
-
-  -h, --help     Same as help, including all and --all
-  -V, --version  Show the installed version (bs --version)
-
-Put help, -h or --help before or after a command for details and examples.
-Use -- before a literal branch named help with init, create, track, untrack,
-switch, rename or move.",
-    );
+    if show_all {
+        write!(index, "\n\n{}", color.bold("Global options")).unwrap();
+        index.push_str(
+            "
+  -q, --quiet               Hide routine success output
+  --no-interactive          Skip prompts and the commit editor
+  --no-color                Disable colors and bold text
+  -h, --help                Show help
+  -V, --version             Print the installed version",
+        );
+    } else {
+        write!(index, "\n\n{}", color.bold("Help")).unwrap();
+        index.push_str(
+            "
+  bs help --all             Browse all commands and global options
+  bs help <command>         Read usage and examples, e.g. bs help submit",
+        );
+    }
     index
 }
 
@@ -561,13 +577,13 @@ fn render_topic(name: &str) -> CliResult<String> {
     Ok(page)
 }
 
-pub(super) fn render(args: &[String]) -> CliResult<Option<String>> {
+pub(super) fn render(args: &[String], color: Color) -> CliResult<Option<String>> {
     let is_help = |word: &String| ALIASES.contains(&word.as_str());
     let page = match args {
-        [] => QUICK_REFERENCE.to_owned(),
-        [word] if is_help(word) => QUICK_REFERENCE.to_owned(),
+        [] => render_index(false, color),
+        [word] if is_help(word) => render_index(false, color),
         [prefix, topic] if is_help(prefix) && INDEX_TOPICS.contains(&topic.as_str()) => {
-            render_index()
+            render_index(true, color)
         }
         [command, suffix] if is_help(suffix) && command == "help" => render_topic(command)?,
         [prefix, topic] if is_help(prefix) => render_topic(topic)?,
@@ -582,7 +598,9 @@ pub(super) fn render(args: &[String]) -> CliResult<Option<String>> {
 
 #[cfg(test)]
 mod tests {
-    use super::render;
+    fn render(args: &[String]) -> super::CliResult<Option<String>> {
+        super::render(args, super::Color(false))
+    }
 
     const TOPICS: [&str; 30] = [
         "init",
@@ -744,8 +762,6 @@ mod tests {
 
     #[test]
     fn lists_preview_only_on_supported_command_forms() {
-        let full = render(&["help".into(), "--all".into()]).unwrap().unwrap();
-
         for command in TOPICS {
             let page = render(&["help".into(), command.into()]).unwrap().unwrap();
             let supports_preview = matches!(
@@ -767,10 +783,7 @@ mod tests {
             for usage in page.lines().take_while(|line| !line.is_empty()) {
                 let usage = usage.trim().trim_start_matches("Usage: ");
                 assert_eq!(usage.contains("[--dry-run]"), supports_preview, "{usage}");
-                assert!(
-                    full.lines().any(|line| line.trim() == usage)
-                        || usage == format!("bs {command}")
-                );
+                assert!(usage.starts_with(&format!("bs {command}")), "{usage}");
             }
             if supports_preview {
                 assert!(page.contains("\n  --dry-run "), "{page}");
@@ -805,8 +818,8 @@ mod tests {
         let index = render(&["help".into(), "--all".into()]).unwrap().unwrap();
 
         assert!(quick.contains("\nStart a stack\n"));
-        assert!(!quick.contains("Butter Stacks commands and options"));
-        assert!(index.contains("Butter Stacks commands and options"));
+        assert!(!quick.contains("\nGlobal options\n"));
+        assert!(index.contains("\nGlobal options\n"));
         for alias in ["help", "--help", "-h"] {
             assert_eq!(render(&[alias.into()]).unwrap().unwrap(), quick);
             for topic in ["all", "--all"] {

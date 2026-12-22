@@ -252,11 +252,18 @@ fn help_explains_refresh_without_git() {
     let global = f.run_butter_without_git(&f.root, &["help", "--all"]);
 
     assert!(help.status.success());
-    assert!(String::from_utf8_lossy(&help.stdout).contains("--refresh"));
-    assert!(global.status.success());
-    let usage = String::from_utf8_lossy(&global.stdout);
+    let usage = String::from_utf8_lossy(&help.stdout);
     assert!(usage.contains("track [<branch>] [--parent <parent> ...]"));
     assert!(usage.contains("track --refresh [<branch>]"));
+    assert!(global.status.success());
+    let index = String::from_utf8_lossy(&global.stdout);
+    assert!(
+        index
+            .lines()
+            .any(|line| line.starts_with("  bs track [<branch>] "))
+    );
+    assert!(!index.contains("--parent"));
+    assert!(!index.contains("--refresh"));
 }
 
 #[test]

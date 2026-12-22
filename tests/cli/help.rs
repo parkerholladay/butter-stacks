@@ -94,17 +94,18 @@ fn distinguishes_the_quick_reference_from_the_full_index() {
     assert!(quick.starts_with("Usage: bs "));
     assert!(quick.contains("global options"));
     assert!(full.contains("Global options"));
-    for policy in [
-        "colors and bold text",
-        "PR links",
-        "external programs",
-        "nonempty TERM",
-        "dumb",
-        "empty NO_COLOR disables prompt colors",
-    ] {
-        assert!(full.contains(policy), "{policy}");
+    for page in [&quick, &full] {
+        assert!(page.lines().all(|line| line.len() <= 80));
+        assert!(!page.contains("\n\n\n"));
+        for section in page.split("\n\n").skip(2) {
+            let (heading, rows) = section.split_once('\n').unwrap();
+            assert!(!heading.starts_with(' '));
+            assert!(
+                rows.lines()
+                    .all(|line| line.starts_with("  bs ") || line.starts_with("  -"))
+            );
+        }
     }
-    assert!(full.contains("quick reference"));
     assert!(
         !quick
             .split_whitespace()
@@ -114,68 +115,75 @@ fn distinguishes_the_quick_reference_from_the_full_index() {
         "bs init [<local-trunk>]",
         "bs create <branch>",
         "bs track [<branch>]",
-        "--parent <parent>",
-        "ls",
-        "bs trunk",
-        "bs parent",
-        "bs children",
-        "bs info",
+        "bs ls",
         "bs switch [<branch>]",
-        "bs switch --trunk",
-        "up",
-        "down",
+        "bs up",
+        "bs down",
         "bs modify",
-        "bs fold",
-        "bs pop",
-        "bs squash",
-        "bs rename [<new-name>]",
-        "bs move [<destination>]",
-        "bs reorder",
-        "restack",
-        "sync",
-        "submit",
+        "bs restack",
+        "bs sync",
+        "bs submit",
         "bs help --all",
         "bs help <command>",
     ] {
         assert!(quick.contains(item), "{item}");
     }
+    for (topic, option) in [
+        ("track", "--refresh"),
+        ("rename", "--force"),
+        ("info", "--branch"),
+        ("untrack", "--missing"),
+        ("submit", "--stack"),
+        ("create", "--dry-run"),
+        ("modify", "--no-verify"),
+        ("completion", "--print"),
+        ("upgrade", "--check"),
+        ("uninstall", "--yes"),
+        ("ls", "--long"),
+        ("create", "-m"),
+        ("create", "-a"),
+        ("create", "--all"),
+        ("create", "-u"),
+        ("create", "--update"),
+    ] {
+        assert!(get_help(&f, &["help", topic]).contains(option), "{option}");
+    }
     for option in [
+        "--dry-run",
         "--refresh",
-        "--force",
-        "--branch",
-        "--missing",
         "--stack",
+        "--no-verify",
+        "--print",
+    ] {
+        assert!(
+            !quick.contains(option) && !full.contains(option),
+            "{option}"
+        );
+    }
+    let commands = |page: &str| {
+        page.lines()
+            .filter_map(|line| line.strip_prefix("  bs "))
+            .map(|row| row.split_whitespace().next().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(commands(&full), COMMANDS);
+    assert_eq!(
+        commands(&quick),
+        [
+            "init", "create", "track", "ls", "switch", "up", "down", "modify", "restack", "sync",
+            "submit", "help", "help"
+        ]
+    );
+    for flag in [
         "--no-interactive",
         "--no-color",
         "--quiet",
-        "--dry-run",
-        "--no-verify",
-        "--print",
-        "--check",
-        "--yes",
-    ] {
-        assert!(!quick.contains(option) && full.contains(option), "{option}");
-    }
-    for command in COMMANDS {
-        assert!(
-            full.lines()
-                .any(|line| line.split_whitespace().next() == Some(command)),
-            "{command}"
-        );
-    }
-    for flag in [
         "-V",
         "--version",
         "-h",
         "--help",
-        "--long",
-        "-m",
-        "-a",
-        "--all",
-        "-u",
-        "--update",
     ] {
-        assert!(full.contains(flag), "{flag}");
+        assert!(!quick.contains(flag) && full.contains(flag), "{flag}");
     }
     assert!(!full.contains("__complete"));
 }
