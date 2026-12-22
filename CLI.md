@@ -68,7 +68,7 @@ Command options such as `--dry-run` still go **after** the command.
 | `--no-color` | Disable `bs` colors and bold text, including selection prompt colors, without disabling clickable PR links | Style listings, previews, PR results and diagnostics on supported terminals; use the prompt library's default colors |
 
 Quiet mode still shows prompts, warnings, recovery steps, help, version,
-listings, completion scripts and all previews. On failure, check stderr for
+listings, query results, completion scripts and all previews. On failure, check stderr for
 the error and confirmed progress. Both `bs create -q` and `bs modify -q`
 use `git commit --quiet`; hooks still run. These flags don't control arbitrary external programs'
 prompts, colors or output.
@@ -133,7 +133,7 @@ Use `bs create -- help`, `bs init -- help`, `bs track -- help`,
 `bs untrack -- help`, `bs switch -- help` or `bs move -- help` to pass a single
 literal branch name. These forms still validate the name. With more arguments,
 `bs track help --parent main` already treats `help` as a branch. Values such as
-`-m help`, `--parent help`, and `bs up --stack help` also stay literal.
+`-m help`, `--parent help`, `bs info -b help` and `bs up --stack help` also stay literal.
 For a preview, put `--dry-run` before `--`, as in `bs create --dry-run -- help`.
 
 ## Upgrade
@@ -375,6 +375,45 @@ tracking automatically.
 
 ```sh
 bs ls -l
+```
+
+### Branch information
+
+Inspect local stack data without switching branches, prompting, fetching or
+repairing metadata. Run inside an initialized checkout. Missing metadata,
+an invalid graph or an unknown target gives a nonzero exit and a diagnostic
+on stderr, with no query output.
+
+| Usage | Result |
+| --- | --- |
+| `bs trunk` | Configured trunk, even on an untracked branch or detached HEAD |
+| `bs parent [-b\|--branch <branch>]` | Direct parent; no output for trunk |
+| `bs children [-b\|--branch <branch>]` | Direct children sorted by name; no output for a leaf |
+| `bs info [-b\|--branch <branch>]` | Branch, trunk, parent, direct children, restack status and commits |
+
+`parent`, `children` and `info` default to the current branch. To inspect
+another branch or work with detached HEAD, use `-b <branch>` or
+`--branch <branch>` once with the short name of trunk or a tracked branch.
+Use a separate value, not a positional argument or revision expression.
+`trunk` takes no selector.
+
+The first three commands print saved names, one plain name per line.
+An empty result succeeds. Names do not prove that local branches still
+exist or that cutoffs are fresh.
+
+`info` checks the selected local branch and its ancestors. A missing branch
+on that path or an unreachable or missing selected cutoff fails without a
+partial summary. If the direct parent's tip differs from the saved cutoff,
+`Needs restack: yes` appears. Commit IDs and subjects still show the range
+from that cutoff (exclusive) to the selected tip, as in `bs ls --long`.
+Empty relationships and ranges show `(none)`. For trunk, restack status
+and commits are not applicable.
+
+```sh
+bs trunk
+bs parent
+bs children -b api
+bs info --branch api
 ```
 
 ### `switch`
@@ -842,6 +881,8 @@ remote changes, resolve the problem, and rerun the same command.
 
 Install a loader for command, option, and branch suggestions. Put `bs` on
 your `PATH`, run the installer once, and start a new shell.
+For `parent`, `children` and `info`, completion suggests trunk and live
+tracked branches only after `-b` or `--branch`.
 For `switch`, completion suggests trunk and live tracked branches, but
 no branch names after `--stack` or a destination.
 For `move`, completion suggests tracked sources and excludes the source

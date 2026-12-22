@@ -62,6 +62,10 @@ bs create login
 
 ## Navigating a stack
 
+Inspect a branch without switching: `bs info` shows its relationships,
+restack status and commits. For just the saved names, use `bs trunk`,
+`bs parent` or `bs children`. Try `bs children -b api` to see a fork.
+
 Run `bs switch` to search all tracked branches and trunk, or jump directly
 with `bs switch web`. Use `bs switch --stack` to narrow the menu to the
 current branch, its ancestors and its descendants.

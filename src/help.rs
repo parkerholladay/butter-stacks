@@ -15,6 +15,9 @@ Start a stack
 
 Explore
   bs ls                        See tracked stacks
+  bs trunk                     Print the configured trunk
+  bs parent / bs children      Print saved neighbors
+  bs info                      Show relationships and branch commits
   bs switch [<branch>]         Pick a tracked branch or trunk by menu or name
   bs up / bs down              Switch to a child or parent
   bs top / bs bottom           Jump to a tip or the first branch above trunk
@@ -41,6 +44,7 @@ struct Command {
 }
 
 const STACK: &[&str] = &["[--stack <root-branch>]"];
+const BRANCH: &[&str] = &["[-b|--branch <branch>]"];
 const GROUPS: &[(&str, &[Command])] = &[
     (
         "Start a stack",
@@ -133,6 +137,48 @@ Listing never changes tracking. Restore missing branches from verified Git
 history or, if no live descendants remain, preview cleanup with
 bs untrack --missing --dry-run.",
                 examples: "bs ls\n  bs ls -l",
+            },
+            Command {
+                name: "trunk",
+                arguments: &[],
+                purpose: "Print the saved trunk name without switching branches.",
+                details: "Works even with detached HEAD or an untracked current branch.
+Prints one plain name without checking whether the branch still exists.
+Requires initialized stack metadata.",
+                examples: "bs trunk",
+            },
+            Command {
+                name: "parent",
+                arguments: BRANCH,
+                purpose: "Print the saved direct parent without switching branches.",
+                details: "Defaults to the current branch. Use -b or --branch with a short name
+to select trunk or a tracked branch, including when HEAD is detached.
+Prints one plain name, even if missing locally. Trunk prints nothing
+and succeeds. An untracked target is an error.",
+                examples: "bs parent\n  bs parent -b web",
+            },
+            Command {
+                name: "children",
+                arguments: BRANCH,
+                purpose: "Print saved direct children without switching branches.",
+                details: "Defaults to the current branch. Use -b or --branch with a short name
+to select trunk or a tracked branch, including when HEAD is detached.
+Prints one plain name per line in sorted order, even if missing locally.
+A leaf prints nothing and succeeds. An untracked target is an error.",
+                examples: "bs children\n  bs children --branch api",
+            },
+            Command {
+                name: "info",
+                arguments: BRANCH,
+                purpose: "Show saved relationships, restack status and branch commits.",
+                details: "Defaults to the current branch. Use -b or --branch with a short name
+to select trunk or a tracked branch, including when HEAD is detached.
+Compare the parent's tip with the saved cutoff. List commits since that
+cutoff in topological order, children before parents. Empty ranges
+show (none). Trunk has no range or restack status. An unknown target,
+missing branch on the selected path or stale selected cutoff fails
+without printing a summary.",
+                examples: "bs info\n  bs info --branch api",
             },
             Command {
                 name: "switch",
@@ -488,12 +534,16 @@ pub(super) fn render(args: &[String]) -> CliResult<Option<String>> {
 mod tests {
     use super::render;
 
-    const TOPICS: [&str; 24] = [
+    const TOPICS: [&str; 28] = [
         "init",
         "create",
         "track",
         "untrack",
         "ls",
+        "trunk",
+        "parent",
+        "children",
+        "info",
         "switch",
         "up",
         "down",

@@ -312,7 +312,7 @@ fn format_diagnostic(diagnostic: Diagnostic) -> Diagnostic {
     )
 }
 
-fn get_branch_commits(cutoff: &str, branch: &str) -> CliResult<Vec<(String, String)>> {
+pub(super) fn get_branch_commits(cutoff: &str, branch: &str) -> CliResult<Vec<(String, String)>> {
     let range = format!("{cutoff}..{branch}");
     let output = git::run_git_output(&[
         "--no-pager",
@@ -387,7 +387,7 @@ fn sanitize_text(text: &str) -> String {
         .collect()
 }
 
-fn format_commit_detail(oid: &str, subject: &str) -> String {
+pub(super) fn format_commit_detail(oid: &str, subject: &str) -> String {
     if subject.is_empty() {
         oid.to_owned()
     } else {

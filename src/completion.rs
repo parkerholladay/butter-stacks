@@ -309,6 +309,11 @@ fn options_for_command(previous: &[String]) -> Option<Vec<&'static str>> {
         }
         "ls" if args.is_empty() => vec!["-l", "--long"],
         "ls" if crate::list::parse_args(args).is_ok() => vec![],
+        "trunk" if args.is_empty() => vec![],
+        "parent" | "children" | "info" => match crate::data::parse_args(command, args).ok()? {
+            None => vec!["-b", "--branch"],
+            Some(_) => vec![],
+        },
         "reorder" if args.is_empty() => vec!["--dry-run"],
         "reorder" if args == ["--dry-run"] => vec![],
         "fold" | "squash" => get_combine_options(command, args)?,
@@ -449,7 +454,11 @@ fn get_combine_options(command: &str, args: &[String]) -> Option<Vec<&'static st
 fn branches(previous: &[String]) -> CliResult<Vec<String>> {
     match previous {
         [command, args @ ..] if command == "move" => complete_move(args),
-        [command, args @ ..] if command == "switch" && (args.is_empty() || args == ["--"]) => {
+        [command, args @ ..]
+            if (command == "switch" && (args.is_empty() || args == ["--"]))
+                || (matches!(command.as_str(), "parent" | "children" | "info")
+                    && (args == ["-b"] || args == ["--branch"])) =>
+        {
             let Some(state) = read_state()? else {
                 return Ok(vec![]);
             };
@@ -655,6 +664,11 @@ mod tests {
             "move -s",
             "move --source",
             "track --parent",
+            "parent -b",
+            "info --branch",
+            "children -- -b",
+            "info -b api --branch",
+            "trunk -b",
             "upgrade --version",
             "top --stack",
             "restack --stack",
@@ -685,6 +699,8 @@ mod tests {
             "-V",
             "--version",
             "ls -l",
+            "children -b api",
+            "info --branch api",
             "completion bash --print",
             "uninstall --yes",
             "upgrade --check --version v1.2.3",
@@ -772,7 +788,7 @@ mod tests {
 
     #[test]
     fn distinguishes_command_and_help_topic_choices() {
-        let topics = "init create track untrack ls switch up down top bottom modify fold squash move reorder restack sync continue abort submit upgrade uninstall completion help";
+        let topics = "init create track untrack ls trunk parent children info switch up down top bottom modify fold squash move reorder restack sync continue abort submit upgrade uninstall completion help";
         for (input, suffix) in [
             ("", "--help -h --version -V"),
             ("help", "--all all -h --help"),
@@ -783,6 +799,7 @@ mod tests {
 
             assert_eq!(options.join(" "), format!("{topics} {suffix}"), "{input}");
         }
+        assert_eq!(get_options("trunk"), Some(vec!["help", "--help", "-h"]));
         assert_eq!(
             get_options("reorder"),
             Some(vec!["--dry-run", "help", "--help", "-h"])

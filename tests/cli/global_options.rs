@@ -91,6 +91,63 @@ fn normalizes_before_help_and_version_but_not_after_a_separator() {
 }
 
 #[test]
+fn preserves_query_results_and_protects_branch_values() {
+    use super::harness::{add_layer, bs, reject, setup};
+    let f = setup();
+    add_layer(&f, "help", "trunk");
+
+    assert_eq!(bs(&f, &["trunk", "--quiet"]), "trunk\n");
+    for (command, branch, expected) in [
+        ("parent", "help", "trunk\n"),
+        ("children", "trunk", "help\n"),
+        ("info", "help", "Branch: help\n"),
+    ] {
+        for flag in ["-b", "--branch"] {
+            let result = bs(
+                &f,
+                &[
+                    "-q",
+                    command,
+                    "--no-interactive",
+                    flag,
+                    branch,
+                    "--no-color",
+                ],
+            );
+
+            assert!(result.starts_with(expected));
+            assert!(reject(&f, &[command, flag, "--quiet", branch]).contains("Usage:"));
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn keeps_name_queries_plain_and_styles_only_terminal_diagnostics() {
+    let f = harness::setup();
+    harness::add_layer(&f, "api", "trunk");
+
+    for (args, expected) in [
+        (&["trunk"][..], "trunk\n"),
+        (&["parent"], "trunk\n"),
+        (&["children", "-b", "trunk"], "api\n"),
+    ] {
+        assert_eq!(f.terminal(Terminal::Stdout(120), args, true), expected);
+        assert_eq!(
+            f.terminal_output(Terminal::Stderr, args).stdout,
+            expected.as_bytes()
+        );
+    }
+    let args = ["parent", "-b", "unknown"];
+    let (styled, plain) = f.assert_color_parity(Terminal::Stderr, &args, false);
+    assert!(styled.contains("\x1b[36mbs ls\x1b[0m"));
+    assert_eq!(
+        f.terminal_output(Terminal::Stdout(120), &args).stderr,
+        plain.as_bytes()
+    );
+}
+
+#[test]
 fn rejects_duplicates_clusters_and_incomplete_values_without_writes() {
     let f = setup();
     let repo = f.root.join("repo");

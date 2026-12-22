@@ -14,6 +14,8 @@ use harness::{Terminal, expected_problem, install_executable, strip_color};
 #[cfg(unix)]
 #[path = "cli/completion.rs"]
 mod completion;
+#[path = "cli/data.rs"]
+mod data;
 #[path = "cli/dry_run.rs"]
 mod dry_run;
 #[path = "cli/fold.rs"]

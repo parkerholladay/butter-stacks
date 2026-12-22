@@ -1,11 +1,15 @@
 use super::*;
 
-pub(super) const COMMANDS: [&str; 24] = [
+pub(super) const COMMANDS: [&str; 28] = [
     "init",
     "create",
     "track",
     "untrack",
     "ls",
+    "trunk",
+    "parent",
+    "children",
+    "info",
     "switch",
     "up",
     "down",
@@ -205,6 +209,10 @@ fn distinguishes_the_quick_reference_from_the_full_index() {
         "bs track [<branch>]",
         "--parent <parent>",
         "ls",
+        "bs trunk",
+        "bs parent",
+        "bs children",
+        "bs info",
         "bs switch [<branch>]",
         "up",
         "down",
@@ -223,6 +231,7 @@ fn distinguishes_the_quick_reference_from_the_full_index() {
     }
     for option in [
         "--refresh",
+        "--branch",
         "--missing",
         "--stack",
         "--no-interactive",
