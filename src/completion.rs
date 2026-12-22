@@ -271,7 +271,7 @@ fn options_for_command(previous: &[String]) -> Option<Vec<&'static str>> {
     let can_add_branch_options = args == ["help"]
         && matches!(
             command.as_str(),
-            "create" | "track" | "untrack" | "move" | "rename"
+            "create" | "track" | "untrack" | "delete" | "move" | "rename"
         );
     if args.len() == 1
         && !can_add_branch_options
@@ -320,6 +320,7 @@ fn options_for_command(previous: &[String]) -> Option<Vec<&'static str>> {
         "pop" | "reorder" if args.is_empty() => vec!["--dry-run"],
         "pop" | "reorder" if args == ["--dry-run"] => vec![],
         "fold" | "squash" => get_combine_options(command, args)?,
+        "delete" => get_delete_options(args)?,
         "rename" => {
             let options = crate::rename::parse_args(args).ok()?;
             let mut flags = Vec::new();
@@ -462,6 +463,23 @@ fn options_for_command(previous: &[String]) -> Option<Vec<&'static str>> {
     Some(flags)
 }
 
+fn get_delete_options(args: &[String]) -> Option<Vec<&'static str>> {
+    let mut flags = vec!["--upstack", "-f", "--force", "--dry-run", "--"];
+    for arg in args {
+        let option = match arg.as_str() {
+            "-f" | "--force" => "--force",
+            "--upstack" | "--dry-run" => arg.as_str(),
+            name if !name.starts_with('-') && !name.is_empty() => "--",
+            _ => return None,
+        };
+        if !flags.contains(&option) {
+            return None;
+        }
+        flags.retain(|&flag| flag != option && !(option == "--force" && flag == "-f"));
+    }
+    Some(flags)
+}
+
 fn get_combine_options(command: &str, args: &[String]) -> Option<Vec<&'static str>> {
     let mut choices = if command == "fold" {
         vec!["-k", "--keep"]
@@ -525,12 +543,17 @@ fn branches(previous: &[String]) -> CliResult<Vec<String>> {
             names.sort_unstable();
             Ok(names)
         }
-        [command, args @ ..] if command == "untrack" => {
-            if !(args.is_empty()
-                || args == ["--"]
-                || args == ["--dry-run"]
-                || args == ["--dry-run", "--"])
-            {
+        [command, args @ ..] if matches!(command.as_str(), "untrack" | "delete") => {
+            let args = match args {
+                [before @ .., separator] if separator == "--" => before,
+                _ => args,
+            };
+            let can_complete = if command == "delete" {
+                get_delete_options(args).is_some_and(|flags| flags.contains(&"--"))
+            } else {
+                args.is_empty() || args == ["--dry-run"]
+            };
+            if !can_complete {
                 return Ok(vec![]);
             }
             let Some(state) = read_state()? else {
@@ -542,7 +565,7 @@ fn branches(previous: &[String]) -> CliResult<Vec<String>> {
                 .edges
                 .iter()
                 .filter(|edge| {
-                    state.children(&edge.child).is_empty()
+                    (command == "delete" || state.children(&edge.child).is_empty())
                         && inventory.tips.contains_key(&edge.child)
                         && !occupied
                             .iter()
@@ -752,6 +775,11 @@ mod tests {
             "submit --stack --stack",
             "reorder --dry-run --dry-run",
             "untrack --missing api",
+            "delete -f --force",
+            "delete --upstack --upstack",
+            "delete --dry-run --dry-run",
+            "delete api ui",
+            "delete --stack",
         ] {
             let options = get_options(input);
 
@@ -822,6 +850,9 @@ mod tests {
             ("track --dry-run", "--parent --refresh --"),
             ("track --refresh", "--dry-run"),
             ("untrack --dry-run", "--missing --"),
+            ("delete --dry-run", "--upstack -f --force --"),
+            ("delete --force api", "--upstack --dry-run"),
+            ("delete api -f --upstack", "--dry-run"),
             ("restack --stack api", "--dry-run"),
             ("sync --dry-run", "--stack"),
             ("submit --stack", "--dry-run --no-verify"),
@@ -882,6 +913,7 @@ mod tests {
             ("rename", "-f --force --dry-run"),
             ("track", "--dry-run --parent --refresh"),
             ("untrack", "--dry-run"),
+            ("delete", "--upstack -f --force --dry-run"),
         ] {
             let options = get_options(&format!("{command} help")).unwrap();
 
@@ -898,7 +930,7 @@ mod tests {
 
     #[test]
     fn distinguishes_command_and_help_topic_choices() {
-        let topics = "init create track untrack ls trunk parent children info switch up down top bottom modify pop fold squash rename move reorder restack sync continue abort submit upgrade uninstall completion help";
+        let topics = "init create track untrack ls trunk parent children info switch up down top bottom modify pop delete fold squash rename move reorder restack sync continue abort submit upgrade uninstall completion help";
         for (input, suffix) in [
             ("", "--help -h --version -V"),
             ("help", "--all all -h --help"),

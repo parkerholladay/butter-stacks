@@ -193,6 +193,23 @@ fn rejects_duplicates_clusters_and_incomplete_values_without_writes() {
 }
 
 #[test]
+fn quiet_delete_keeps_the_preview_and_silences_success() {
+    let f = setup();
+    let repo = f.root.join("repo");
+    silent(&f, &["init", "trunk", "-q"]);
+    silent(&f, &["-q", "create", "--", "help"]);
+
+    let preview = f.run_butter(&repo, &["delete", "--quiet", "--dry-run", "--", "help"]);
+
+    assert!(
+        preview.status.success() && !preview.stdout.is_empty(),
+        "{preview:?}"
+    );
+    silent(&f, &["--no-interactive", "delete", "-q", "--no-color"]);
+    super::assert_no_tracked_stacks(&f.run_butter(&repo, &["ls"]));
+}
+
+#[test]
 fn keeps_previews_and_completion_data_but_silences_installs_and_no_ops() {
     let f = setup();
     let repo = f.root.join("repo");

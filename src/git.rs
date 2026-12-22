@@ -16,27 +16,43 @@ pub(super) struct BranchTip {
 }
 
 pub(super) fn delete_branch(removed: &BranchTip, survivor: &BranchTip) -> CliResult<()> {
+    delete_branches(&[removed], &[survivor])
+}
+
+pub(super) fn delete_branches(removed: &[&BranchTip], survivors: &[&BranchTip]) -> CliResult<()> {
+    let mut transaction = String::from("start\n");
     // A bare verify of the checked-out ref can log a spurious HEAD transition to zero.
     // A same-OID update locks and checks the survivor without breaking the reflog.
+    for tip in survivors {
+        transaction.push_str(&format!(
+            "update {} {} {}\n",
+            tip.reference, tip.oid, tip.oid
+        ));
+    }
+    for tip in removed {
+        transaction.push_str(&format!("delete {} {}\n", tip.reference, tip.oid));
+    }
+    transaction.push_str("prepare\ncommit\n");
     let mut child = git_command(None, &["update-ref", "--no-deref", "--stdin"])
         .stdin(Stdio::piped())
+        .stdout(Stdio::null())
         .spawn()
         .map_err(|e| failure("cannot start branch deletion").detail(e))?;
-    let written = writeln!(
-        child.stdin.take().unwrap(),
-        "update {} {} {}\ndelete {} {}",
-        survivor.reference,
-        survivor.oid,
-        survivor.oid,
-        removed.reference,
-        removed.oid
-    );
+    let written = child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(transaction.as_bytes());
     let status = child
         .wait()
         .map_err(|e| failure("cannot confirm branch deletion").detail(e))?;
     if !status.success() || written.is_err() {
-        let name = removed.reference.strip_prefix("refs/heads/").unwrap();
-        return Err(failure(format!("could not delete {name}")).inspect("git branch -vv"));
+        let names = removed
+            .iter()
+            .map(|tip| tip.reference.strip_prefix("refs/heads/").unwrap())
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(failure(format!("could not delete {names}")).inspect("git branch -vv"));
     }
     Ok(())
 }

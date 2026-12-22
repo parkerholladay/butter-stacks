@@ -54,7 +54,7 @@ pub(crate) fn plan_modify(branch: &str, tip: &str, commit: bool) -> Result<Modif
     })
 }
 
-fn direct_tips(patterns: &[&str]) -> Result<HashMap<String, String>> {
+pub(super) fn direct_tips(patterns: &[&str]) -> Result<HashMap<String, String>> {
     let args = [
         &[
             "for-each-ref",
@@ -80,7 +80,7 @@ fn direct_tips(patterns: &[&str]) -> Result<HashMap<String, String>> {
         .collect())
 }
 
-fn verify_tip(
+pub(super) fn verify_tip(
     expected: &stack::Inspection,
     direct: &HashMap<String, String>,
     name: &str,
@@ -116,13 +116,13 @@ impl Scope<'_> {
         if let Some(old_parent) = old_parent {
             verify_tip(expected, &direct, old_parent)?;
         }
-        if self.descendants_only || self.is_move() {
+        if self.descendants_only || self.pins_return() {
             verify_tip(expected, &direct, self.branch)?;
         } else {
             verify_tip(expected, &direct, &state.trunk)?;
         }
         for edge in self.edges(state) {
-            if self.is_move() && edge.child == self.roots[0] {
+            if self.pins_return() && self.roots.contains(&edge.child) {
                 verify_tip(expected, &direct, &edge.parent)?;
             }
             verify_tip(expected, &direct, &edge.child)?;

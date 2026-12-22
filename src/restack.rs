@@ -13,6 +13,7 @@ use crate::{
 };
 
 mod checkout;
+pub(crate) mod delete;
 pub(crate) mod fold;
 mod history;
 mod modify;
@@ -220,8 +221,9 @@ impl ReplayPlan {
         modifying: Option<&str>,
     ) -> &'a str {
         let base = if has_inherited { parent } else { &edge.cutoff };
-        let is_forced =
-            modifying == Some(&edge.child) || self.rewrites.contains_key(edge.parent.as_str());
+        let is_forced = modifying == Some(&edge.child)
+            || modifying == Some(&edge.parent)
+            || self.rewrites.contains_key(edge.parent.as_str());
         // Once the parent moves, its old tip may no longer prove where this child's work starts.
         if is_forced && has_inherited {
             self.inherited.push(edge.clone());
@@ -457,6 +459,9 @@ fn replay_one(
             checkout::protect_files(&tip, None)?;
             nav::switch_for_update(&edge.child, scope.branch, invocation)?;
         }
+        if matches!(scope.reparent, Some(Reparent::Delete)) {
+            check_history_overlays(&stack::get_state_paths()?.0)?;
+        }
         checkout::require_clean()?;
         checkout::protect_files(&parent, Some((&edge.cutoff, &tip)))?;
         if let Some(expected) = &expected {
@@ -487,7 +492,7 @@ fn replay_one(
         ]) {
             let dir = rebase_dir()?;
             if !matches_rebase(&dir, edge, &tip, &parent) {
-                if scope.is_move() {
+                if scope.pins_return() {
                     return Err(error.inspect("git status"));
                 }
                 return Err(error
@@ -545,7 +550,7 @@ fn recovery(reason: Diagnostic) -> Diagnostic {
 
 impl Scope<'_> {
     fn recovery(&self, reason: Diagnostic) -> Diagnostic {
-        if self.is_move() {
+        if self.pins_return() {
             recovery_checks(reason).text(".")
         } else {
             recovery(reason)
@@ -676,9 +681,14 @@ pub(super) fn resume(command: &str, invocation: &mut crate::Invocation) -> Resul
             recovery(failure(NO_MATCH))
         }
     })?;
+    let (scope, index) = Scope::parse(&saved).ok_or_else(|| recovery(failure(NO_MATCH)))?;
+    if matches!(scope.reparent, Some(Reparent::Delete)) {
+        check_history_overlays(&stack::get_state_paths()?.0).map_err(|error| {
+            error.text("\nDeletion and new parents stay in place. Resolve the history overlay before recovery.")
+        })?;
+    }
     let state = load()?;
     let mut inspection = stack::inspect_state(&state)?;
-    let (scope, index) = Scope::parse(&saved).ok_or_else(|| recovery(failure(NO_MATCH)))?;
     let invalid = || scope.recovery(failure(NO_MATCH));
     let edges = scope.edges(&state);
     let edge = *edges.get(index).ok_or_else(invalid)?;
@@ -686,7 +696,7 @@ pub(super) fn resume(command: &str, invocation: &mut crate::Invocation) -> Resul
     let branch = scope.branch;
     let verify = scope.descendants_only || !scope.roots.is_empty();
     let return_branch = match scope.reparent {
-        Some(Reparent::Move) => {
+        Some(Reparent::Move | Reparent::Delete) => {
             move_branch::include_return_branch(&mut inspection.tips, branch)?;
             validate_boundaries(&edges, &inspection)?;
             branch
@@ -718,7 +728,7 @@ pub(super) fn resume(command: &str, invocation: &mut crate::Invocation) -> Resul
                     || git::resolve_reference(branch)?.oid != oid
             }
             None if scope.descendants_only => !state.edges.iter().any(|e| e.child == branch),
-            None if scope.is_move() => false,
+            None if scope.pins_return() => false,
             None => branch != state.trunk && !edges.iter().any(|e| e.child == branch),
         }
         || git::run_git_output(&["symbolic-ref", "-q", "HEAD"])?
@@ -746,7 +756,7 @@ pub(super) fn resume(command: &str, invocation: &mut crate::Invocation) -> Resul
     }
     // A newly assigned parent cannot prove inheritance. Keep the pinned ranges.
     match scope.reparent {
-        Some(Reparent::Move) => {}
+        Some(Reparent::Move | Reparent::Delete) => {}
         Some(Reparent::Reorder { .. }) => validate_boundaries(&edges[index..], &inspection)?,
         None => {
             plan_replay(&state, &edges[index..], &inspection, History::Local, None)?;

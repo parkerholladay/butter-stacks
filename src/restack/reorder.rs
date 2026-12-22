@@ -320,7 +320,7 @@ fn preview_links(chain: &[&Edge], edges: &[&Edge], color: crate::terminal::Color
     }
 }
 
-fn check_replays(
+pub(super) fn check_replays(
     edges: &[&Edge],
     inspection: &stack::Inspection,
     view: &CheckoutPreview,

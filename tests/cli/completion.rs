@@ -1065,7 +1065,7 @@ fn completes_switch_only_for_live_tracked_branches_and_trunk() {
 }
 
 #[test]
-fn completes_untrack_only_for_available_live_leaves() {
+fn completes_available_live_branches_for_delete_and_only_leaves_for_untrack() {
     use super::harness::{add_layer, git, setup};
     let f = setup();
     let repo = f.root.join("repo");
@@ -1090,12 +1090,22 @@ fn completes_untrack_only_for_available_live_leaves() {
         tab untrack child ''
         tab untrack --dry-run -- help ''
         tab untrack --missing --dry-run ''
+        tab del
+        tab delete --upstack --force --dry-run -- ''
+        tab delete --dry-run p
+        tab delete --upstack child --f
+        tab delete -f --f
+        tab delete child p
+        tab delete -- help ''
     ",
     );
 
     assert_eq!(
         replies,
-        "[untrack]\n[--missing]\n[--dry-run -q --quiet --no-interactive --no-color]\n[--missing]\n[child]\n[child help]\n[--dry-run -q --quiet --no-interactive --no-color]\n[]\n[-q --quiet --no-interactive --no-color]\n"
+        concat!(
+            "[untrack]\n[--missing]\n[--dry-run -q --quiet --no-interactive --no-color]\n[--missing]\n[child]\n[child help]\n[--dry-run -q --quiet --no-interactive --no-color]\n[]\n[-q --quiet --no-interactive --no-color]\n",
+            "[delete]\n[child help parent]\n[parent]\n[--force]\n[]\n[]\n[]\n"
+        )
     );
     assert_eq!(get_navigation_snapshot(&f, &repo), before);
 }

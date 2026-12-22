@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) const COMMANDS: [&str; 30] = [
+pub(super) const COMMANDS: [&str; 31] = [
     "init",
     "create",
     "track",
@@ -17,6 +17,7 @@ pub(super) const COMMANDS: [&str; 30] = [
     "bottom",
     "modify",
     "pop",
+    "delete",
     "fold",
     "squash",
     "rename",
@@ -41,6 +42,24 @@ fn get_help(fixture: &Fixture, args: &[&str]) -> String {
         "{args:?}: {output:?}"
     );
     String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn delete_help_explains_scope_safety_and_recovery() {
+    let f = Fixture::new();
+
+    let page = get_help(&f, &["-q", "delete", "--help", "--no-interactive"]);
+
+    for text in [
+        "bs delete [<branch>] [--upstack] [-f|--force] [--dry-run]",
+        "saved cutoff",
+        "local trunk",
+        "bs continue",
+        "bs abort",
+        "bs delete -- help",
+    ] {
+        assert!(page.contains(text), "{text}: {page}");
+    }
 }
 
 #[test]
