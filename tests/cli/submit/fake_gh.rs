@@ -75,12 +75,76 @@ fn get_page(state: &Value, route: &[&str], fields: &Fields<'_>) -> Value {
     }
 }
 
-fn query_comments(state: &Value, fields: &Fields<'_>) -> Value {
-    assert_eq!(fields["owner"], "team");
-    assert_eq!(fields["name"], "example");
+fn query_pulls(state: &Value, fields: &Fields<'_>) -> Value {
     let query = fields["query"];
-    assert!(query.starts_with("query") && !query.contains("mutation"));
-    assert!(query.contains("repository(owner: $owner, name: $name)"));
+    let count = query.matches("pullRequests(").count();
+    assert!((2..=5).contains(&count));
+    assert_eq!(fields.len(), count + 3);
+    let mut repo = json!({});
+    let mut has_errors = false;
+    for i in 0..count {
+        let head = fields[format!("h{i}").as_str()];
+        assert!(query.contains(&format!("$h{i}: String!")));
+        assert!(query.contains(&format!(
+            "b{i}: pullRequests(headRefName: $h{i}, first: 20, states: [OPEN, CLOSED, MERGED])"
+        )));
+        for field in [
+            "totalCount",
+            "pageInfo { hasNextPage }",
+            "nodes",
+            "number",
+            "state",
+            "baseRefName",
+            "headRefName",
+            "headRefOid",
+            "headRepository { nameWithOwner }",
+            "title",
+            "isDraft",
+        ] {
+            assert!(query.contains(field));
+        }
+        let problem = &state["pull_errors"][head];
+        if problem == "transport" {
+            eprintln!("API unavailable");
+            exit(1);
+        }
+        if problem == "partial" {
+            continue;
+        }
+        has_errors |= problem == "errors";
+        let filter = format!("team:{head}");
+        let pulls = get_page(
+            state,
+            &["pulls"],
+            &Fields::from([("head", filter.as_str()), ("state", "all")]),
+        );
+        let pulls = pulls.as_array().unwrap();
+        let mut nodes: Vec<_> = pulls.iter().take(20).map(|pr| json!({
+            "number": pr["number"], "state": pr["state"].as_str().unwrap().to_uppercase(),
+            "baseRefName": pr["base"]["ref"], "headRefName": pr["head"]["ref"],
+            "headRefOid": pr["head"]["sha"], "headRepository": {"nameWithOwner": pr["head"]["repo"]["full_name"]},
+            "title": pr["title"], "isDraft": pr["draft"]
+        })).collect();
+        match problem.as_str() {
+            Some("null") => nodes[0]["headRepository"] = Value::Null,
+            Some("missing") => {
+                nodes[0].as_object_mut().unwrap().remove("headRepository");
+            }
+            _ => {}
+        }
+        repo[format!("b{i}")] = json!({
+            "nodes": nodes, "totalCount": pulls.len(), "pageInfo": {"hasNextPage": pulls.len() > 20}
+        });
+    }
+    let mut response = json!({"data": {"repository": repo}});
+    if has_errors {
+        response["errors"] = json!([{"message":"unavailable"}]);
+    }
+    response
+}
+
+fn query_comments(state: &Value, fields: &Fields<'_>) -> Value {
+    let query = fields["query"];
     let mut repo = json!({});
     for selection in query.split(": pullRequest(number: ").skip(1) {
         let (number, fields) = selection.split_once(')').unwrap();
@@ -192,7 +256,8 @@ fn main() {
     let fields = parse_fields(&args);
     log_call(method, path, &fields);
     let mut state: Value = serde_json::from_slice(&fs::read("../state").unwrap()).unwrap();
-    if state["fail"] == format!("{method} {path}") {
+    let is_pull_query = path == "graphql" && fields["query"].contains("pullRequests(");
+    if !is_pull_query && state["fail"] == format!("{method} {path}") {
         eprintln!("{}", state["detail"].as_str().unwrap_or("API unavailable"));
         exit(1);
     }
@@ -202,6 +267,15 @@ fn main() {
     }
     if path == "graphql" {
         assert_eq!(method, "POST");
+        assert_eq!(fields["owner"], "team");
+        assert_eq!(fields["name"], "example");
+        let query = fields["query"];
+        assert!(query.starts_with("query") && !query.contains("mutation"));
+        assert!(query.contains("repository(owner: $owner, name: $name)"));
+        if is_pull_query {
+            println!("{}", query_pulls(&state, &fields));
+            return;
+        }
         let response = query_comments(&state, &fields);
         if state["edit_after_query"] == true {
             let body = &mut state["comments"][0]["body"];

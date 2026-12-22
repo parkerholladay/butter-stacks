@@ -133,6 +133,23 @@ fn calls(f: &Fixture) -> String {
     log
 }
 
+fn assert_read_only(log: &str) {
+    for line in log.lines() {
+        if let Some(fields) = line.strip_prefix("POST graphql ") {
+            let fields: Value = serde_json::from_str(fields).unwrap();
+            let query = fields["query"].as_str().unwrap();
+            assert!(query.starts_with("query") && !query.contains("mutation"));
+        } else {
+            assert!(
+                !["POST", "PATCH", "DELETE", "PUT", "git push", "git fetch"]
+                    .iter()
+                    .any(|prefix| line.starts_with(prefix)),
+                "{line}"
+            );
+        }
+    }
+}
+
 fn setup() -> Fixture {
     let mut f = Fixture::new();
     f.create_checkout(&f.root.join("repo"));
@@ -563,12 +580,10 @@ fn fork_d_reads_sibling_context_without_publishing_it_from_an_arm() {
         preview,
         "Dry run (no writes): push to origin, set upstream and cache PRs\na: #1 (up to date)\nb: (created)\nc: (created)\n"
     );
-    assert!(log.lines().any(|line| {
-        line.starts_with("GET repos/team/example/pulls ") && line.contains(r#""head":"team:arm""#)
-    }));
+    assert!(log.contains(r#""h1":"arm""#));
     assert!(log.contains("GET repos/team/example/issues/1/comments"));
     assert!(!log.contains("issues/2/"));
-    assert!(!log.contains("git push") && !log.contains("POST") && !log.contains("PATCH"));
+    assert_read_only(&log);
     assert_eq!(state(&f), before);
 
     run(&f, &["submit"], true);
@@ -591,7 +606,9 @@ fn fork_d_reads_sibling_context_without_publishing_it_from_an_arm() {
             .unwrap()
             .ends_with("`◯` #2\n\n`│ ◯` #4\n\n`│ ◯` #3\n\n`◯─┘` #1 ← current")
     );
-    assert!(!log.contains("issues/2/") && !log.contains("team:other"));
+    assert!(
+        !log.contains("issues/2/") && !log.contains("team:other") && !log.contains(":\"other\"")
+    );
     assert!(!log.contains("pullRequest(number: 2)"));
     assert!(
         !log.lines()
@@ -629,12 +646,8 @@ fn previews_then_publishes_only_through_current_without_touching_local_work() {
         preview,
         "Dry run (no writes): push to origin, set upstream and cache PRs\na: (created)\nb: (created)\n"
     );
-    assert!(!log.lines().any(|l| {
-        ["POST", "PATCH", "git push", "git fetch"]
-            .iter()
-            .any(|s| l.starts_with(s))
-    }));
-    assert!(log.contains("GET repos/team/example/pulls"));
+    assert_read_only(&log);
+    assert_eq!(log.matches("pullRequests(").count(), 3);
     assert_eq!(state(&f), initial);
     assert_eq!(snapshot(), before);
     assert_eq!(snapshot_preview(&f), preview_before);
@@ -670,8 +683,8 @@ fn previews_then_publishes_only_through_current_without_touching_local_work() {
         ),
         ""
     );
-    assert_eq!(log.matches("GET ").count(), 4);
-    assert_eq!(log.matches("POST graphql ").count(), 1);
+    assert_eq!(log.matches("GET ").count(), 1);
+    assert_eq!(log.matches("POST graphql ").count(), 2);
     assert_eq!(log.matches("POST repos/").count(), 4);
     assert_eq!(log.matches("%(upstream:remoteref)").count(), 1);
     let git_reads = |log: &str| {
@@ -754,9 +767,7 @@ fn upgrades_legacy_navigation_in_place_once() {
     let preview = calls(&f);
 
     assert_eq!(state(&f), old);
-    assert!(
-        !preview.contains("PATCH") && !preview.contains("POST") && !preview.contains("git push")
-    );
+    assert_read_only(&preview);
 
     run(&f, &["submit", "--stack"], true);
     let log = calls(&f);
@@ -826,11 +837,7 @@ fn retries_partial_publication_retargets_expands_and_keeps_open_descendants() {
     );
     assert!(log.contains("GET repos/team/example/issues/2/comments"));
     assert_eq!(state(&f), data);
-    assert!(!log.lines().any(|line| {
-        ["POST", "PATCH", "git push", "git fetch"]
-            .iter()
-            .any(|prefix| line.starts_with(prefix))
-    }));
+    assert_read_only(&log);
 
     let output = run(&f, &["submit", "--stack"], true);
     let data = state(&f);
@@ -857,13 +864,104 @@ fn retries_partial_publication_retargets_expands_and_keeps_open_descendants() {
     assert!(!log.contains("PATCH") && !log.contains("POST repos/") && !log.contains("issues/3/"));
 }
 
-#[test]
-fn batches_comment_reads_after_publication_and_skips_unchanged_writes() {
+fn setup_seven_layers() -> Fixture {
     let f = setup();
     for (branch, parent) in [("d", "c"), ("e", "d"), ("f", "e"), ("g", "f")] {
         switch_to_tracked_branch(&f, branch, parent);
         git(&f, &["commit", "--allow-empty", "-m", branch]);
     }
+    f
+}
+
+#[test]
+fn batches_raw_head_variables_without_interpolating_branch_names() {
+    let f = setup();
+    let head = r#"feature/$h0"={test}"#;
+    switch_to_tracked_branch(&f, head, "c");
+    git(&f, &["commit", "--allow-empty", "-m", "New layer"]);
+    calls(&f);
+
+    run(&f, &["submit", "--dry-run"], true);
+    let log = calls(&f);
+
+    assert_read_only(&log);
+    assert_eq!(log.matches("POST graphql ").count(), 1);
+    let fields = log
+        .lines()
+        .find_map(|line| line.strip_prefix("POST graphql "))
+        .unwrap();
+    let fields: Value = serde_json::from_str(fields).unwrap();
+    assert_eq!(fields["h3"], head);
+    assert!(!fields["query"].as_str().unwrap().contains(head));
+    assert!(!log.contains("GET repos/team/example/pulls"));
+}
+
+#[test]
+fn rejects_later_pull_batch_failures_before_any_writes() {
+    let f = setup_seven_layers();
+    for failure in ["transport", "partial", "errors"] {
+        let mut data = state(&f);
+        data["pull_errors"] = json!({"g":failure});
+        save(&f, &data);
+        let before = snapshot_preview(&f);
+        for args in [&["submit"][..], &["submit", "--dry-run"]] {
+            calls(&f);
+
+            let error = run(&f, args, false);
+            let log = calls(&f);
+
+            assert!(
+                (error.contains("for g") || error.contains("for f, g"))
+                    && error.contains("rerun `bs submit"),
+                "{error}"
+            );
+            assert_eq!(log.matches("POST graphql ").count(), 2);
+            assert_read_only(&log);
+            assert_eq!(snapshot_preview(&f), before);
+        }
+    }
+}
+
+#[test]
+fn rereads_only_truncated_or_null_source_heads_and_rejects_missing_fields() {
+    let f = setup();
+    run(&f, &["submit"], true);
+    let mut data = state(&f);
+    let mut old = data["prs"][0].clone();
+    old["state"] = json!("closed");
+    data["prs"]
+        .as_array_mut()
+        .unwrap()
+        .splice(..0, vec![old; 20]);
+    save(&f, &data);
+    calls(&f);
+
+    let preview = run(&f, &["submit", "--dry-run"], true);
+    let log = calls(&f);
+
+    assert!(preview.contains("a: #1 (up to date)"));
+    assert_eq!(log.matches("GET repos/team/example/pulls ").count(), 1);
+    assert!(log.contains(r#""head":"team:a""#));
+    data["prs"].as_array_mut().unwrap().drain(..20);
+    data["pull_errors"] = json!({"b":"null"});
+    save(&f, &data);
+    assert_eq!(run(&f, &["submit", "--dry-run"], true), preview);
+    assert!(calls(&f).contains(r#""head":"team:b""#));
+    data["pull_errors"]["b"] = json!("missing");
+    save(&f, &data);
+    let error = run(&f, &["submit"], false);
+    let log = calls(&f);
+    assert!(
+        error.contains("GraphQL") && error.contains("for b"),
+        "{error}"
+    );
+    assert!(!log.contains("GET repos/team/example/pulls"));
+    assert_read_only(&log);
+}
+
+#[test]
+fn batches_comment_reads_after_publication_and_skips_unchanged_writes() {
+    let f = setup_seven_layers();
 
     run(&f, &["submit"], true);
     let first = calls(&f);
@@ -874,15 +972,18 @@ fn batches_comment_reads_after_publication_and_skips_unchanged_writes() {
     for log in [&first, &repeat] {
         let batches: Vec<_> = log
             .lines()
-            .filter(|l| l.starts_with("POST graphql "))
+            .filter(|l| l.starts_with("POST graphql ") && l.contains("pullRequest("))
             .collect();
         assert_eq!(batches.len(), 2);
         assert_eq!(batches[0].matches("pullRequest(").count(), 5);
         assert_eq!(batches[1].matches("pullRequest(").count(), 2);
+        let preflight = log.split_once("git push").unwrap().0;
+        assert_eq!(preflight.matches("POST graphql ").count(), 2);
+        assert_eq!(preflight.matches("pullRequests(").count(), 7);
         assert!(!log.contains("GET repos/team/example/issues"));
     }
     assert!(
-        first.rfind("POST repos/team/example/pulls").unwrap() < first.find("POST graphql").unwrap()
+        first.rfind("POST repos/team/example/pulls").unwrap() < first.find("pullRequest(").unwrap()
     );
     assert_eq!(first.matches("POST repos/team/example/issues/").count(), 7);
     assert!(!repeat.contains("POST repos/") && !repeat.contains("PATCH"));
@@ -905,7 +1006,10 @@ fn rejects_failed_or_partial_batches_before_writing_any_comments() {
             error.contains("#2") && error.contains("rerun `bs submit`"),
             "{error}"
         );
-        assert_eq!(log.matches("POST graphql ").count(), 1);
+        assert_eq!(
+            log.lines().filter(|l| l.contains("pullRequest(")).count(),
+            1
+        );
         assert!(!log.contains("/issues/"));
         assert_eq!(state(&f)["comments"], json!([]));
     }
@@ -924,7 +1028,10 @@ fn reads_all_comments_only_for_the_pr_with_another_page() {
     run(&f, &["submit"], true);
     let log = calls(&f);
 
-    assert_eq!(log.matches("POST graphql ").count(), 1);
+    assert_eq!(
+        log.lines().filter(|l| l.contains("pullRequest(")).count(),
+        1
+    );
     assert!(log.contains("GET repos/team/example/issues/1/comments"));
     assert!(!log.contains("issues/2/"));
     assert_eq!(state(&f), data);
@@ -944,7 +1051,7 @@ fn protects_human_edits_between_the_batch_and_patch() {
 
     assert!(error.contains("conflicting Butter comment on #1"));
     assert!(
-        log.find("POST graphql").unwrap()
+        log.find("pullRequest(").unwrap()
             < log
                 .find("GET repos/team/example/issues/1/comments")
                 .unwrap()
@@ -1020,10 +1127,7 @@ fn refuses_edited_foreign_and_duplicate_navigation_comments() {
                 preview.contains("conflicting Butter comment on #1"),
                 "{preview}"
             );
-            assert!(
-                !log.contains("git push") && !log.contains("POST") && !log.contains("PATCH"),
-                "{log}"
-            );
+            assert_read_only(&log);
             assert_eq!(state(&f), data);
         }
 
@@ -1062,7 +1166,7 @@ fn distinguishes_forks_ambiguous_reads_failures_and_closed_tips() {
             data["fail"] = json!("GET user");
         }
         if issue == "reading PRs" {
-            data["fail"] = json!("GET repos/team/example/pulls");
+            data["pull_errors"] = json!({"a":"transport"});
         }
         save(&f, &data);
 
@@ -1309,6 +1413,13 @@ fn validates_scope_operations_and_selected_history_before_publication() {
     assert!(run(&f, &["submit", "--stack"], false).contains("refresh"));
     git(&f, &["branch", "-f", "c", "b"]);
     assert!(run(&f, &["submit", "--stack"], false).contains("empty"));
+    git(&f, &["symbolic-ref", "refs/heads/c", "refs/heads/b"]);
+    assert!(run(&f, &["submit", "--stack"], false).contains("symbolic ref"));
+    git(
+        &f,
+        &["symbolic-ref", "refs/heads/trunk", "refs/heads/other"],
+    );
+    assert!(run(&f, &["submit"], false).contains("symbolic ref `refs/heads/trunk`"));
     assert!(!calls(&f).contains("git push"));
     assert!(!cache_path(&f).exists());
 }
