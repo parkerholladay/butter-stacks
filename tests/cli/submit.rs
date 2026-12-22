@@ -175,6 +175,37 @@ fi
     f
 }
 
+#[test]
+fn no_verify_skips_pre_push_for_every_selected_branch() {
+    let f = setup();
+    install_executable(
+        &f.root.join("repo/.git/hooks/pre-push"),
+        "#!/bin/sh\necho blocked >> .git/push-log\nexit 1\n",
+        0o700,
+    );
+    let log = f.root.join("repo/.git/push-log");
+    let remote = || git(&f, &["--git-dir=../remote", "show-ref"]);
+    let original = remote();
+
+    run(&f, &["submit"], false);
+
+    assert_eq!(fs::read_to_string(&log).unwrap(), "blocked\n");
+    assert_eq!(remote(), original);
+    let before = snapshot_preview(&f);
+
+    run(&f, &["submit", "--no-verify", "--stack", "--dry-run"], true);
+
+    assert_eq!(snapshot_preview(&f), before);
+    run(&f, &["submit", "--stack", "--no-verify"], true);
+    assert_eq!(fs::read_to_string(log).unwrap(), "blocked\n");
+    for branch in ["a", "b", "c"] {
+        assert_eq!(
+            git(&f, &["--git-dir=../remote", "rev-parse", branch]),
+            git(&f, &["rev-parse", branch])
+        );
+    }
+}
+
 fn switch_to_tracked_branch(f: &Fixture, branch: &str, parent: &str) {
     git(f, &["switch", "-c", branch, parent]);
     run(f, &["track", branch, "--parent", parent], true);

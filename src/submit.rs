@@ -15,20 +15,39 @@ pub(super) use remote::{Publication, read_publications};
 
 const DETAILS: &str = "
 Publish GitHub PRs through the current tracked branch. --stack adds its descendants.
+--no-verify skips the local pre-push hook for each push.
 --dry-run previews changes using authenticated gh reads without pushing or writing.";
 
-pub(super) fn run(args: &[String], invocation: &mut crate::Invocation) -> Result<()> {
-    let (mut include_descendants, mut preview) = (false, false);
+#[derive(Default)]
+pub(super) struct Options {
+    pub(super) stack: bool,
+    pub(super) dry_run: bool,
+    pub(super) no_verify: bool,
+}
+
+pub(super) fn parse_args(args: &[String]) -> Result<Options> {
+    let mut options = Options::default();
     for arg in args {
         match arg.as_str() {
-            "--stack" if !include_descendants => include_descendants = true,
-            "--dry-run" if !preview => preview = true,
-            _ => return Err(Diagnostic::usage("bs submit [--stack] [--dry-run]").text(DETAILS)),
+            "--stack" if !options.stack => options.stack = true,
+            "--dry-run" if !options.dry_run => options.dry_run = true,
+            "--no-verify" if !options.no_verify => options.no_verify = true,
+            _ => {
+                return Err(
+                    Diagnostic::usage("bs submit [--stack] [--no-verify] [--dry-run]")
+                        .text(DETAILS),
+                );
+            }
         }
     }
+    Ok(options)
+}
+
+pub(super) fn run(args: &[String], invocation: &mut crate::Invocation) -> Result<()> {
+    let options = parse_args(args)?;
     git::require_supported_version()?;
     let retry = format!("bs submit {}", args.join(" "));
-    submit(include_descendants, preview, invocation).map_err(|error| {
+    submit(options, invocation).map_err(|error| {
         error
             .text("\nResolve the issue and rerun ")
             .command(retry.trim_end())
@@ -52,11 +71,8 @@ enum PullAction {
     Existing { pull: github::Pull, retarget: bool },
 }
 
-fn submit(
-    include_descendants: bool,
-    preview: bool,
-    invocation: &mut crate::Invocation,
-) -> Result<()> {
+fn submit(options: Options, invocation: &mut crate::Invocation) -> Result<()> {
+    let preview = options.dry_run;
     create::ensure_no_operation_files()?;
     let current = run_git(&["symbolic-ref", "--quiet", "--no-recurse", "HEAD"])
         .map_err(|_| warning("switch to a tracked branch before submitting"))?;
@@ -65,7 +81,7 @@ fn submit(
     let bytes = std::fs::read(path).map_err(stack::read_error)?;
     let state = stack::parse_state(&bytes)?;
     let inspection = stack::inspect_state(&state)?;
-    let selected = if include_descendants {
+    let selected = if options.stack {
         state.relative(current)
     } else {
         state.path(current)
@@ -97,7 +113,7 @@ fn submit(
     } else {
         let mut observations = remote::Observations::default();
         let publication = layers.iter().try_for_each(|layer| -> Result<()> {
-            push(&upstream.remote, layer.head)?;
+            push(&upstream.remote, layer.head, options.no_verify)?;
             let row = observations.record_push(layer.head);
             let (number, pr) = layer.publish_pr(&gh)?;
             row["pr"] = pr;
@@ -277,21 +293,23 @@ impl Layer<'_> {
     }
 }
 
-fn push(remote: &str, head: &str) -> Result<()> {
+fn push(remote: &str, head: &str, no_verify: bool) -> Result<()> {
     let reference = format!("refs/heads/{head}");
-    run_git(&[
+    let lease = format!("--force-with-lease={reference}");
+    let refspec = format!("{reference}:{reference}");
+    let mut args = vec![
         "push",
         "--set-upstream",
         "--no-follow-tags",
         "--recurse-submodules=no",
-        &format!("--force-with-lease={reference}"),
+        &lease,
         "--force-if-includes",
-        "--",
-        remote,
-        &format!("{reference}:{reference}"),
-    ])
-    .map(|_| ())
-    .map_err(|e| {
+    ];
+    if no_verify {
+        args.push("--no-verify");
+    }
+    args.extend(["--", remote, &refspec]);
+    run_git(&args).map(|_| ()).map_err(|e| {
         failure(format!("push of {head} stopped")).text(format!(
             ": {e}; inspect remote changes and reconcile before retrying"
         ))

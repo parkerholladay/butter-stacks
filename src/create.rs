@@ -32,6 +32,13 @@ pub(super) struct Options {
     pub(super) stage_all: bool,
     pub(super) stage_update: bool,
     pub(super) dry_run: bool,
+    pub(super) no_verify: bool,
+}
+
+impl Options {
+    pub(super) fn accepts_separator(&self) -> bool {
+        self.branch.is_none() && self.message.is_none() && !self.stage_all && !self.stage_update
+    }
 }
 
 struct IndexSnapshot {
@@ -55,7 +62,7 @@ struct CreateContext<'a> {
 }
 
 enum CreateAction<'a> {
-    Commit(Option<&'a str>),
+    Commit(&'a Options),
     UseParentTip,
 }
 
@@ -197,7 +204,7 @@ pub(super) fn create(options: Options, invocation: &mut crate::Invocation) -> Cl
         if message.is_none() && !interactive {
             return Err(warning(MESSAGE_REQUIRED));
         }
-        CreateAction::Commit(message)
+        CreateAction::Commit(&options)
     } else {
         CreateAction::UseParentTip
     };
@@ -253,7 +260,9 @@ impl StageSelection {
 fn usage() -> Diagnostic {
     warning("usage:")
         .text(" ")
-        .reference("bs create <branch> [-m <message>] [-a|--all | -u|--update] [--dry-run]")
+        .reference(
+            "bs create <branch> [-m <message>] [-a|--all | -u|--update] [--no-verify] [--dry-run]",
+        )
         .text("; see ")
         .command("bs help --all")
         .text(" for global options")
@@ -261,20 +270,24 @@ fn usage() -> Diagnostic {
 
 pub(super) fn parse_args(args: &[String]) -> Result<Options, String> {
     let mut options = Options::default();
-    let has_prefix = args.first().is_some_and(|arg| arg == "--dry-run");
-    if let [separator, branch] = &args[usize::from(has_prefix)..]
-        && separator == "--"
-        && !branch.starts_with('-')
-    {
-        options.branch = Some(branch.clone());
-        options.dry_run = has_prefix;
-        return Ok(options);
-    }
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         let short = match arg.as_str() {
             "--all" => "a",
             "--update" => "u",
+            "--" if options.accepts_separator() => {
+                if let [branch] = args.as_slice()
+                    && !branch.starts_with('-')
+                {
+                    options.branch = Some(branch.clone());
+                    return Ok(options);
+                }
+                return Err("unknown create option `--`".to_owned());
+            }
+            "--no-verify" if !options.no_verify => {
+                options.no_verify = true;
+                continue;
+            }
             "--dry-run" if !options.dry_run => {
                 options.dry_run = true;
                 continue;
@@ -1262,8 +1275,8 @@ fn create_child(
     context.publish_and_switch().map_err(before_commit)?;
     let child_oid = match action {
         CreateAction::UseParentTip => context.parent_oid.to_owned(),
-        CreateAction::Commit(message) => context
-            .commit(message)
+        CreateAction::Commit(options) => context
+            .commit(options)
             .map_err(|error| format_create_failure(context, "unavailable", error))?,
     };
     record_child(state, &child_oid, context)
@@ -1379,9 +1392,9 @@ impl CreateContext<'_> {
         Ok(())
     }
 
-    fn commit(&self, message: Option<&str>) -> CliResult<String> {
+    fn commit(&self, options: &Options) -> CliResult<String> {
         let transition = crate::git::RefTransition::start(self.target_ref, self.parent_oid)?;
-        let status = run_commit(message, self.invocation.quiet)?;
+        let status = run_commit(options, self.invocation.quiet)?;
         if !status.success() {
             let error = Diagnostic::failed_command("Git commit");
             if status.code() != Some(1) {
@@ -1413,13 +1426,16 @@ impl CreateContext<'_> {
     }
 }
 
-fn run_commit(message: Option<&str>, quiet: bool) -> CliResult<std::process::ExitStatus> {
+fn run_commit(options: &Options, quiet: bool) -> CliResult<std::process::ExitStatus> {
     let mut command = safe_git_command();
     command.arg("commit");
+    if options.no_verify {
+        command.arg("--no-verify");
+    }
     if quiet {
         command.arg("--quiet");
     }
-    if let Some(message) = message {
+    if let Some(message) = &options.message {
         command.args(["-m", message]).stdin(Stdio::null());
     } else {
         command.stdin(Stdio::inherit());
@@ -1822,6 +1838,8 @@ mod tests {
             ("api", None, false, false, false),
             ("-- api", None, false, false, false),
             ("--dry-run -- api", None, false, false, true),
+            ("--dry-run --no-verify -- api", None, false, false, true),
+            ("--no-verify --dry-run -- api", None, false, false, true),
             ("api -m text", Some("text"), false, false, false),
             ("--all api", None, true, false, false),
             ("api --update", None, false, true, false),
@@ -1842,6 +1860,7 @@ mod tests {
             assert_eq!(options.stage_all, stage_all, "{input}");
             assert_eq!(options.stage_update, stage_update, "{input}");
             assert_eq!(options.dry_run, dry_run, "{input}");
+            assert_eq!(options.no_verify, input.contains("--no-verify"), "{input}");
         }
     }
 
@@ -1861,6 +1880,7 @@ mod tests {
             ("api -ma msg", "unknown create option"),
             ("api -amAttached", "unknown create option"),
             ("api --dry-run --dry-run", "unknown create option"),
+            ("--no-verify -a -- api", "unknown create option"),
             ("api web", "only one branch"),
             ("-- -api", "unknown create option"),
             ("-- api web", "unknown create option"),

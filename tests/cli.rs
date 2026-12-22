@@ -32,6 +32,9 @@ mod help;
 mod modify;
 #[path = "cli/move.rs"]
 mod move_branch;
+#[cfg(unix)]
+#[path = "cli/no_verify.rs"]
+mod no_verify;
 #[path = "cli/pop.rs"]
 mod pop;
 #[path = "cli/rename.rs"]

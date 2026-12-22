@@ -149,6 +149,7 @@ fn distinguishes_the_quick_reference_from_the_full_index() {
         "--no-color",
         "--quiet",
         "--dry-run",
+        "--no-verify",
         "--print",
         "--check",
         "--yes",
@@ -184,6 +185,11 @@ fn shows_the_same_topic_in_both_orders_without_setup() {
     let f = Fixture::new();
     for command in COMMANDS {
         let topic = get_help(&f, &["help", command]);
+        assert_eq!(
+            topic.contains("--no-verify"),
+            matches!(command, "create" | "modify" | "squash" | "submit"),
+            "{topic}"
+        );
         for flag in ["-q", "--quiet", "--no-interactive", "--no-color"] {
             assert!(topic.contains(flag), "{topic}");
         }

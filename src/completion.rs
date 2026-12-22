@@ -365,10 +365,20 @@ fn options_for_command(previous: &[String]) -> Option<Vec<&'static str>> {
         },
         name if accepts_stack(name) && args.is_empty() => vec!["--stack"],
         "up" | "top" | "bottom" if crate::nav::parse_args(command, args).is_ok() => vec![],
-        "submit" if args.is_empty() => vec!["--stack", "--dry-run"],
-        "submit" if args == ["--stack"] => vec!["--dry-run"],
-        "submit" if args == ["--stack", "--dry-run"] || args == ["--dry-run", "--stack"] => vec![],
-        "submit" if args == ["--dry-run"] => vec!["--stack"],
+        "submit" => {
+            let parsed = crate::submit::parse_args(args).ok()?;
+            let mut flags = vec![];
+            if !parsed.stack {
+                flags.push("--stack");
+            }
+            if !parsed.dry_run {
+                flags.push("--dry-run");
+            }
+            if !parsed.no_verify {
+                flags.push("--no-verify");
+            }
+            flags
+        }
         "untrack" => match crate::untrack::parse_args(args).ok()? {
             (crate::untrack::Selection::Current, false) => vec!["--missing", "--dry-run", "--"],
             (crate::untrack::Selection::Current, true) => vec!["--missing", "--"],
@@ -416,6 +426,9 @@ fn options_for_command(previous: &[String]) -> Option<Vec<&'static str>> {
             if !parsed.dry_run {
                 flags.push("--dry-run");
             }
+            if !parsed.no_verify {
+                flags.push("--no-verify");
+            }
             flags
         }
         "create" => {
@@ -430,12 +443,17 @@ fn options_for_command(previous: &[String]) -> Option<Vec<&'static str>> {
             if !parsed.stage_all && !parsed.stage_update {
                 flags.extend(["-a", "--all", "-u", "--update"]);
             }
+            if !parsed.no_verify {
+                flags.push("--no-verify");
+            }
+            if parsed.accepts_separator() {
+                flags.push("--");
+            }
             flags
         }
         _ => return None,
     };
-    if matches!(command.as_str(), "create" | "track") && (args.is_empty() || args == ["--dry-run"])
-    {
+    if command == "track" && (args.is_empty() || args == ["--dry-run"]) {
         flags.push("--");
     }
     if args.is_empty() {
@@ -451,10 +469,13 @@ fn get_combine_options(command: &str, args: &[String]) -> Option<Vec<&'static st
         vec!["-m", "--message", "-n", "--no-edit", "--edit"]
     };
     let mut has_preview = false;
+    let mut can_skip_hooks = command == "squash";
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         if arg == "--dry-run" && !has_preview {
             has_preview = true;
+        } else if arg == "--no-verify" && can_skip_hooks {
+            can_skip_hooks = false;
         } else if choices.contains(&arg.as_str()) {
             if matches!(arg.as_str(), "-m" | "--message") {
                 args.next().filter(|value| !value.starts_with('-'))?;
@@ -466,6 +487,9 @@ fn get_combine_options(command: &str, args: &[String]) -> Option<Vec<&'static st
     }
     if !has_preview {
         choices.push("--dry-run");
+    }
+    if can_skip_hooks {
+        choices.push("--no-verify");
     }
     Some(choices)
 }
@@ -712,6 +736,10 @@ mod tests {
             "restack --stack",
             "sync --stack",
             "create --",
+            "create --no-verify --",
+            "track --no-verify",
+            "fold --no-verify",
+            "restack --no-verify",
             "track --dry-run -- help",
             "move -- target",
             "unknown",
@@ -744,14 +772,14 @@ mod tests {
             "upgrade --check --version v1.2.3",
             "reorder --dry-run",
             "move api -s web --dry-run",
-            "create api -am message --dry-run",
-            "modify -ucm message --dry-run",
+            "create api -am message --dry-run --no-verify",
+            "modify -ucm message --dry-run --no-verify",
             "fold --dry-run -k",
-            "squash --message help --dry-run",
+            "squash --message help --dry-run --no-verify",
             "sync --stack api --dry-run",
             "restack --dry-run --stack api",
             "top --stack api",
-            "submit --stack --dry-run",
+            "submit --stack --dry-run --no-verify",
             "untrack --missing --dry-run",
             "track --refresh --dry-run",
             "help help",
@@ -769,18 +797,25 @@ mod tests {
     #[test]
     fn offers_only_compatible_unused_options_after_clusters_and_previews() {
         for (input, expected) in [
-            ("create api -am message", "--dry-run"),
-            ("create -um help api", "--dry-run"),
-            ("create --dry-run", "-m -a --all -u --update --"),
-            ("modify -ucm help", "--dry-run"),
-            ("modify -an", "--dry-run"),
+            ("create api -am message", "--dry-run --no-verify"),
+            ("create -um help api --no-verify", "--dry-run"),
+            ("create --dry-run", "-m -a --all -u --update --no-verify --"),
+            ("create --no-verify --dry-run", "-m -a --all -u --update --"),
+            ("modify -ucm help", "--dry-run --no-verify"),
+            ("modify -an --no-verify", "--dry-run"),
             ("fold --dry-run", "-k --keep"),
-            ("squash --dry-run", "-m --message -n --no-edit --edit"),
-            ("squash --edit", "--dry-run"),
-            ("modify --edit", "-a --all -u --update --dry-run"),
+            (
+                "squash --dry-run",
+                "-m --message -n --no-edit --edit --no-verify",
+            ),
+            ("squash --edit --no-verify", "--dry-run"),
+            (
+                "modify --edit",
+                "-a --all -u --update --dry-run --no-verify",
+            ),
             (
                 "modify --commit",
-                "-a --all -u --update -m --message --dry-run",
+                "-a --all -u --update -m --message --dry-run --no-verify",
             ),
             ("move -s topic", "--dry-run --"),
             ("move target --dry-run", "-s --source"),
@@ -789,7 +824,8 @@ mod tests {
             ("untrack --dry-run", "--missing --"),
             ("restack --stack api", "--dry-run"),
             ("sync --dry-run", "--stack"),
-            ("submit --stack", "--dry-run"),
+            ("submit --stack", "--dry-run --no-verify"),
+            ("submit --no-verify", "--stack --dry-run"),
             ("upgrade --check", "--version"),
             ("completion fish", "--print"),
         ] {
@@ -841,7 +877,7 @@ mod tests {
     #[test]
     fn allows_branch_options_after_bare_help_but_not_explicit_help_flags() {
         for (command, expected) in [
-            ("create", "-m --dry-run -a --all -u --update"),
+            ("create", "-m --dry-run -a --all -u --update --no-verify"),
             ("move", "-s --source --dry-run"),
             ("rename", "-f --force --dry-run"),
             ("track", "--dry-run --parent --refresh"),

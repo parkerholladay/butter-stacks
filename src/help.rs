@@ -63,8 +63,8 @@ Use -- before a branch named help. An existing trunk cannot be replaced.",
             Command {
                 name: "create",
                 arguments: &[
-                    "<branch> [-m <message>] [-a|--all | -u|--update] [--dry-run]",
-                    "[--dry-run] -- <branch>",
+                    "<branch> [-m <message>] [-a|--all | -u|--update] [--no-verify] [--dry-run]",
+                    "[--no-verify] [--dry-run] -- <branch>",
                 ],
                 purpose: "Create and switch to a child of trunk or a tracked branch.",
                 details: "Give a new branch name. Use -- before a branch named help.
@@ -74,6 +74,7 @@ With nothing staged, the child stays at the parent's tip.
   -m <message>      Set the commit message instead of opening an editor.
   -a, --all         Stage all changes, including new files.
   -u, --update      Stage tracked changes only, not new files.
+  --no-verify       Skip pre-commit and commit-msg only if creating a commit.
   --dry-run         Preview the branch, staging and commit files without
                     saving setup or changes. No -m, editor or hooks needed.
 
@@ -238,7 +239,7 @@ fork in a terminal or name it with --stack (trunk only).",
             Command {
                 name: "modify",
                 arguments: &[
-                    "[-c|--commit] [-a|--all | -u|--update] [-m|--message <message> | -n|--no-edit | --edit] [--dry-run]",
+                    "[-c|--commit] [-a|--all | -u|--update] [-m|--message <message> | -n|--no-edit | --edit] [--no-verify] [--dry-run]",
                 ],
                 purpose: "Amend the current tracked branch and restack only its descendants.",
                 details: "Amend the last commit, even for a message-only change. On a branch
@@ -250,6 +251,8 @@ with no commits of its own, use --commit. Trunk cannot be modified.
   -m, --message <message>  Supply the commit message.
   -n, --no-edit      Keep the existing message when amending.
   --edit             Open the Git editor when amending (interactive default).
+  --no-verify        Skip pre-commit and commit-msg for this commit only,
+                     not hooks during replay.
   --dry-run          Preview staging, commit and replay without writing.
                      No message, editor or hooks needed.
 
@@ -295,7 +298,9 @@ not the fold.",
             },
             Command {
                 name: "squash",
-                arguments: &["[-m|--message <message> | -n|--no-edit | --edit] [--dry-run]"],
+                arguments: &[
+                    "[-m|--message <message> | -n|--no-edit | --edit] [--no-verify] [--dry-run]",
+                ],
                 purpose: "Combine this branch's own commits into one and restack its descendants.",
                 details: "Start on a tracked branch with at least two linear commits of its own.
 Keep the oldest commit's author and the final tree. Leave siblings and
@@ -304,6 +309,8 @@ the parent unchanged.
   -m, --message <message>  Supply a new message as a separate argument.
   -n, --no-edit            Keep the oldest commit's message.
   --edit                   Edit that message in Git (interactive default).
+  --no-verify              Skip pre-commit and commit-msg for the squash
+                           commit only, not hooks during replay.
   --dry-run                Preview without writes, hooks or an editor.
 
 Choose at most one message option. In non-interactive mode, supply -m
@@ -419,7 +426,7 @@ reordered links, or completed replays.",
         "Publish",
         &[Command {
             name: "submit",
-            arguments: &["[--stack] [--dry-run]"],
+            arguments: &["[--stack] [--no-verify] [--dry-run]"],
             purpose: "Push branches and publish GitHub pull requests.",
             details: "By default, publish the path through the current tracked branch.
 Authenticate the GitHub CLI (gh) first. bs uses trunk's upstream.
@@ -427,8 +434,10 @@ The remote defaults to origin and the base branch to trunk's local name.
 Each push uses --set-upstream to set or replace the branch's upstream,
 even when up to date. Pushes and tracking changes survive later failures.
 
-  --stack    Include descendants of the current branch.
-  --dry-run  Preview with authenticated reads, without pushing or writing.",
+  --stack      Include descendants of the current branch.
+  --no-verify  Skip the local pre-push hook for each push. Lease and
+               GitHub checks still apply.
+  --dry-run    Preview with authenticated reads, without pushing or writing.",
             examples: "bs submit --dry-run\n  bs submit --stack",
         }],
     ),

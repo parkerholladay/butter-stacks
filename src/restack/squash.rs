@@ -17,6 +17,7 @@ fn parse_args(args: &[String]) -> Result<Options> {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--dry-run" if !options.dry_run => options.dry_run = true,
+            "--no-verify" if !options.no_verify => options.no_verify = true,
             "-m" | "--message" | "--edit" | "-n" | "--no-edit" => {
                 if options.message.is_some() || options.edit || options.no_edit {
                     return Err(warning("use only one of --message, --edit or --no-edit"));
