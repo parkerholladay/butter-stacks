@@ -323,8 +323,8 @@ sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
 
         let text = choose(&f, &[], "\x1b[Abe\r", "", true);
 
-        assert!(text.contains("\x1b[36malpha"), "{text}");
-        assert!(text.matches("\x1b[1;32mbeta").count() >= 2, "{text}");
+        assert!(text.contains("\x1b[32malpha"), "{text}");
+        assert!(text.matches("\x1b[1;36mbeta").count() >= 2, "{text}");
         assert_eq!(current(&f), "beta");
     }
 

@@ -483,7 +483,7 @@ mod tty {
         let warning = String::from_utf8(warning.stderr).unwrap();
         assert_eq!(strip_color(&graph).as_bytes(), plain.stdout);
         assert_eq!(strip_color(&warning).as_bytes(), plain.stderr);
-        assert!(graph.contains("\x1b[1;36m◉\x1b[0m \x1b[1;36mweb\x1b[0m\n"));
+        assert!(graph.contains("\x1b[1;32m◉\x1b[0m \x1b[1;32mweb\x1b[0m\n"));
         assert!(graph.contains("\x1b[33m×\x1b[0m \x1b[33m(missing)\x1b[0m\n"));
         assert!(warning.contains("\x1b[33mMissing local branches:\x1b[0m\n  - api\n\x1b[33mLive descendants block cleanup:\x1b[0m\n  - web\n"));
         assert!(warning.ends_with("\x1b[36mbs untrack --dry-run -- 'web'\x1b[0m\n"));
