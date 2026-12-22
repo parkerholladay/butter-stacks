@@ -73,6 +73,9 @@ enum PullAction {
 
 fn submit(options: Options, invocation: &mut crate::Invocation) -> Result<()> {
     let preview = options.dry_run;
+    if !preview {
+        invocation.status("Checking stack and existing PRs…");
+    }
     create::ensure_no_operation_files()?;
     let current = run_git(&["symbolic-ref", "--quiet", "--no-recurse", "HEAD"])
         .map_err(|_| warning("switch to a tracked branch before submitting"))?;
@@ -131,6 +134,7 @@ fn submit(options: Options, invocation: &mut crate::Invocation) -> Result<()> {
             );
         }
         publication?;
+        invocation.status("Updating stack navigation comments…");
     }
     for layer in &layers {
         let Some(number) = entries[layer.index].number else {

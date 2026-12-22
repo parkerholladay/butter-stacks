@@ -59,6 +59,13 @@ fn run(f: &Fixture, args: &[&str], success: bool) -> String {
     text
 }
 
+const CHECKING: &str = "Checking stack and existing PRs…\n";
+const UPDATING: &str = "Updating stack navigation comments…\n";
+
+fn format_publication(rows: &str) -> String {
+    format!("{CHECKING}{rows}{UPDATING}")
+}
+
 fn save(f: &Fixture, state: &Value) {
     fs::write(f.root.join("state"), state.to_string()).unwrap();
 }
@@ -388,6 +395,7 @@ fn global_options_keep_plain_progress_through_comment_failure_and_silence_retrie
 
     assert!(!out.status.success() && out.stdout.is_empty());
     let error = String::from_utf8(out.stderr).unwrap();
+    assert!(!error.contains(CHECKING) && !error.contains(UPDATING));
     for text in [
         "a: https://github.com/team/example/pull/1 (created)",
         "b: https://github.com/team/example/pull/2 (created)",
@@ -452,7 +460,10 @@ fn color_links_only_known_numbers_and_fits_terminal_cells() {
         new,
         "\x1b[1mDry run (no writes)\x1b[0m: push to origin, set upstream and cache PRs\n界e\u{301}-middle-end: (created)\n"
     );
-    assert_eq!(published, format!("界e\u{301}…end: {link} (created)\n"));
+    assert_eq!(
+        published,
+        format_publication(&format!("界e\u{301}…end: {link} (created)\n"))
+    );
     assert_eq!(
         preview,
         format!("\x1b[1mDry run\x1b[0m: origin\n界e\u{301}…end: {link} (up to date)\n")
@@ -471,14 +482,14 @@ fn keeps_plain_terminal_numbers_and_unabridged_pipes_even_when_forced() {
 
     assert_eq!(
         pipe,
-        "a: https://github.com/team/example/pull/1 (created)\n"
+        format_publication("a: https://github.com/team/example/pull/1 (created)\n")
     );
     assert_eq!(
         preview,
         "Dry run (no writes): push to origin, set upstream and cache PRs\na: #1 (up to date)\n"
     );
     assert_eq!(super::strip_color(&unknown), preview);
-    assert_eq!(tiny, "…: #1 (up to date)\n");
+    assert_eq!(tiny, format_publication("…: #1 (up to date)\n"));
 }
 
 #[test]
@@ -635,7 +646,9 @@ fn previews_then_publishes_only_through_current_without_touching_local_work() {
 
     assert_eq!(
         output,
-        "a: https://github.com/team/example/pull/1 (created)\nb: https://github.com/team/example/pull/2 (created)\n"
+        format_publication(
+            "a: https://github.com/team/example/pull/1 (created)\nb: https://github.com/team/example/pull/2 (created)\n"
+        )
     );
     assert!(log.find("GET ").unwrap() < log.find("git push").unwrap());
     assert!(!log.contains("git fetch"));
@@ -822,7 +835,9 @@ fn retries_partial_publication_retargets_expands_and_keeps_open_descendants() {
 
     assert_eq!(
         output,
-        "a: https://github.com/team/example/pull/1 (up to date)\nb: https://github.com/team/example/pull/2 (retargeted)\nc: https://github.com/team/example/pull/3 (created)\n"
+        format_publication(
+            "a: https://github.com/team/example/pull/1 (up to date)\nb: https://github.com/team/example/pull/2 (retargeted)\nc: https://github.com/team/example/pull/3 (created)\n"
+        )
     );
     assert_eq!(data["prs"][1]["base"]["ref"], "a");
     assert_eq!(cache(&f)["branches"]["refs/heads/b"]["pr"]["base"], "a");
@@ -1023,7 +1038,9 @@ fn accepts_restack_but_rejects_external_updates_even_after_background_fetch() {
     );
     assert_eq!(
         output,
-        "a: https://github.com/team/example/pull/1 (updated)\nb: https://github.com/team/example/pull/2 (updated, retargeted)\n"
+        format_publication(
+            "a: https://github.com/team/example/pull/1 (updated)\nb: https://github.com/team/example/pull/2 (updated, retargeted)\n"
+        )
     );
     assert_eq!(state(&f)["prs"][1]["base"]["ref"], "a");
     assert_eq!(
@@ -1113,7 +1130,7 @@ fn color_highlights_only_unknown_heads_and_preserves_external_failure_detail() {
     );
     data["fail"] = Value::Null;
     save(&f, &data);
-    assert_eq!(output(&[]), results);
+    assert_eq!(output(&[]), format_publication(results));
     assert!(!state(&f).to_string().contains("\\u001b"));
 }
 
@@ -1125,6 +1142,8 @@ fn reports_completed_push_but_not_pr_success_when_retarget_fails() {
 
     let error = run(&f, &["submit"], false);
 
+    let error = error.strip_prefix(CHECKING).unwrap();
+    assert!(!error.contains(UPDATING));
     assert!(error.contains("a: https://github.com/team/example/pull/1 (up to date)"));
     assert!(!error.contains("/pull/2"));
     assert!(error.contains("pushed b") && error.contains("retargeting #2 to a"));
@@ -1156,7 +1175,9 @@ fn avoids_claiming_head_changes_without_a_pr_sha() {
     );
     assert_eq!(
         output,
-        "a: https://github.com/team/example/pull/1 (head unknown)\nb: https://github.com/team/example/pull/2 (retargeted)\n"
+        format_publication(
+            "a: https://github.com/team/example/pull/1 (head unknown)\nb: https://github.com/team/example/pull/2 (retargeted)\n"
+        )
     );
 }
 
