@@ -216,6 +216,7 @@ fn distinguishes_the_quick_reference_from_the_full_index() {
         "bs children",
         "bs info",
         "bs switch [<branch>]",
+        "bs switch --trunk",
         "up",
         "down",
         "bs modify",
@@ -281,6 +282,8 @@ fn explains_switch_picker_filter_and_literal_destination() {
 
     for text in [
         "bs switch --stack",
+        "bs switch --trunk",
+        "-t, --trunk",
         "ancestors",
         "descendants",
         "trunk",

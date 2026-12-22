@@ -86,7 +86,7 @@ Bold text distinguishes command references, preview actions and the current
 branch. Missing branches and an unknown PR head are marked in yellow.
 
 For unattended use, initialize explicitly, give `track` a `--parent` for
-new tracking, and use `bs switch <branch>` to navigate directly.
+new tracking, and use `bs switch <branch>` or `bs switch --trunk` to navigate directly.
 Without a staging flag, unattended `create` and `modify` keep the index
 as is. Supply `-m` to commit or `-n` to reuse the message when amending.
 Previews need neither.
@@ -420,7 +420,7 @@ bs info --branch api
 
 ### `switch`
 
-`bs switch [<branch>]`, `bs switch --stack` or `bs switch -- <branch>`
+`bs switch [<branch>]`, `bs switch --stack`, `bs switch --trunk` or `bs switch -- <branch>`
 
 Jump to a tracked local branch or trunk. The picker shows the compact
 `bs ls` graph, up to ten choices at a time. Type to search branch names
@@ -432,7 +432,8 @@ branch leaves you there. Detached HEAD is not supported.
 
 | Argument or option | Purpose | Default |
 | --- | --- | --- |
-| `<branch>` | Switch directly by exact local name; required without a prompt | Pick from trunk and all tracked branches that exist locally |
+| `<branch>` | Switch directly by exact local name | Pick from trunk and all tracked branches that exist locally |
+| `-t`, `--trunk` | Switch directly to the configured local trunk without prompting. Cannot be combined with `--stack` or a branch name | Off |
 | `-- <branch>` | Pass a literal name, including `help` | Off |
 | `--stack` | Limit the menu to the current tracked branch, its ancestors and all its descendants. From trunk, show all stacks. Not available from an untracked branch or with a branch name | Off |
 | `-h`, `--help` | Show usage instead of switching | Off |
@@ -440,6 +441,7 @@ branch leaves you there. Detached HEAD is not supported.
 ```sh
 bs switch
 bs switch --stack
+bs switch -t
 bs --no-interactive switch web
 bs switch -- help
 ```
@@ -955,7 +957,7 @@ your `PATH`, run the installer once, and start a new shell.
 For `parent`, `children` and `info`, completion suggests trunk and live
 tracked branches only after `-b` or `--branch`.
 For `switch`, completion suggests trunk and live tracked branches, but
-no branch names after `--stack` or a destination.
+no branch names after `--stack`, `--trunk`, `-t` or a destination.
 For `move`, completion suggests tracked sources and excludes the source
 and its descendants from destination choices.
 For `rename`, completion suggests flags and only the current tracked

@@ -19,6 +19,7 @@ Explore
   bs parent / bs children      Print saved neighbors
   bs info                      Show relationships and branch commits
   bs switch [<branch>]         Pick a tracked branch or trunk by menu or name
+  bs switch --trunk            Jump directly to the configured trunk
   bs up / bs down              Switch to a child or parent
   bs top / bs bottom           Jump to a tip or the first branch above trunk
 
@@ -184,16 +185,19 @@ without printing a summary.",
             },
             Command {
                 name: "switch",
-                arguments: &["[<branch>]", "--stack", "-- <branch>"],
+                arguments: &["[<branch>]", "--stack", "--trunk", "-t", "-- <branch>"],
                 purpose: "Switch to a tracked branch or trunk.",
                 details: "Type to search all local tracked branches and trunk, or use the arrow
 keys. You can start on an untracked branch, but not with detached HEAD.
-Without a prompt, give the exact local branch name. Use -- before help.
+To skip the menu, give an exact local name or use --trunk. Use -- before help.
 
-  --stack  Limit the menu to the current branch, its ancestors and
-           descendants. From trunk, show all stacks. Requires a tracked
-           branch or trunk. Do not combine with a branch name.",
-                examples: "bs switch\n  bs switch --stack\n  bs switch web\n  bs switch -- help",
+  -t, --trunk  Jump to the configured trunk without prompting.
+  --stack      Limit the menu to the current branch, its ancestors and
+               descendants. From trunk, show all stacks. Requires a tracked
+               branch or trunk.
+
+Choose only one of --trunk, --stack or a branch name.",
+                examples: "bs switch\n  bs switch --stack\n  bs switch -t\n  bs switch web\n  bs switch -- help",
             },
             Command {
                 name: "up",

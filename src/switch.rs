@@ -7,6 +7,7 @@ use unicode_width::UnicodeWidthStr;
 use crate::{CliResult, Diagnostic, Invocation, failure, git, list, nav, stack, terminal, warning};
 
 enum Selection<'a> {
+    Trunk,
     Named(&'a str),
     Picker { is_stack: bool },
 }
@@ -15,15 +16,21 @@ pub(super) fn run(args: &[String], invocation: &Invocation) -> CliResult<()> {
     let selection = match args {
         [] => Selection::Picker { is_stack: false },
         [flag] if flag == "--stack" => Selection::Picker { is_stack: true },
+        [flag] if matches!(flag.as_str(), "--trunk" | "-t") => Selection::Trunk,
         [name] if !name.starts_with('-') && !name.is_empty() => Selection::Named(name),
         [separator, name] if separator == "--" && !name.is_empty() => Selection::Named(name),
-        _ => return Err(Diagnostic::usage("bs switch [--stack | [--] <branch>]")),
+        _ => {
+            return Err(Diagnostic::usage(
+                "bs switch [--stack | --trunk | -t | [--] <branch>]",
+            ));
+        }
     };
     git::require_supported_version()?;
     let (path, bytes, state) = nav::read_metadata()?;
     let inventory = stack::inventory(&state)?;
     let current = nav::read_current_branch()?;
     let target = match selection {
+        Selection::Trunk => state.trunk,
         Selection::Named(name) => {
             let reference = format!("refs/heads/{name}");
             if !inventory.tips.contains_key(&reference) {
@@ -96,6 +103,8 @@ fn choose_branch<'a>(
         return Err(warning("branch selection requires an interactive terminal")
             .text("; use ")
             .command("bs switch <branch>")
+            .text(" or ")
+            .command("bs switch --trunk")
             .inspect("bs ls"));
     }
 
