@@ -291,6 +291,9 @@ parent must be an ancestor of its child or point to the same commit. Trunk
 must have a single merge base with its child. Interactive adoption can prompt
 for initialization; `--refresh` needs existing tracking.
 
+From the tip, run `bs track` and press Enter to accept each suggested parent or
+choose another.
+
 ```sh
 # Adopt existing branches in one step, starting at the tip.
 bs track ui --parent web --parent api --parent main
