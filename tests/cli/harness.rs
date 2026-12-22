@@ -19,7 +19,7 @@ pub(super) use executable::install_executable;
 pub(super) use fixture::Fixture;
 pub(super) use git::{commit_empty, git, oid};
 pub(super) use stack::{
-    NavigationSnapshot, add_layer, get_navigation_snapshot, setup, setup_with_user,
+    NavigationSnapshot, add_chain, add_layer, get_navigation_snapshot, setup, setup_with_user,
 };
 #[cfg(unix)]
 pub(super) use terminal::{Terminal, expected_problem, strip_color};

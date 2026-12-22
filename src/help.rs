@@ -609,6 +609,42 @@ mod tests {
     ];
 
     #[test]
+    fn lists_preview_only_on_supported_command_forms() {
+        let full = render(&["help".into(), "--all".into()]).unwrap().unwrap();
+
+        for command in TOPICS {
+            let page = render(&["help".into(), command.into()]).unwrap().unwrap();
+            let supports_preview = matches!(
+                command,
+                "create"
+                    | "track"
+                    | "untrack"
+                    | "modify"
+                    | "fold"
+                    | "pop"
+                    | "squash"
+                    | "rename"
+                    | "move"
+                    | "reorder"
+                    | "restack"
+                    | "sync"
+                    | "submit"
+            );
+            for usage in page.lines().take_while(|line| !line.is_empty()) {
+                let usage = usage.trim().trim_start_matches("Usage: ");
+                assert_eq!(usage.contains("[--dry-run]"), supports_preview, "{usage}");
+                assert!(
+                    full.lines().any(|line| line.trim() == usage)
+                        || usage == format!("bs {command}")
+                );
+            }
+            if supports_preview {
+                assert!(page.contains("\n  --dry-run "), "{page}");
+            }
+        }
+    }
+
+    #[test]
     fn routes_every_public_topic_in_both_alias_orders_including_help_itself() {
         assert_eq!(super::names().collect::<Vec<_>>(), TOPICS);
         for topic in TOPICS {

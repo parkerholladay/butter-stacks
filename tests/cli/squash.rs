@@ -220,7 +220,17 @@ fn refuses_invalid_choices_and_insufficient_or_unsafe_ranges_without_writes() {
     assert!(reject_without_changes(&f, &["squash", "-n"]).contains("at least two"));
     let preview = ["squash", "--dry-run"];
     assert!(super::dry_run::check(&f, &repo, &preview, false).contains("at least two"));
-    git(&f, &["commit", "--allow-empty", "-m", "second"]);
+    git(
+        &f,
+        &[
+            "-c",
+            "maintenance.auto=false",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "second",
+        ],
+    );
     super::dry_run::check(&f, &repo, &preview, true);
     for args in [
         &["squash", "-n", "--edit"][..],

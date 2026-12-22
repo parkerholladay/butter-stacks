@@ -1,6 +1,6 @@
 use super::{
     Fixture,
-    dry_run::check,
+    dry_run::{check, check_preview},
     fs,
     harness::{add_layer, bs, git, reject_without_changes, setup},
 };
@@ -69,8 +69,7 @@ fn previews_the_original_ranges_and_new_cutoffs_without_touching_either_repo() {
     let args = ["move", "--source", "web", "-q", "--dry-run", "--", "help"];
     let [api, web, ui] = ["api", "web", "ui"].map(|name| git(&f, &["rev-parse", name]));
 
-    check(&f, &repo, &args, true);
-    let preview = bs(&f, &args);
+    let preview = check_preview(&f, &repo, &args);
     check(&f, &repo, &["move", "ui", "-s", "web", "--dry-run"], false);
 
     assert_eq!(

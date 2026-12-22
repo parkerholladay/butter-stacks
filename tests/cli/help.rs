@@ -295,43 +295,6 @@ fn explains_switch_picker_filter_and_literal_destination() {
 }
 
 #[test]
-fn lists_preview_only_on_supported_command_forms() {
-    let f = Fixture::new();
-
-    let full = get_help(&f, &["help", "--all"]);
-
-    for command in COMMANDS {
-        let page = get_help(&f, &["help", command]);
-        let supports_preview = matches!(
-            command,
-            "create"
-                | "track"
-                | "untrack"
-                | "modify"
-                | "fold"
-                | "pop"
-                | "squash"
-                | "rename"
-                | "move"
-                | "reorder"
-                | "restack"
-                | "sync"
-                | "submit"
-        );
-        for usage in page.lines().take_while(|line| !line.is_empty()) {
-            let usage = usage.trim().trim_start_matches("Usage: ");
-            assert_eq!(usage.contains("[--dry-run]"), supports_preview, "{usage}");
-            assert!(
-                full.lines().any(|line| line.trim() == usage) || usage == format!("bs {command}")
-            );
-        }
-        if supports_preview {
-            assert!(page.contains("\n  --dry-run "), "{page}");
-        }
-    }
-}
-
-#[test]
 fn explains_leaf_first_recovery_and_read_only_inspection() {
     let f = Fixture::new();
 

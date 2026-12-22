@@ -1,6 +1,6 @@
 use super::{
     Fixture,
-    dry_run::check,
+    dry_run::{check, check_preview},
     fs,
     harness::{add_layer, bs, git, oid, reject, setup},
 };
@@ -39,8 +39,7 @@ fn returns_the_entire_leaf_as_staged_work_without_touching_local_edits() {
     fs::write(repo.join("local"), "untracked").unwrap();
     let index = fs::read(repo.join(".git/index")).unwrap();
 
-    check(&f, &repo, &["pop", "--dry-run"], true);
-    let preview = bs(&f, &["pop", "--dry-run"]);
+    let preview = check_preview(&f, &repo, &["pop", "--dry-run"]);
     bs(&f, &["pop"]);
 
     let (switch, rest) = preview.split_once("Would untrack web").unwrap();

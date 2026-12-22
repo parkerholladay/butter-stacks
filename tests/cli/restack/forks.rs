@@ -2,13 +2,22 @@ use super::{Fixture, assert_boundary, bs, commit, fs, git, layer, oid, reject, r
 
 fn fork() -> Fixture {
     let f = setup();
-    layer(&f, "docs", "docs");
-    git(&f, &["switch", "trunk"]);
-    layer(&f, "api", "api");
-    layer(&f, "mobile", "mobile");
-    git(&f, &["switch", "api"]);
-    layer(&f, "web", "web");
-    layer(&f, "ui", "ui");
+    for (branch, parent) in [
+        ("docs", "trunk"),
+        ("api", "trunk"),
+        ("mobile", "api"),
+        ("web", "api"),
+        ("ui", "web"),
+    ] {
+        git(&f, &["switch", "-c", branch, parent]);
+        commit(&f, branch, branch);
+    }
+    bs(&f, &["track", "docs", "--parent", "trunk"]);
+    bs(
+        &f,
+        &["track", "mobile", "--parent", "api", "--parent", "trunk"],
+    );
+    bs(&f, &["track", "ui", "--parent", "web", "--parent", "api"]);
     git(&f, &["config", "rebase.updateRefs", "true"]);
     f
 }

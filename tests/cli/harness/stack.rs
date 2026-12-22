@@ -14,10 +14,29 @@ pub(crate) fn setup_with_user(name: &str) -> Fixture {
     f
 }
 
-pub(crate) fn add_layer(f: &Fixture, branch: &str, parent: &str) {
+fn create_layer(f: &Fixture, branch: &str, parent: &str) {
     git(f, &["checkout", "-b", branch, parent]);
     commit_empty(f, &f.root.join("repo"), &format!("work on {branch}"));
+}
+
+pub(crate) fn add_layer(f: &Fixture, branch: &str, parent: &str) {
+    create_layer(f, branch, parent);
     bs(f, &["track", branch, "--parent", parent]);
+}
+
+pub(crate) fn add_chain(f: &Fixture, names: &[String]) {
+    let mut parent = "trunk";
+    for branch in names {
+        create_layer(f, branch, parent);
+        parent = branch;
+    }
+    let (tip, parents) = names.split_last().unwrap();
+    let mut args = vec!["track", tip.as_str()];
+    for branch in parents.iter().rev() {
+        args.extend(["--parent", branch]);
+    }
+    args.extend(["--parent", "trunk"]);
+    bs(f, &args);
 }
 
 #[derive(Debug, PartialEq, Eq)]
