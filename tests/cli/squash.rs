@@ -1,6 +1,6 @@
 use super::harness::{
-    Fixture, add_layer, bs, get_navigation_snapshot, git, oid, reject, reject_without_changes,
-    setup,
+    Fixture, add_chain, add_layer, bs, get_navigation_snapshot, git, oid, reject,
+    reject_without_changes, setup,
 };
 use std::fs;
 
@@ -147,8 +147,7 @@ fn pre_commit_reattachment_cannot_redirect_the_amend_to_an_existing_ref() {
 #[test]
 fn squashes_current_layer_onto_parent_with_oldest_message() {
     let f = setup();
-    add_layer(&f, "api", "trunk");
-    add_layer(&f, "web", "api");
+    add_chain(&f, &["api", "web"]);
     let author = git(&f, &["log", "-1", "--format=%an <%ae> %at"]);
     git(&f, &["config", "user.name", "Another author"]);
     std::fs::write(f.root.join("repo/web"), "second change").unwrap();
@@ -169,8 +168,7 @@ fn squashes_current_layer_onto_parent_with_oldest_message() {
 #[test]
 fn previews_and_replays_only_descendants_using_inherited_boundaries() {
     let f = setup();
-    add_layer(&f, "api", "trunk");
-    add_layer(&f, "mobile", "api");
+    add_chain(&f, &["api", "mobile"]);
     add_layer(&f, "web", "api");
     git(&f, &["branch", "ui"]);
     bs(&f, &["track", "ui", "--parent", "web"]);
@@ -354,8 +352,7 @@ fn refuses_publication_when_hooks_change_the_commit_refs_checkout_index_or_track
 fn continues_or_aborts_only_the_conflicting_descendant() {
     for action in ["continue", "abort"] {
         let f = setup();
-        add_layer(&f, "web", "trunk");
-        add_layer(&f, "child", "web");
+        add_chain(&f, &["web", "child"]);
         for branch in ["child", "web"] {
             git(&f, &["switch", branch]);
             fs::write(f.root.join("repo/file"), branch).unwrap();

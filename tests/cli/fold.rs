@@ -2,13 +2,12 @@ use super::{
     Fixture,
     dry_run::{check, check_preview},
     fs,
-    harness::{add_layer, bs, git, reject_without_changes, setup},
+    harness::{add_chain, add_layer, bs, git, reject_without_changes, setup},
 };
 
 fn make_stack() -> Fixture {
     let f = setup();
-    add_layer(&f, "api", "trunk");
-    add_layer(&f, "web", "api");
+    add_chain(&f, &["api", "web"]);
     f
 }
 
@@ -93,8 +92,7 @@ fn restacks_both_arms_only_and_preserves_the_effective_parent_base() {
         (&["fold", "--keep"], "web", "api"),
     ] {
         let f = setup();
-        add_layer(&f, "base", "trunk");
-        add_layer(&f, "api", "base");
+        add_chain(&f, &["base", "api"]);
         git(&f, &["branch", "-f", "base", "api"]);
         git(&f, &["commit", "--allow-empty", "-m", "new api"]);
         add_layer(&f, "mobile", "api");

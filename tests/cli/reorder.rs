@@ -1,6 +1,6 @@
 use super::{
     Fixture, fs, get_navigation_snapshot,
-    harness::{add_layer, bs, git, reject_without_changes, setup},
+    harness::{add_chain, add_layer, bs, git, reject_without_changes, setup},
 };
 
 fn configure_editor(f: &Fixture, script: &str) {
@@ -11,9 +11,7 @@ fn configure_editor(f: &Fixture, script: &str) {
 fn stack() -> Fixture {
     let f = setup();
     add_layer(&f, "other", "trunk");
-    add_layer(&f, "api", "trunk");
-    add_layer(&f, "web", "api");
-    add_layer(&f, "ui", "web");
+    add_chain(&f, &["api", "web", "ui"]);
     git(&f, &["switch", "web"]);
     configure_editor(
         &f,

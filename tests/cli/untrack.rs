@@ -69,8 +69,7 @@ mod missing {
     #[test]
     fn preserves_stale_siblings_and_discards_gone_cutoffs() {
         let f = setup();
-        add_layer(&f, "base", "trunk");
-        add_layer(&f, "live", "base");
+        add_chain(&f, &["base", "live"]);
         add_layer(&f, "lost", "base");
         add_layer(&f, "tip", "lost");
         let gone = git(&f, &["rev-parse", "lost"]);
@@ -109,9 +108,7 @@ mod missing {
     fn blocks_the_entire_batch_across_forks_and_alternating_gaps() {
         let f = setup();
         add_layer(&f, "other", "trunk");
-        add_layer(&f, "base", "trunk");
-        add_layer(&f, "left", "base");
-        add_layer(&f, "lost", "left");
+        add_chain(&f, &["base", "left", "lost"]);
         add_layer(&f, "right", "base");
         git(&f, &["branch", "-D", "base", "other", "lost"]);
 
@@ -139,8 +136,7 @@ mod leaf {
     #[test]
     fn accepts_current_named_and_literal_leaves_without_cascading() {
         let f = setup();
-        add_layer(&f, "parent", "trunk");
-        add_layer(&f, "help", "parent");
+        add_chain(&f, &["parent", "help"]);
         add_layer(&f, "leaf", "parent");
         git(&f, &["branch", "-D", "parent"]);
         git(&f, &["reset", "--hard", "trunk"]);
@@ -156,8 +152,7 @@ mod leaf {
     #[test]
     fn rejects_ambiguous_targets_and_saved_children() {
         let f = setup();
-        add_layer(&f, "parent", "trunk");
-        add_layer(&f, "live", "parent");
+        add_chain(&f, &["parent", "live"]);
         add_layer(&f, "gone", "parent");
         git(&f, &["switch", "-c", "other"]);
         git(&f, &["branch", "-D", "gone"]);
@@ -358,8 +353,7 @@ mod inspect {
     #[test]
     fn avoids_recommending_an_occupied_live_leaf() {
         let f = setup();
-        add_layer(&f, "base", "trunk");
-        add_layer(&f, "leaf", "base");
+        add_chain(&f, &["base", "leaf"]);
         git(&f, &["switch", "trunk"]);
         git(&f, &["worktree", "add", "../linked", "leaf"]);
         git(&f, &["branch", "-D", "base"]);
@@ -400,10 +394,9 @@ mod inspect {
     #[test]
     fn lists_healthy_stacks_beside_missing_fork_and_stale_rows() {
         let f = setup();
-        add_layer(&f, "base", "trunk");
-        for branch in ["web", "api", "gone"] {
-            add_layer(&f, branch, "base");
-        }
+        add_chain(&f, &["base", "web"]);
+        add_layer(&f, "api", "base");
+        add_layer(&f, "gone", "base");
         add_layer(&f, "healthy", "trunk");
         git(&f, &["branch", "-f", "api", "trunk"]);
         git(&f, &["branch", "-D", "base", "gone"]);
@@ -440,8 +433,7 @@ mod inspect {
     #[test]
     fn suggests_preview_only_for_confirmed_absence() {
         let f = setup();
-        add_layer(&f, "base", "trunk");
-        add_layer(&f, "tip", "base");
+        add_chain(&f, &["base", "tip"]);
         git(&f, &["switch", "trunk"]);
         git(&f, &["branch", "-D", "base", "tip"]);
 

@@ -315,13 +315,11 @@ fn ls_renders_saved_parent_links_in_tree_order() {
 
 #[test]
 fn ls_marks_only_the_direct_child_of_an_amended_parent_until_restack() {
-    use harness::{add_layer, bs, git, setup};
+    use harness::{add_chain, bs, git, setup};
 
     let f = setup();
     let repo = f.root.join("repo");
-    add_layer(&f, "api", "trunk");
-    add_layer(&f, "web", "api");
-    add_layer(&f, "ui", "web");
+    add_chain(&f, &["api", "web", "ui"]);
     git(&f, &["switch", "api"]);
     git(&f, &["commit", "--amend", "--allow-empty", "-m", "new api"]);
     let before = get_navigation_snapshot(&f, &repo);

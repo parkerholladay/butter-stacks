@@ -1,6 +1,6 @@
 use super::{
     Fixture, fs, get_navigation_snapshot,
-    harness::{add_layer, bs, git, reject_without_changes, setup},
+    harness::{add_chain, add_layer, bs, git, reject_without_changes, setup},
 };
 
 fn current(f: &Fixture) -> String {
@@ -10,8 +10,7 @@ fn current(f: &Fixture) -> String {
 #[test]
 fn accepts_exact_local_names_and_trunk_without_a_prompt_or_metadata_changes() {
     let f = setup();
-    add_layer(&f, "help", "trunk");
-    add_layer(&f, "feature/one", "help");
+    add_chain(&f, &["help", "feature/one"]);
     git(&f, &["switch", "-c", "outside"]);
     git(&f, &["tag", "feature/one", "trunk"]);
     let repo = f.root.join("repo");
@@ -128,7 +127,7 @@ fn preserves_conflicting_edits_and_points_to_occupied_worktrees() {
 #[cfg(unix)]
 mod picker {
     use super::*;
-    use crate::{Terminal, harness::add_chain};
+    use crate::Terminal;
 
     fn choose(f: &Fixture, args: &[&str], keys: &str, change: &str, success: bool) -> String {
         choose_at_size(f, args, keys, change, success, (120, 24))
@@ -224,9 +223,7 @@ sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
     #[test]
     fn move_filters_destinations_cancels_and_rechecks_before_saving() {
         let f = setup();
-        add_layer(&f, "api", "trunk");
-        add_layer(&f, "web", "api");
-        add_layer(&f, "widget", "web");
+        add_chain(&f, &["api", "web", "widget"]);
         add_layer(&f, "other", "trunk");
         git(&f, &["branch", "-f", "trunk", "other"]);
         let repo = f.root.join("repo");
@@ -280,15 +277,9 @@ sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
     #[test]
     fn focuses_current_filters_forks_and_supports_arrows_and_search() {
         let f = setup();
-        for (name, parent) in [
-            ("api", "trunk"),
-            ("web", "api"),
-            ("ui", "web"),
-            ("cli", "api"),
-            ("docs", "trunk"),
-        ] {
-            add_layer(&f, name, parent);
-        }
+        add_chain(&f, &["api", "web", "ui"]);
+        add_layer(&f, "cli", "api");
+        add_layer(&f, "docs", "trunk");
         git(&f, &["branch", "outside"]);
         for (start, expected) in [
             ("trunk", &["cli", "ui", "web", "api", "docs", "trunk"][..]),
@@ -329,8 +320,7 @@ sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
     #[test]
     fn shows_restack_hints_without_searching_or_selecting_the_suffix() {
         let f = setup();
-        add_layer(&f, "api", "trunk");
-        add_layer(&f, "web", "api");
+        add_chain(&f, &["api", "web"]);
         git(&f, &["switch", "api"]);
         git(&f, &["commit", "--allow-empty", "-m", "advanced"]);
 
@@ -365,8 +355,7 @@ sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
     #[test]
     fn skips_stale_and_failed_hint_checks_without_blocking_navigation() {
         let mut f = setup();
-        add_layer(&f, "api", "trunk");
-        add_layer(&f, "web", "api");
+        add_chain(&f, &["api", "web"]);
         git(&f, &["switch", "api"]);
         git(&f, &["commit", "--allow-empty", "-m", "advanced"]);
         git(&f, &["branch", "-f", "web", "trunk"]);
@@ -394,8 +383,7 @@ sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
     #[test]
     fn shows_compact_forks_until_search_and_matches_only_names() {
         let f = setup();
-        add_layer(&f, "api", "trunk");
-        add_layer(&f, "alpha", "api");
+        add_chain(&f, &["api", "alpha"]);
         add_layer(&f, "beta", "api");
 
         let text = choose(&f, &["--no-color"], "\x1b[Bb\x7f◯\x7fal\r", "", true);
@@ -443,8 +431,7 @@ sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
     #[test]
     fn reserves_space_for_wrapped_restack_hints() {
         let f = setup();
-        add_layer(&f, "api", "trunk");
-        add_layer(&f, "feature/with-a-long-branch-name", "api");
+        add_chain(&f, &["api", "feature/with-a-long-branch-name"]);
         git(&f, &["branch", "-f", "api", "HEAD"]);
 
         let menu = choose_at_size(&f, &["--no-color"], "\r", "", true, (42, 7));
@@ -507,8 +494,7 @@ sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
     #[test]
     fn starts_outside_on_trunk_and_skips_missing_without_blocking_stale_branches() {
         let f = setup();
-        add_layer(&f, "lost", "trunk");
-        add_layer(&f, "child", "lost");
+        add_chain(&f, &["lost", "child"]);
         git(&f, &["switch", "-c", "outside"]);
         git(&f, &["branch", "-D", "lost"]);
         git(&f, &["branch", "-f", "child", "trunk"]);

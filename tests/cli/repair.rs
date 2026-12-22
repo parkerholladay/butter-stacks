@@ -1,8 +1,8 @@
 use super::{
     fs,
     harness::{
-        Fixture, add_layer, bs, commit_empty, get_navigation_snapshot, git, reject_without_changes,
-        setup,
+        Fixture, add_chain, add_layer, bs, commit_empty, get_navigation_snapshot, git,
+        reject_without_changes, setup,
     },
 };
 
@@ -12,8 +12,7 @@ mod preview;
 #[test]
 fn retains_child_range_after_parent_only_amendment() {
     let f = setup();
-    add_layer(&f, "parent", "trunk");
-    add_layer(&f, "child", "parent");
+    add_chain(&f, &["parent", "child"]);
     let repo = f.root.join("repo");
     let metadata = repo.join(".git/butter-stacks");
     let before = fs::read(&metadata).unwrap();
@@ -38,11 +37,8 @@ fn refreshes_only_the_selected_stack_after_native_autosquash() {
     let f = setup();
     let repo = f.root.join("repo");
     add_layer(&f, "healthy", "trunk");
-    add_layer(&f, "other", "trunk");
-    add_layer(&f, "other-tip", "other");
-    add_layer(&f, "base", "trunk");
-    add_layer(&f, "middle", "base");
-    add_layer(&f, "tip", "middle");
+    add_chain(&f, &["other", "other-tip"]);
+    add_chain(&f, &["base", "middle", "tip"]);
     fs::write(repo.join("fix"), "fixup").unwrap();
     git(&f, &["add", "fix"]);
     git(&f, &["commit", "--fixup=base"]);
@@ -179,9 +175,7 @@ fn corrects_one_parent_and_rejects_invalid_edits() {
 #[test]
 fn rejects_partial_and_non_linear_replacements() {
     let f = setup();
-    add_layer(&f, "a", "trunk");
-    add_layer(&f, "b", "a");
-    add_layer(&f, "c", "b");
+    add_chain(&f, &["a", "b", "c"]);
     git(&f, &["checkout", "a"]);
     git(&f, &["commit", "--amend", "--allow-empty", "-m", "new a"]);
     git(&f, &["branch", "-f", "b", "a"]);
@@ -198,8 +192,7 @@ fn rejects_partial_and_non_linear_replacements() {
 #[test]
 fn refuses_ambiguous_trunk_repair() {
     let f = setup();
-    add_layer(&f, "base", "trunk");
-    add_layer(&f, "topic", "base");
+    add_chain(&f, &["base", "topic"]);
     git(&f, &["branch", "left"]);
     git(&f, &["checkout", "trunk"]);
     commit_empty(&f, &f.root.join("repo"), "right");
@@ -216,8 +209,7 @@ fn refuses_ambiguous_trunk_repair() {
 #[test]
 fn distinguishes_missing_cutoffs_from_corrupt_objects_and_wrong_types() {
     let f = setup();
-    add_layer(&f, "parent", "trunk");
-    add_layer(&f, "child'$", "parent");
+    add_chain(&f, &["parent", "child'$"]);
     let old = git(&f, &["rev-parse", "parent"]);
     git(&f, &["reset", "--hard", "trunk"]);
     git(&f, &["branch", "-f", "parent", "trunk"]);

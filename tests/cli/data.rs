@@ -1,4 +1,6 @@
-use super::harness::{Fixture, add_layer, bs, commit_empty, get_navigation_snapshot, git, setup};
+use super::harness::{
+    Fixture, add_chain, add_layer, bs, commit_empty, get_navigation_snapshot, git, setup,
+};
 use std::fs;
 
 fn assert_failure(f: &Fixture, args: &[&str], reason: &str) -> String {
@@ -45,8 +47,7 @@ fn reads_direct_saved_links_without_touching_dirty_work() {
 #[test]
 fn reads_saved_names_even_when_detached_untracked_or_missing_branches() {
     let f = setup();
-    add_layer(&f, "api", "trunk");
-    add_layer(&f, "web", "api");
+    add_chain(&f, &["api", "web"]);
     git(&f, &["checkout", "-b", "other"]);
     git(&f, &["branch", "-D", "api"]);
 
@@ -73,8 +74,7 @@ fn reads_saved_names_even_when_detached_untracked_or_missing_branches() {
 #[test]
 fn reports_only_own_commits_from_the_saved_cutoff_after_parent_amendment() {
     let f = setup();
-    add_layer(&f, "api", "trunk");
-    add_layer(&f, "web", "api");
+    add_chain(&f, &["api", "web"]);
     let first = git(&f, &["rev-parse", "--short", "web"]);
     commit_empty(&f, &f.root.join("repo"), "second\x1b[31m");
     let second = git(&f, &["rev-parse", "--short", "web"]);
