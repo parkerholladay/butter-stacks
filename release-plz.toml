@@ -1,5 +1,6 @@
 [workspace]
 git_only = true
+features_always_increment_minor = true
 release_always = false
-semver_check = false
 release_commits = '(?i)^(?:(?:feat|fix)(?:[(][^)]*[)])?!?:|[a-z][a-z0-9-]*(?:[(][^)]*[)])?!:)'
+semver_check = false
