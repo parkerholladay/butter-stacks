@@ -257,6 +257,32 @@ bs abort to cancel only the current rebase.",
                 examples: "bs modify --dry-run\n  bs modify -n\n  bs modify -cam \"Add validation\"",
             },
             Command {
+                name: "absorb",
+                summary: "Fold staged edits into the commits they fix",
+                arguments: &["[-a|--all | -u|--update] [-f|--force] [--dry-run]"],
+                purpose: "Match staged edits to commits on this tracked branch and its ancestors.",
+                details: "Skip ambiguous edits and trunk commits. Rewritten commits retain
+authors and messages but lose signatures.
+To select hunks, run git add -p first and keep the current index.
+With unstaged changes, choose staging in a terminal even for previews.
+Otherwise the default is the current index.
+
+  -a, --all     Stage all changes, including new non-ignored files.
+  -u, --update  Stage tracked changes, including deletions.
+  -f, --force   Skip rewrite confirmation only (default: No).
+                Required for non-interactive writes.
+  --dry-run     Preview matches, skips and replay without writing.
+
+To include new files, even those already staged, use -a or choose
+Stage all changes. This branch must have its own commit to receive them.
+They go into its last commit. Unmatched staged edits stay staged.
+
+Replay affected descendants, including forks. A conflict on another arm
+leaves that arm in place and keeps successful rewrites. No rebase is
+paused. Save remaining edits and run bs restack from the reported branch.",
+                examples: "bs absorb --dry-run\n  bs absorb\n  bs absorb -uf",
+            },
+            Command {
                 name: "pop",
                 summary: "Remove this tip and keep its work staged",
                 arguments: &["[--dry-run]"],
@@ -626,7 +652,7 @@ mod tests {
         super::render(args, super::Color(false))
     }
 
-    const TOPICS: [&str; 31] = [
+    const TOPICS: [&str; 32] = [
         "init",
         "create",
         "track",
@@ -642,6 +668,7 @@ mod tests {
         "top",
         "bottom",
         "modify",
+        "absorb",
         "pop",
         "delete",
         "fold",
@@ -795,6 +822,7 @@ mod tests {
                     | "track"
                     | "untrack"
                     | "modify"
+                    | "absorb"
                     | "fold"
                     | "pop"
                     | "delete"

@@ -81,6 +81,7 @@ fn dispatch(args: &[String], invocation: &mut Invocation) -> CliResult<()> {
             _ => Err(Diagnostic::usage(format!("bs {command}"))),
         },
         [command, rest @ ..] if command == "submit" => submit::run(rest, invocation),
+        [command, rest @ ..] if command == "absorb" => absorb::run(rest, invocation),
         [command, rest @ ..] if command == "modify" => {
             let options = modify_args::parse_args(rest)?;
             git::require_supported_version()?;
@@ -124,6 +125,7 @@ fn dispatch(args: &[String], invocation: &mut Invocation) -> CliResult<()> {
     }
 }
 
+mod absorb;
 mod completion;
 mod create;
 mod data;

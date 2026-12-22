@@ -19,7 +19,7 @@ fn check_tracking(dir: &Path, file: &Path, expected: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn check_worktrees(dir: &Path, chain: &[&Edge]) -> Result<()> {
+pub(crate) fn check_worktrees(dir: &Path, chain: &[&Edge]) -> Result<()> {
     reorder::check_reserved_branches(dir, chain)?;
     let occupied: HashSet<_> = crate::untrack::occupied_branches(true)?
         .into_iter()
@@ -44,13 +44,17 @@ struct Fold<'a> {
     removed: &'a str,
 }
 
-fn projected_cutoff(edge: &Edge, inspection: &Inspection) -> Result<String> {
+pub(crate) fn projected_cutoff(
+    edge: &Edge,
+    inspection: &Inspection,
+    action: &str,
+) -> Result<String> {
     let parent = &inspection.tips[&edge.parent].oid;
     let child = &inspection.tips[&edge.child].oid;
     let inherited = parent != &edge.cutoff && is_inherited(History::Local, edge, parent, child)?;
     let mut projected = ReplayPlan::default();
     let base = projected.record_edge(edge, parent, inherited, Some(&edge.child));
-    projected.validate_ranges(&[edge], inspection, "folding")?;
+    projected.validate_ranges(&[edge], inspection, action)?;
     Ok(base.to_owned())
 }
 
@@ -74,10 +78,11 @@ impl Fold<'_> {
                         cutoff: ranges.rewrites[&self.parent.child].clone(),
                     },
                     inspection,
+                    "folding",
                 )?;
             } else if edge.parent == self.parent.child {
                 edge.parent = self.start.into();
-                edge.cutoff = projected_cutoff(edge, inspection)?;
+                edge.cutoff = projected_cutoff(edge, inspection, "folding")?;
                 edge.parent = self.survivor.into();
             } else if edge.parent == self.start {
                 edge.parent = self.survivor.into();

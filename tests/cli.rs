@@ -11,6 +11,8 @@ use harness::{Fixture, commit_empty, get_navigation_snapshot};
 #[cfg(unix)]
 use harness::{Terminal, expected_problem, install_executable, strip_color};
 
+#[path = "cli/absorb.rs"]
+mod absorb;
 #[cfg(unix)]
 #[path = "cli/completion.rs"]
 mod completion;

@@ -131,6 +131,36 @@ fn completes_create_short_cluster_only_after_the_message() {
 }
 
 #[test]
+fn completes_absorb_with_only_compatible_remaining_flags() {
+    let f = Fixture::new();
+
+    let replies = run_completion(
+        &f,
+        &f.root,
+        "
+        tab abs
+        tab help abs
+        tab absorb ''
+        tab absorb -uf ''
+        tab absorb --all --dry-run ''
+        tab absorb --force --u
+        tab absorb -au ''
+        tab absorb -f --force ''
+        tab absorb -p ''
+        tab absorb api ''
+        ",
+    );
+
+    let globals = "-q --quiet --no-interactive --no-color";
+    assert_eq!(
+        replies,
+        format!(
+            "[absorb]\n[absorb]\n[-a --all -u --update -f --force --dry-run help --help -h {globals}]\n[--dry-run {globals}]\n[-f --force {globals}]\n[--update]\n[]\n[]\n[]\n[]\n"
+        )
+    );
+}
+
+#[test]
 fn completes_modify_only_with_compatible_remaining_options() {
     let f = Fixture::new();
 
@@ -699,6 +729,7 @@ fn loads_powershell_profile_and_completes_literal_live_refs() {
         Tab 'bs modify -cam --d'
         Tab 'bs modify -cam fix --d'
         Tab 'bs modify --edit --c'
+        Tab 'bs absorb -u --f'
         Tab 'bs init pro'
         Set-Location repo
         Tab 'bs --no-interactive track feature/'
@@ -737,7 +768,7 @@ fn loads_powershell_profile_and_completes_literal_live_refs() {
     );
     assert_eq!(
         String::from_utf8(output.stdout).unwrap(),
-        "[--quiet]\n[--no-color]\n[track]\n[--version]\n[]\n[submit]\n[--help]\n[--long]\n[--keep]\n[--dry-run]\n[--dry-run]\n[--dry-run]\n[]\n[--dry-run]\n[]\n[]\n[feature/auth]\n[]\n[--dry-run,-q,--quiet,--no-interactive,--no-color,base]\n[--dry-run]\n[--dry-run]\n[base]\n[base]\n[]\n[switch]\n[--stack]\n[base]\n[trunk]\n[]\n[]\n[base]\n[trunk]\n['literal/O''Brien$name']\n[trunk]\n[feature/login]\n[--branch]\n[base]\n[trunk]\n[--force]\n[base]\n"
+        "[--quiet]\n[--no-color]\n[track]\n[--version]\n[]\n[submit]\n[--help]\n[--long]\n[--keep]\n[--dry-run]\n[--dry-run]\n[--dry-run]\n[]\n[--dry-run]\n[]\n[--force]\n[]\n[feature/auth]\n[]\n[--dry-run,-q,--quiet,--no-interactive,--no-color,base]\n[--dry-run]\n[--dry-run]\n[base]\n[base]\n[]\n[switch]\n[--stack]\n[base]\n[trunk]\n[]\n[]\n[base]\n[trunk]\n['literal/O''Brien$name']\n[trunk]\n[feature/login]\n[--branch]\n[base]\n[trunk]\n[--force]\n[base]\n"
     );
 }
 
@@ -866,6 +897,7 @@ fn loads_fish_completions_and_tracks_live_refs() {
         complete -C 'bs modify -cam --d'
         complete -C 'bs modify -cam fix --d'
         complete -C 'bs modify --edit --c'
+        complete -C 'bs absorb -u --f'
         complete -C 'bs init missing'
         cd repo
         complete -C 'bs --no-interactive track feature/'
@@ -898,7 +930,7 @@ fn loads_fish_completions_and_tracks_live_refs() {
 
     assert_eq!(
         replies,
-        "--quiet\n--no-color\ntrack\n--check\nsubmit\n--help\n--long\n--keep\n--dry-run\n--dry-run\n--dry-run\n--dry-run\nfeature/auth\nliteral/$name\n--dry-run\nbase\n--dry-run\n--dry-run\nbase\nbase\nswitch\n--stack\nbase\ntrunk\nbase\ntrunk\nfeature/login\n--branch\nbase\ntrunk\n--force\nbase\n"
+        "--quiet\n--no-color\ntrack\n--check\nsubmit\n--help\n--long\n--keep\n--dry-run\n--dry-run\n--dry-run\n--dry-run\n--force\nfeature/auth\nliteral/$name\n--dry-run\nbase\n--dry-run\n--dry-run\nbase\nbase\nswitch\n--stack\nbase\ntrunk\nbase\ntrunk\nfeature/login\n--branch\nbase\ntrunk\n--force\nbase\n"
     );
 }
 
@@ -910,6 +942,7 @@ fn loads_zsh_completions_and_tracks_live_refs() {
         lines=('bs --q' 'bs -q ls --no-c' 'bs tra' 'bs help su' 'bs down --h' 'bs ls --l' 'bs init missing' 'bs track feature/' 'bs track b' 'bs init literal/'
                'bs fold --dry-run --k' 'bs pop --d' 'bs squash -n --d'
                'bs upgrade --version 1.2.3 --c' 'bs reorder --d' 'bs modify -cam --d' 'bs modify -cam fix --d' 'bs modify --edit --c'
+               'bs absorb -u --f'
                'bs track --refresh --d' 'bs track --refresh --dry-run b' 'bs create api --d' 'bs restack --stack base --d' 'bs --quiet sync --dry-run --stack b'
                'bs sw' 'bs switch --s' 'bs switch b' 'bs switch -- t' 'bs switch --stack b' 'bs switch trunk b'
                'bs move -s b' 'bs move --source base t'
@@ -950,7 +983,7 @@ fn loads_zsh_completions_and_tracks_live_refs() {
     );
     assert_eq!(
         fs::read_to_string(fixture.home.join("replies")).unwrap(),
-        "bs --quiet\nbs -q ls --no-color\nbs track\nbs help submit\nbs down --help\nbs ls --long\nbs init missing\nbs track feature/auth\nbs track b\nbs init literal/\\$name\nbs fold --dry-run --keep\nbs pop --dry-run\nbs squash -n --dry-run\nbs upgrade --version 1.2.3 --check\nbs reorder --dry-run\nbs modify -cam --d\nbs modify -cam fix --dry-run\nbs modify --edit --c\nbs track --refresh --dry-run\nbs track --refresh --dry-run base\nbs create api --dry-run\nbs restack --stack base --dry-run\nbs --quiet sync --dry-run --stack base\nbs switch\nbs switch --stack\nbs switch base\nbs switch -- trunk\nbs switch --stack b\nbs switch trunk b\nbs move -s base\nbs move --source base trunk\nbs untrack base\nbs untrack --missing b\nbs init feature/login\nbs info --branch\nbs -q parent -b base\nbs children --branch trunk\nbs rename --force\nbs rename -- base\n"
+        "bs --quiet\nbs -q ls --no-color\nbs track\nbs help submit\nbs down --help\nbs ls --long\nbs init missing\nbs track feature/auth\nbs track b\nbs init literal/\\$name\nbs fold --dry-run --keep\nbs pop --dry-run\nbs squash -n --dry-run\nbs upgrade --version 1.2.3 --check\nbs reorder --dry-run\nbs modify -cam --d\nbs modify -cam fix --dry-run\nbs modify --edit --c\nbs absorb -u --force\nbs track --refresh --dry-run\nbs track --refresh --dry-run base\nbs create api --dry-run\nbs restack --stack base --dry-run\nbs --quiet sync --dry-run --stack base\nbs switch\nbs switch --stack\nbs switch base\nbs switch -- trunk\nbs switch --stack b\nbs switch trunk b\nbs move -s base\nbs move --source base trunk\nbs untrack base\nbs untrack --missing b\nbs init feature/login\nbs info --branch\nbs -q parent -b base\nbs children --branch trunk\nbs rename --force\nbs rename -- base\n"
     );
 }
 

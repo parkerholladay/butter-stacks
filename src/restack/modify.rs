@@ -54,7 +54,7 @@ pub(crate) fn plan_modify(branch: &str, tip: &str, commit: bool) -> Result<Modif
     })
 }
 
-pub(super) fn direct_tips(patterns: &[&str]) -> Result<HashMap<String, String>> {
+pub(crate) fn direct_tips(patterns: &[&str]) -> Result<HashMap<String, String>> {
     let args = [
         &[
             "for-each-ref",
@@ -80,7 +80,7 @@ pub(super) fn direct_tips(patterns: &[&str]) -> Result<HashMap<String, String>> 
         .collect())
 }
 
-pub(super) fn verify_tip(
+pub(crate) fn verify_tip(
     expected: &stack::Inspection,
     direct: &HashMap<String, String>,
     name: &str,

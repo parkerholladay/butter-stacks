@@ -24,14 +24,14 @@ mod scope;
 pub(crate) mod squash;
 mod sync;
 use history::History;
-pub(crate) use modify::plan_modify;
+pub(crate) use modify::{direct_tips, plan_modify, verify_tip};
 use scope::{Reparent, Scope};
 
 fn short(reference: &str) -> &str {
     reference.strip_prefix("refs/heads/").unwrap_or(reference)
 }
 
-fn check_history_overlays(common: &Path) -> Result<()> {
+pub(crate) fn check_history_overlays(common: &Path) -> Result<()> {
     let grafts = common.join("info/grafts");
     match fs::symlink_metadata(&grafts) {
         Ok(info) if !info.is_file() => {

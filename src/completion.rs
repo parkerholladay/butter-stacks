@@ -408,6 +408,20 @@ fn options_for_command(previous: &[String]) -> Option<Vec<&'static str>> {
             }
             flags
         }
+        "absorb" => {
+            let parsed = crate::absorb::parse_args(args).ok()?;
+            let mut flags = vec![];
+            if !parsed.stage_all && !parsed.stage_update {
+                flags.extend(["-a", "--all", "-u", "--update"]);
+            }
+            if !parsed.force {
+                flags.extend(["-f", "--force"]);
+            }
+            if !parsed.dry_run {
+                flags.push("--dry-run");
+            }
+            flags
+        }
         "modify" => {
             let parsed = crate::modify_args::parse_args(args).ok()?;
             let mut flags = vec![];
@@ -930,7 +944,7 @@ mod tests {
 
     #[test]
     fn distinguishes_command_and_help_topic_choices() {
-        let topics = "init create track untrack ls trunk parent children info switch up down top bottom modify pop delete fold squash rename move reorder restack sync continue abort submit upgrade uninstall completion help";
+        let topics = "init create track untrack ls trunk parent children info switch up down top bottom modify absorb pop delete fold squash rename move reorder restack sync continue abort submit upgrade uninstall completion help";
         for (input, suffix) in [
             ("", "--help -h --version -V"),
             ("help", "--all all -h --help"),
