@@ -48,14 +48,18 @@ fn dispatch(args: &[String], invocation: &mut Invocation) -> CliResult<()> {
             git::require_supported_version()?;
             restack::squash::run(rest, invocation)
         }
-        [command, rest @ ..] if command == "reorder" => {
+        [command, rest @ ..] if matches!(command.as_str(), "pop" | "reorder") => {
             let dry_run = match rest {
                 [] => false,
                 [flag] if flag == "--dry-run" => true,
-                _ => return Err(Diagnostic::usage("bs reorder [--dry-run]")),
+                _ => return Err(Diagnostic::usage(format!("bs {command} [--dry-run]"))),
             };
             git::require_supported_version()?;
-            restack::reorder::run(dry_run, invocation)
+            if command == "pop" {
+                restack::pop::run(dry_run, invocation)
+            } else {
+                restack::reorder::run(dry_run, invocation)
+            }
         }
         [command, rest @ ..] if matches!(command.as_str(), "restack" | "sync") => {
             let (root, dry_run) = restack::parse_args(command, rest)?;

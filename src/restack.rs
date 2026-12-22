@@ -17,6 +17,7 @@ pub(crate) mod fold;
 mod history;
 mod modify;
 pub(crate) mod move_branch;
+pub(crate) mod pop;
 pub(crate) mod reorder;
 mod scope;
 pub(crate) mod squash;

@@ -1,4 +1,4 @@
-use std::{collections::HashSet, io::Write, path::Path, process::Stdio};
+use std::{collections::HashSet, path::Path};
 
 use super::{
     Diagnostic, Edge, History, ReplayPlan, Result, Scope, StackState, checkout, current, failure,
@@ -184,30 +184,6 @@ impl Fold<'_> {
         }
         Ok(())
     }
-
-    fn delete_redundant(&self, inspection: &Inspection) -> Result<()> {
-        // Lock both names so deletion cannot remove the only copy of the folded history.
-        let mut child = git::git_command(None, &["update-ref", "--no-deref", "--stdin"])
-            .stdin(Stdio::piped())
-            .spawn()
-            .map_err(|e| failure("cannot start branch deletion").detail(e))?;
-        let written = writeln!(
-            child.stdin.take().unwrap(),
-            "verify {} {}\ndelete {} {}",
-            self.survivor,
-            inspection.tips[self.survivor].oid,
-            self.removed,
-            inspection.tips[self.removed].oid
-        );
-        let status = child
-            .wait()
-            .map_err(|e| failure("cannot confirm branch deletion").detail(e))?;
-        if !status.success() || written.is_err() {
-            return Err(failure(format!("could not delete {}", short(self.removed)))
-                .inspect("git branch -vv"));
-        }
-        Ok(())
-    }
 }
 
 pub(crate) fn run(args: &[String], invocation: &mut Invocation) -> Result<()> {
@@ -358,7 +334,7 @@ pub(crate) fn run(args: &[String], invocation: &mut Invocation) -> Result<()> {
             .text(" before finishing descendant replay.\n")
             .append(scope.rerun(&folded, &edges))
     };
-    fold.delete_redundant(&inspection).map_err(stopped)?;
+    git::delete_branch(&inspection.tips[removed], &inspection.tips[survivor]).map_err(stopped)?;
     invocation.completed(format_args!("Deleted {} locally", short(removed)));
     check_tracking(&dir, &file, metadata.as_bytes()).map_err(stopped)?;
     if current().map_err(stopped)? != *survivor {

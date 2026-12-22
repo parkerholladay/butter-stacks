@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) const COMMANDS: [&str; 28] = [
+pub(super) const COMMANDS: [&str; 29] = [
     "init",
     "create",
     "track",
@@ -16,6 +16,7 @@ pub(super) const COMMANDS: [&str; 28] = [
     "top",
     "bottom",
     "modify",
+    "pop",
     "fold",
     "squash",
     "move",
@@ -218,6 +219,7 @@ fn distinguishes_the_quick_reference_from_the_full_index() {
         "down",
         "bs modify",
         "bs fold",
+        "bs pop",
         "bs squash",
         "bs move [<destination>]",
         "bs reorder",
@@ -301,6 +303,7 @@ fn lists_preview_only_on_supported_command_forms() {
                 | "untrack"
                 | "modify"
                 | "fold"
+                | "pop"
                 | "squash"
                 | "move"
                 | "reorder"
