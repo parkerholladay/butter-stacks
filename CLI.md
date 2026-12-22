@@ -664,10 +664,11 @@ one whole stack, including sibling arms, root first. It never pushes.
 | Option | Purpose | Default |
 | --- | --- | --- |
 | `--stack <root-branch>` | Select a stack from trunk | Required on trunk; elsewhere omit it to check the current stack |
-| `--dry-run` | Preview trunk and remote-tracking updates, landed branches, new parents, replay order and local cleanup candidates without prompting | Apply the sync |
+| `--dry-run` | Preview trunk and remote-tracking updates, checkout, landed branches, new parents, replay order and local cleanup candidates without prompting | Apply the sync |
 
 **Trunk.** Fetch and fast-forward local trunk without resetting divergent
-work. Refresh the remote-tracking ref even if trunk is current. Both updates
+work. If trunk needs a fast-forward, free it in other worktrees first.
+Refresh the remote-tracking ref even if trunk is current. Both updates
 survive later verification failures. Previews fetch into temporary storage
 and may read GitHub but leave refs, `FETCH_HEAD` and tracking untouched.
 
@@ -678,8 +679,12 @@ including former parents. A single same-repository PR must match the exact
 local tip with its merge commit in fetched trunk. Ambiguous or unverifiable
 results stop sync.
 
-- **Landed layers:** Stop tracking them, attach the first survivors to trunk
-  and restack them with their descendants.
+- **All landed:** Switch to trunk before untracking the stack, even unattended.
+  If another worktree holds an up-to-date trunk, remain on the current branch
+  instead. A blocked switch stops sync before untracking.
+- **Some landed:** Untrack landed layers, attach the first survivors to trunk
+  and restack them and their descendants. Return to the starting branch, even
+  if it landed.
 - **None landed:** Restack the whole stack only if the root lacks current trunk.
 
 **Local cleanup (default: keep).** Only an uninterrupted successful sync
