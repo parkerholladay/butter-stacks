@@ -12,6 +12,7 @@ pub(super) struct Pull {
     pub number: u64,
     pub base: String,
     pub head_changed: Option<bool>,
+    pub snapshot: Value,
 }
 
 pub(super) struct Comment {
@@ -92,22 +93,36 @@ impl<'a> Github<'a> {
         select_pull(pulls, self.repo, head, tip)
     }
 
-    pub fn create_pr(&self, head: &str, base: &str, title: &str) -> Result<u64> {
+    pub fn create_pr(&self, head: &str, base: &str, title: &str) -> Result<(u64, Value)> {
         let response = object(
             "POST",
             &format!("repos/{}/pulls", self.repo),
             &[("head", head), ("base", base), ("title", title)],
         )?;
-        id(&response["number"])
+        let number = id(&response["number"])?;
+        Ok((number, self.snapshot(&response, number, head, base)))
     }
 
-    pub fn retarget(&self, number: u64, base: &str) -> Result<()> {
-        object(
+    pub fn retarget(&self, number: u64, head: &str, base: &str) -> Result<Value> {
+        let response = object(
             "PATCH",
             &format!("repos/{}/pulls/{number}", self.repo),
             &[("base", base)],
         )?;
-        Ok(())
+        Ok(self.snapshot(&response, number, head, base))
+    }
+
+    fn snapshot(&self, pr: &Value, number: u64, head: &str, base: &str) -> Value {
+        if pr["number"] != number
+            || pr["head"]["ref"] != head
+            || pr["base"]["ref"] != base
+            || !pr["head"]["repo"]["full_name"]
+                .as_str()
+                .is_some_and(|repo| repo.eq_ignore_ascii_case(self.repo))
+        {
+            return Value::Null;
+        }
+        super::remote::snapshot_pr(pr, Some(base))
     }
 
     pub fn find_comment(&self, number: u64) -> Result<Option<Comment>> {
@@ -151,6 +166,7 @@ fn select_pull(
                 open = Some(Pull {
                     number: id(&pr["number"])?,
                     base: pr["base"]["ref"].as_str().ok_or_else(invalid)?.to_owned(),
+                    snapshot: super::remote::snapshot_pr(&pr, pr["base"]["ref"].as_str()),
                     head_changed: tip.zip(source["sha"].as_str()).and_then(|(tip, sha)| {
                         (sha.len() == tip.len() && sha.bytes().all(|b| b.is_ascii_hexdigit()))
                             .then(|| !tip.eq_ignore_ascii_case(sha))

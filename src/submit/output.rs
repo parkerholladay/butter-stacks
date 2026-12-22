@@ -46,7 +46,7 @@ impl Output {
 
     pub(super) fn header(&self, remote: &str) -> String {
         let full = "Dry run (no writes)";
-        let detail = format!(": push to {remote}");
+        let detail = format!(": push to {remote}, set upstream and cache PRs");
         if full.width() + detail.width() <= self.width {
             return format!("{}{detail}", self.color.bold(full));
         }

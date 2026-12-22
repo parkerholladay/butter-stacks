@@ -723,11 +723,11 @@ bs submit --stack --dry-run
 bs submit --stack
 ```
 
-The preview normally names the push remote, then shows each branch and planned
-action, including the PR number for existing PRs:
+The preview header normally names the push remote. After the header, the
+preview lists each branch and planned action, including the PR number for
+existing PRs:
 
 ```text
-Dry run (no writes): push to origin
 api: #42 (retargeted)
 web: (created)
 ```
@@ -752,6 +752,11 @@ show as `up to date`; `head unknown` means the comparison was unavailable.
 Navigation comment changes don't affect these statuses. If a quiet submission
 fails, stderr includes full names and URLs for completed PR steps and reports
 confirmed comment writes.
+
+Each push uses `--set-upstream` (`-u`) to ask Git to set or replace the
+branch's upstream with the same-named branch on trunk's remote (default
+`origin`), even when already up to date. A later failure doesn't undo
+successful pushes or upstream changes. `--dry-run` writes nothing.
 
 `bs submit` pushes with `--force-with-lease` and `--force-if-includes`,
 creates PRs using tip commit subjects or retargets existing PRs, and maintains

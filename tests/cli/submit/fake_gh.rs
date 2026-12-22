@@ -86,6 +86,7 @@ fn update_state(state: &mut Value, method: &str, route: &[&str], fields: &Fields
             let result = json!({
                 "number": prs.len() + 1,
                 "title": title,
+                "draft": false,
                 "body": "human description",
                 "head": {
                     "ref": head,

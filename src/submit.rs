@@ -10,6 +10,7 @@ use std::collections::HashMap;
 
 mod github;
 mod output;
+mod remote;
 
 const DETAILS: &str = "
 Publish GitHub PRs through the current tracked branch. --stack adds its descendants.
@@ -47,11 +48,7 @@ struct Layer<'a> {
 
 enum PullAction {
     Create(String),
-    Existing {
-        number: u64,
-        retarget: bool,
-        head_changed: Option<bool>,
-    },
+    Existing { pull: github::Pull, retarget: bool },
 }
 
 fn submit(
@@ -63,7 +60,7 @@ fn submit(
     let current = run_git(&["symbolic-ref", "--quiet", "--no-recurse", "HEAD"])
         .map_err(|_| warning("switch to a tracked branch before submitting"))?;
     let current = current.trim_end_matches(['\r', '\n']);
-    let (_, path) = stack::get_state_paths()?;
+    let (common, path) = stack::get_state_paths()?;
     let bytes = std::fs::read(path).map_err(stack::read_error)?;
     let state = stack::parse_state(&bytes)?;
     let inspection = stack::inspect_state(&state)?;
@@ -90,15 +87,33 @@ fn submit(
     };
     if preview {
         println!("{}", output.header(&upstream.remote));
-    }
-    for layer in &layers {
-        let entry = &mut entries[layer.index];
-        if !preview {
-            entry.number = Some(layer.publish(&gh, &upstream.remote)?);
-            invocation.completed(output.result(layer, gh.repo, entry.number));
-        } else {
-            println!("{}", output.result(layer, gh.repo, entry.number));
+        for layer in &layers {
+            println!(
+                "{}",
+                output.result(layer, gh.repo, entries[layer.index].number)
+            );
         }
+    } else {
+        let mut observations = remote::Observations::default();
+        let publication = layers.iter().try_for_each(|layer| -> Result<()> {
+            push(&upstream.remote, layer.head)?;
+            let row = observations.record_push(layer.head);
+            let (number, pr) = layer.publish_pr(&gh)?;
+            row["pr"] = pr;
+            entries[layer.index].number = Some(number);
+            invocation.completed(output.result(layer, gh.repo, Some(number)));
+            Ok(())
+        });
+        if let Err(error) = observations.save(&common, gh.repo, &upstream.remote) {
+            eprintln!(
+                "{}",
+                warning("could not update remote cache")
+                    .detail(error)
+                    .text("; local branch and PR information may be outdated")
+                    .report(invocation.stderr())
+            );
+        }
+        publication?;
     }
     for layer in &layers {
         let Some(number) = entries[layer.index].number else {
@@ -201,9 +216,8 @@ fn prepare<'a>(
         };
         let action = match pr {
             Some(pr) => PullAction::Existing {
-                number: pr.number,
                 retarget: pr.base != base,
-                head_changed: pr.head_changed,
+                pull: pr,
             },
             None => {
                 let title = run_git(&["show", "-s", "--format=%s", tip, "--"])?;
@@ -229,11 +243,7 @@ impl PullAction {
     fn status(&self) -> Option<&'static str> {
         match self {
             Self::Create(_) => Some("created"),
-            Self::Existing {
-                retarget,
-                head_changed,
-                ..
-            } => match (head_changed, retarget) {
+            Self::Existing { pull, retarget } => match (pull.head_changed, retarget) {
                 (Some(true), true) => Some("updated, retargeted"),
                 (_, true) => Some("retargeted"),
                 (Some(true), false) => Some("updated"),
@@ -245,25 +255,24 @@ impl PullAction {
 }
 
 impl Layer<'_> {
-    fn publish(&self, gh: &Github, remote: &str) -> Result<u64> {
+    fn publish_pr(&self, gh: &Github) -> Result<(u64, serde_json::Value)> {
         let Layer { head, base, .. } = self;
-        push(remote, head)?;
-        let number = match &self.action {
+        match &self.action {
             PullAction::Create(title) => gh
                 .create_pr(head, base, title)
-                .map_err(|e| e.context(format!("pushed {head}; creating PR against {base}: ")))?,
-            PullAction::Existing {
-                number, retarget, ..
-            } => {
-                if *retarget {
-                    gh.retarget(*number, base).map_err(|e| {
+                .map_err(|e| e.context(format!("pushed {head}; creating PR against {base}: "))),
+            PullAction::Existing { pull, retarget } => {
+                let number = pull.number;
+                let snapshot = if *retarget {
+                    gh.retarget(number, head, base).map_err(|e| {
                         e.context(format!("pushed {head}; retargeting #{number} to {base}: "))
-                    })?;
-                }
-                *number
+                    })?
+                } else {
+                    pull.snapshot.clone()
+                };
+                Ok((number, snapshot))
             }
-        };
-        Ok(number)
+        }
     }
 }
 
@@ -271,6 +280,7 @@ fn push(remote: &str, head: &str) -> Result<()> {
     let reference = format!("refs/heads/{head}");
     run_git(&[
         "push",
+        "--set-upstream",
         "--no-follow-tags",
         "--recurse-submodules=no",
         &format!("--force-with-lease={reference}"),
@@ -303,9 +313,13 @@ mod tests {
             (None, false, None),
         ] {
             let action = PullAction::Existing {
-                number: 42,
+                pull: super::github::Pull {
+                    number: 42,
+                    base: "main".into(),
+                    head_changed,
+                    snapshot: serde_json::Value::Null,
+                },
                 retarget,
-                head_changed,
             };
 
             assert_eq!(

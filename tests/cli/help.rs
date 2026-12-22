@@ -36,6 +36,23 @@ fn get_help(fixture: &Fixture, args: &[&str]) -> String {
 }
 
 #[test]
+fn submit_help_discloses_upstream_replacement_and_partial_effects() {
+    let f = Fixture::new();
+
+    let page = get_help(&f, &["help", "submit"]);
+
+    assert!(!page.to_ascii_lowercase().contains("cache"), "{page}");
+    for text in [
+        "--set-upstream",
+        "replace",
+        "later",
+        "without pushing or writing",
+    ] {
+        assert!(page.contains(text), "{page}");
+    }
+}
+
+#[test]
 fn upgrade_help_distinguishes_checking_from_an_explicit_downgrade() {
     let f = Fixture::new();
 
