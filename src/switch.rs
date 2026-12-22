@@ -1,6 +1,6 @@
 use std::{cell::Cell, collections::HashSet, fmt};
 
-use inquire::ui::{RenderConfig, Styled};
+use inquire::ui::RenderConfig;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -155,7 +155,7 @@ pub(super) fn pick<'a>(
         .position(|choice| choice.row.branch == current)
         .unwrap_or(choices.len() - 1);
     let page_size = get_page_size(&choices, prompt);
-    let selected = inquire::Select::new(prompt, choices)
+    let result = inquire::Select::new(prompt, choices)
         .with_render_config(picker_config(color))
         .with_page_size(page_size)
         .with_starting_cursor(cursor)
@@ -165,25 +165,18 @@ pub(super) fn pick<'a>(
             let name = list::get_short_branch_name(choice.row.branch);
             inquire::Select::DEFAULT_SCORER(query, choice, name, index)
         })
-        .prompt()
-        .map_err(|error| match error {
-            inquire::InquireError::OperationCanceled => {
-                // Inquire replaces the menu with "? Choose a branch " and a newline.
-                if terminal::supports_ansi(std::io::stderr())
-                    && terminal::stderr_size().is_some_and(|(width, height)| {
-                        height >= 4 && usize::from(width) > prompt.len() + 3
-                    })
-                {
-                    eprint!("\x1b[1A\r\x1b[2K");
-                }
-                Diagnostic::cancelled(action)
-            }
-            inquire::InquireError::OperationInterrupted => {
-                eprintln!();
-                Diagnostic::cancelled(action)
-            }
-            error => failure("could not select a branch").detail(error),
-        })?;
+        .prompt();
+    // Only a graceful cancel replaces the menu with "? Choose a branch " and a newline.
+    if matches!(result, Err(inquire::InquireError::OperationCanceled))
+        && terminal::supports_ansi(std::io::stderr())
+        && terminal::stderr_size()
+            .is_some_and(|(width, height)| height >= 4 && usize::from(width) > prompt.len() + 3)
+    {
+        eprint!("\x1b[1A\r\x1b[2K");
+    }
+    let selected = terminal::handle_prompt(result, action, |error| {
+        failure("could not select a branch").detail(error)
+    })?;
     Ok(selected.row.branch)
 }
 
@@ -254,5 +247,4 @@ fn picker_config(color: terminal::Color) -> RenderConfig<'static> {
         .with_selected_option(None)
         .with_scroll_up_prefix(color.picker_prefix("↑"))
         .with_scroll_down_prefix(color.picker_prefix("↓"))
-        .with_canceled_prompt_indicator(Styled::new(""))
 }

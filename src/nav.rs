@@ -196,21 +196,10 @@ fn choose_branch<'a>(
     if !invocation.is_interactive() {
         return Err(guidance);
     }
-    let selected =
-        invocation
-            .select(&prompt, labels)
-            .raw_prompt()
-            .map_err(|error| match error {
-                inquire::InquireError::OperationCanceled => warning("stack selection cancelled")
-                    .text("; ")
-                    .append(guidance),
-                inquire::InquireError::OperationInterrupted => {
-                    warning("stack selection interrupted")
-                        .text("; ")
-                        .append(guidance)
-                }
-                error => failure("could not select a stack").detail(error),
-            })?;
+    let result = invocation.select(&prompt, labels).raw_prompt();
+    let selected = crate::terminal::handle_prompt(result, "Stack selection", |error| {
+        failure("could not select a stack").detail(error)
+    })?;
     Ok(choices[selected.index])
 }
 

@@ -1,6 +1,23 @@
 use std::io::IsTerminal;
 
+use crate::{CliResult, Diagnostic};
 use inquire::ui::{Attributes, RenderConfig, Styled};
+
+pub(crate) fn handle_prompt<T>(
+    result: Result<T, inquire::InquireError>,
+    action: &str,
+    on_error: impl FnOnce(inquire::InquireError) -> Diagnostic,
+) -> CliResult<T> {
+    result.map_err(|error| match error {
+        inquire::InquireError::OperationCanceled => Diagnostic::cancelled(action),
+        inquire::InquireError::OperationInterrupted => {
+            // Inquire leaves the cursor in the input on interrupt.
+            eprintln!();
+            Diagnostic::cancelled(action)
+        }
+        error => on_error(error),
+    })
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct Color(pub bool);
@@ -39,7 +56,9 @@ impl Color {
         } else {
             RenderConfig::empty()
         };
-        config.with_highlighted_option_prefix(self.picker_prefix("❯"))
+        config
+            .with_highlighted_option_prefix(self.picker_prefix("❯"))
+            .with_canceled_prompt_indicator(Styled::new(""))
     }
 }
 
@@ -98,11 +117,11 @@ impl crate::Invocation {
         prompt: &'a str,
         choices: Vec<T>,
     ) -> inquire::Select<'a, T> {
-        let selector = inquire::Select::new(prompt, choices);
-        if self.no_color {
-            selector.with_render_config(inquire::ui::RenderConfig::empty())
-        } else {
-            selector
-        }
+        inquire::Select::new(prompt, choices)
+            .with_render_config(prompt_color(self.stderr()).picker_config())
+    }
+
+    pub fn text<'a>(&self, prompt: &'a str) -> inquire::Text<'a, 'a> {
+        inquire::Text::new(prompt).with_render_config(prompt_color(self.stderr()).picker_config())
     }
 }

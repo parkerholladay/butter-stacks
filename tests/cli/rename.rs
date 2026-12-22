@@ -448,8 +448,10 @@ fn edits_the_current_name_in_preview_and_cancels_execution() {
                 "-c",
                 r#"
 import fcntl, os, pty, select, struct, sys, termios
+stdout = os.dup(1)
 pid, fd = pty.fork()
 if not pid:
+    os.dup2(stdout, 1)
     fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack('HHHH',24,120,0,0))
     os.execv(sys.argv[2],sys.argv[2:])
 seen = b''
@@ -469,7 +471,7 @@ while select.select([fd],[],[],10)[0]:
 else:
     os.kill(pid,9)
     raise TimeoutError(seen)
-sys.stdout.buffer.write(seen)
+sys.stderr.buffer.write(seen)
 sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid,0)[1]))
 "#,
                 keys,
@@ -483,7 +485,6 @@ sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid,0)[1]))
     };
 
     let preview = run("-v2\r", &["--dry-run"]);
-    let cancel = run("\x1b", &[]);
 
     assert!(preview.status.success(), "{preview:?}");
     assert!(
@@ -491,13 +492,19 @@ sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid,0)[1]))
             .unwrap()
             .contains("Would rename api to api-v2")
     );
-    assert!(!cancel.status.success());
-    assert!(
-        String::from_utf8(cancel.stdout)
-            .unwrap()
-            .contains("cancelled")
-    );
-    assert_eq!(git(&f, &["branch", "--show-current"]), "api");
+    for keys in ["-partial\x1b", "-partial\x03"] {
+        let cancel = run(keys, &[]);
+
+        let text = String::from_utf8(cancel.stderr).unwrap();
+        assert_eq!(cancel.status.code(), Some(1), "{text}");
+        assert!(cancel.stdout.is_empty());
+        assert_eq!(text.matches("✖ Rename cancelled").count(), 1, "{text}");
+        assert!(
+            !text.contains("<canceled>") && !text.contains("bs:"),
+            "{text}"
+        );
+        assert_eq!(git(&f, &["branch", "--show-current"]), "api");
+    }
 }
 
 #[cfg(unix)]

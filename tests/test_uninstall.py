@@ -153,17 +153,20 @@ class UninstallTests(unittest.TestCase):
         self.assert_preserved()
 
     if not WINDOWS:
-        def confirm(self, answer, before_answer=None, succeeds=True):
+        def confirm(self, answer, before_answer=None, succeeds=True, submit=True):
+            import termios
             master, slave = os.openpty()
+            termios.tcsetwinsize(slave, (24, 120))
             self.addCleanup(os.close, master)
+            stdout = self.enterContext(tempfile.TemporaryFile())
             with os.fdopen(slave, "wb") as tty:
                 process = subprocess.Popen([self.binary, "--quiet", "uninstall"], cwd=self.root,
-                                           env=self.env, stdin=tty, stderr=tty, stdout=subprocess.DEVNULL)
+                                           env=self.env, stdin=tty, stderr=tty, stdout=stdout)
             output = bytearray()
             answer_offset = None
             try:
                 while True:
-                    self.assertTrue(select.select([master], [], [], 30)[0], output)
+                    self.assertTrue(select.select([master], [], [], 30 if submit else 5)[0], output)
                     try:
                         chunk = os.read(master, 4096)
                     except OSError as error:
@@ -173,12 +176,13 @@ class UninstallTests(unittest.TestCase):
                     if not chunk:
                         break
                     output.extend(chunk)
-                    if answer_offset is None and all(os.fsencode(value) in output for value in
-                                                     (self.version, self.binary, self.receipt, self.bashrc)):
+                    if answer_offset is None and b"Uninstall Butter Stacks? [y/N]" in output:
+                        for value in (self.version, self.binary, self.receipt, self.bashrc):
+                            self.assertIn(os.fsencode(value), output)
                         self.assert_preserved()
                         if before_answer:
                             before_answer()
-                        os.write(master, answer + b"\n")
+                        os.write(master, answer + (b"\n" if submit else b""))
                         answer_offset = len(output)
                 process.wait(timeout=30)
             finally:
@@ -186,14 +190,29 @@ class UninstallTests(unittest.TestCase):
                     process.kill()
                     process.wait()
             self.assertIsNotNone(answer_offset, output)
+            self.assertEqual(stdout.tell(), 0)
             self.assertEqual(process.returncode == 0, succeeds, output)
             return output[answer_offset:].decode()
 
-        def test_empty_answer_defaults_to_decline(self):
-            self.confirm(b"")
+        def test_cancels_without_accepting_typed_consent(self):
+            for key in (b"\x1b", b"\x03", b"\x04"):
+                with self.subTest(key=key):
+                    output = self.confirm(b"yes" + key, succeeds=False, submit=False)
 
-            self.assert_preserved()
-            self.assertEqual(self.receipt.read_bytes(), get_receipt(self.binary, self.version))
+                    self.assertEqual(output.count("✖ Uninstall cancelled"), 1, output)
+                    self.assertNotIn("<canceled>", output)
+                    self.assertNotIn("bs:", output)
+                    self.assert_preserved()
+                    self.assertEqual(self.receipt.read_bytes(), get_receipt(self.binary, self.version))
+
+        def test_empty_and_negative_answers_decline_successfully(self):
+            for answer in (b"", b"n"):
+                with self.subTest(answer=answer):
+                    output = self.confirm(answer)
+
+                    self.assertNotIn("cancelled", output)
+                    self.assert_preserved()
+                    self.assertEqual(self.receipt.read_bytes(), get_receipt(self.binary, self.version))
 
         def test_affirmative_answer_removes_verified_install(self):
             self.confirm(b"yes")

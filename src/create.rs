@@ -237,10 +237,12 @@ pub(super) fn select_staging(
         "Stage tracked changes",
         "Stage all changes",
     ];
-    let color = crate::terminal::prompt_color(invocation.stderr());
-    let choice = inquire::Select::new("Choose changes to commit", choices)
-        .with_render_config(color.picker_config())
-        .prompt()?;
+    let result = invocation
+        .select("Choose changes to commit", choices)
+        .prompt();
+    let choice = crate::terminal::handle_prompt(result, "Staging", |error| {
+        failure("could not select changes").detail(error)
+    })?;
     Ok(match choice {
         "Stage tracked changes" => Some(StageSelection::Update),
         "Stage all changes" => Some(StageSelection::All),
