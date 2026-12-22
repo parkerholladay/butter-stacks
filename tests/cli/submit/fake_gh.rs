@@ -75,6 +75,52 @@ fn get_page(state: &Value, route: &[&str], fields: &Fields<'_>) -> Value {
     }
 }
 
+fn query_comments(state: &Value, fields: &Fields<'_>) -> Value {
+    assert_eq!(fields["owner"], "team");
+    assert_eq!(fields["name"], "example");
+    let query = fields["query"];
+    assert!(query.starts_with("query") && !query.contains("mutation"));
+    assert!(query.contains("repository(owner: $owner, name: $name)"));
+    let mut repo = json!({});
+    for selection in query.split(": pullRequest(number: ").skip(1) {
+        let (number, fields) = selection.split_once(')').unwrap();
+        let number = number.parse::<usize>().unwrap();
+        assert!(query.contains(&format!("p{number}: pullRequest(number: {number})")));
+        assert!(fields.starts_with(" { number comments(first: 20) { totalCount pageInfo { hasNextPage } nodes { body viewerDidAuthor } } }"));
+        assert!(
+            state["prs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|pr| pr["number"] == number)
+        );
+        let comments = get_page(
+            state,
+            &["issues", &number.to_string(), "comments"],
+            &Fields::new(),
+        );
+        let comments = comments.as_array().unwrap();
+        let nodes: Vec<_> = comments
+            .iter()
+            .take(20)
+            .map(|c| json!({"body": c["body"], "viewerDidAuthor": c["user"]["id"] == 42}))
+            .collect();
+        repo[format!("p{number}")] = json!({
+            "number": number,
+            "comments": {"nodes": nodes, "totalCount": comments.len(),
+                         "pageInfo": {"hasNextPage": comments.len() > 20}}
+        });
+    }
+    assert!((2..=5).contains(&repo.as_object().unwrap().len()));
+    let mut response = json!({"data": {"repository": repo}});
+    match state["graphql_error"].as_str() {
+        Some("partial") => response["data"]["repository"]["p2"] = Value::Null,
+        Some("errors") => response["errors"] = json!([{"message":"unavailable"}]),
+        _ => {}
+    }
+    response
+}
+
 fn update_state(state: &mut Value, method: &str, route: &[&str], fields: &Fields<'_>) -> Value {
     if route[0] == "pulls" {
         let prs = state["prs"].as_array_mut().unwrap();
@@ -152,6 +198,17 @@ fn main() {
     }
     if path == "user" {
         println!("{{\"id\":42}}");
+        return;
+    }
+    if path == "graphql" {
+        assert_eq!(method, "POST");
+        let response = query_comments(&state, &fields);
+        if state["edit_after_query"] == true {
+            let body = &mut state["comments"][0]["body"];
+            *body = json!(format!("{}\nHuman review notes", body.as_str().unwrap()));
+            fs::write("../state", state.to_string()).unwrap();
+        }
+        println!("{response}");
         return;
     }
     let route: Vec<_> = path

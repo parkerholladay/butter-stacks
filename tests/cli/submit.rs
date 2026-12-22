@@ -530,7 +530,7 @@ fn fork_d_publishes_both_arms_from_root_and_protects_tree_comments() {
     run(&f, &["submit", "--stack"], true);
     let log = calls(&f);
 
-    assert!(!log.contains("POST") && !log.contains("PATCH"));
+    assert!(!log.contains("POST repos/") && !log.contains("PATCH"));
     assert_eq!(state(&f), data);
 
     data["comments"][2]["body"] = json!(format!("{body}\n  - human notes"));
@@ -592,6 +592,7 @@ fn fork_d_reads_sibling_context_without_publishing_it_from_an_arm() {
             .ends_with("`◯` #2\n\n`│ ◯` #4\n\n`│ ◯` #3\n\n`◯─┘` #1 ← current")
     );
     assert!(!log.contains("issues/2/") && !log.contains("team:other"));
+    assert!(!log.contains("pullRequest(number: 2)"));
     assert!(
         !log.lines()
             .any(|line| line.starts_with("git push") && line.contains("refs/heads/arm"))
@@ -669,8 +670,9 @@ fn previews_then_publishes_only_through_current_without_touching_local_work() {
         ),
         ""
     );
-    assert_eq!(log.matches("GET ").count(), 6);
-    assert_eq!(log.matches("POST ").count(), 4);
+    assert_eq!(log.matches("GET ").count(), 4);
+    assert_eq!(log.matches("POST graphql ").count(), 1);
+    assert_eq!(log.matches("POST repos/").count(), 4);
     assert_eq!(log.matches("%(upstream:remoteref)").count(), 1);
     let git_reads = |log: &str| {
         log.lines()
@@ -761,13 +763,13 @@ fn upgrades_legacy_navigation_in_place_once() {
 
     assert!(log.contains("PATCH repos/team/example/issues/comments/100 "));
     assert!(log.contains("PATCH repos/team/example/issues/comments/102 "));
-    assert!(!log.contains("POST"));
+    assert!(!log.contains("POST repos/"));
     assert_eq!(state(&f), expected);
 
     run(&f, &["submit", "--stack"], true);
     let log = calls(&f);
 
-    assert!(!log.contains("PATCH") && !log.contains("POST"));
+    assert!(!log.contains("PATCH") && !log.contains("POST repos/"));
     assert_eq!(state(&f), expected);
 }
 
@@ -787,7 +789,7 @@ fn refuses_to_overwrite_malformed_navigation() {
     let log = calls(&f);
 
     assert!(error.contains("conflicting Butter comment on #1"));
-    assert!(!log.contains("PATCH") && !log.contains("POST"));
+    assert!(!log.contains("PATCH") && !log.contains("POST repos/"));
     assert_eq!(state(&f), data);
 }
 
@@ -852,7 +854,108 @@ fn retries_partial_publication_retargets_expands_and_keeps_open_descendants() {
     let log = calls(&f);
 
     assert_eq!(state(&f), data);
-    assert!(!log.contains("PATCH") && !log.contains("POST") && !log.contains("issues/3/"));
+    assert!(!log.contains("PATCH") && !log.contains("POST repos/") && !log.contains("issues/3/"));
+}
+
+#[test]
+fn batches_comment_reads_after_publication_and_skips_unchanged_writes() {
+    let f = setup();
+    for (branch, parent) in [("d", "c"), ("e", "d"), ("f", "e"), ("g", "f")] {
+        switch_to_tracked_branch(&f, branch, parent);
+        git(&f, &["commit", "--allow-empty", "-m", branch]);
+    }
+
+    run(&f, &["submit"], true);
+    let first = calls(&f);
+    let published = state(&f);
+    run(&f, &["submit"], true);
+    let repeat = calls(&f);
+
+    for log in [&first, &repeat] {
+        let batches: Vec<_> = log
+            .lines()
+            .filter(|l| l.starts_with("POST graphql "))
+            .collect();
+        assert_eq!(batches.len(), 2);
+        assert_eq!(batches[0].matches("pullRequest(").count(), 5);
+        assert_eq!(batches[1].matches("pullRequest(").count(), 2);
+        assert!(!log.contains("GET repos/team/example/issues"));
+    }
+    assert!(
+        first.rfind("POST repos/team/example/pulls").unwrap() < first.find("POST graphql").unwrap()
+    );
+    assert_eq!(first.matches("POST repos/team/example/issues/").count(), 7);
+    assert!(!repeat.contains("POST repos/") && !repeat.contains("PATCH"));
+    assert_eq!(state(&f), published);
+}
+
+#[test]
+fn rejects_failed_or_partial_batches_before_writing_any_comments() {
+    let f = setup();
+    for failure in ["transport", "errors", "partial"] {
+        let mut data = state(&f);
+        data["fail"] = json!((failure == "transport").then_some("POST graphql"));
+        data["graphql_error"] = json!(failure);
+        save(&f, &data);
+
+        let error = run(&f, &["submit"], false);
+        let log = calls(&f);
+
+        assert!(
+            error.contains("#2") && error.contains("rerun `bs submit`"),
+            "{error}"
+        );
+        assert_eq!(log.matches("POST graphql ").count(), 1);
+        assert!(!log.contains("/issues/"));
+        assert_eq!(state(&f)["comments"], json!([]));
+    }
+}
+
+#[test]
+fn reads_all_comments_only_for_the_pr_with_another_page() {
+    let f = setup();
+    run(&f, &["submit"], true);
+    let mut data = state(&f);
+    let notes = vec![json!({"pr":1,"body":"notes","user":{"id":7}}); 20];
+    data["comments"].as_array_mut().unwrap().splice(..0, notes);
+    save(&f, &data);
+    calls(&f);
+
+    run(&f, &["submit"], true);
+    let log = calls(&f);
+
+    assert_eq!(log.matches("POST graphql ").count(), 1);
+    assert!(log.contains("GET repos/team/example/issues/1/comments"));
+    assert!(!log.contains("issues/2/"));
+    assert_eq!(state(&f), data);
+}
+
+#[test]
+fn protects_human_edits_between_the_batch_and_patch() {
+    let f = setup();
+    run(&f, &["submit"], true);
+    let mut data = state(&f);
+    data["edit_after_query"] = json!(true);
+    save(&f, &data);
+    calls(&f);
+
+    let error = run(&f, &["submit", "--stack"], false);
+    let log = calls(&f);
+
+    assert!(error.contains("conflicting Butter comment on #1"));
+    assert!(
+        log.find("POST graphql").unwrap()
+            < log
+                .find("GET repos/team/example/issues/1/comments")
+                .unwrap()
+    );
+    assert!(!log.contains("PATCH") && !log.contains("POST repos/team/example/issues"));
+    assert!(
+        state(&f)["comments"][0]["body"]
+            .as_str()
+            .unwrap()
+            .ends_with("Human review notes")
+    );
 }
 
 #[test]
