@@ -199,6 +199,7 @@ sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
         add_layer(&f, "web", "api");
         add_layer(&f, "widget", "web");
         add_layer(&f, "other", "trunk");
+        git(&f, &["branch", "-f", "trunk", "other"]);
         let repo = f.root.join("repo");
         let before = get_navigation_snapshot(&f, &repo);
         let pick = |keys, change, success| {
@@ -219,6 +220,7 @@ sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
             "{menu}"
         );
         assert!(!menu.contains("web") && !menu.contains("widget"), "{menu}");
+        assert!(!menu.contains("(needs restack)"), "{menu}");
         assert_eq!(get_navigation_snapshot(&f, &repo), before);
         let error = pick("trunk\r", "branch -f api trunk", false);
         assert!(error.contains("branch changed"), "{error}");
@@ -296,6 +298,71 @@ sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
     }
 
     #[test]
+    fn shows_restack_hints_without_searching_or_selecting_the_suffix() {
+        let f = setup();
+        add_layer(&f, "api", "trunk");
+        add_layer(&f, "web", "api");
+        git(&f, &["switch", "api"]);
+        git(&f, &["commit", "--allow-empty", "-m", "advanced"]);
+
+        let plain = choose(&f, &["--stack", "--no-color"], "n\x7f\x1b[Bweb\r", "", true);
+
+        assert!(plain.contains("◯ web (needs restack)"), "{plain}");
+        let query = plain.split_once("Choose a branch n").unwrap().1;
+        assert!(
+            !query
+                .split_once("Choose a branch ")
+                .unwrap()
+                .0
+                .contains("web")
+        );
+        let filtered = query.split_once("Choose a branch w").unwrap().1;
+        assert!(filtered.contains("❯ ◯ web (needs restack)"), "{plain}");
+        assert!(
+            !plain
+                .rsplit_once("Choose a branch")
+                .unwrap()
+                .1
+                .contains("(needs restack)")
+        );
+        assert_eq!(current(&f), "web");
+
+        let colored = choose(&f, &[], "api\r", "", true);
+
+        assert!(colored.contains("\x1b[1;32mweb\x1b[0m \x1b[33m(needs restack)\x1b[0m"));
+        assert_eq!(current(&f), "api");
+    }
+
+    #[test]
+    fn skips_stale_and_failed_hint_checks_without_blocking_navigation() {
+        let mut f = setup();
+        add_layer(&f, "api", "trunk");
+        add_layer(&f, "web", "api");
+        git(&f, &["switch", "api"]);
+        git(&f, &["commit", "--allow-empty", "-m", "advanced"]);
+        git(&f, &["branch", "-f", "web", "trunk"]);
+
+        let stale = choose(&f, &[], "web\r", "", true);
+
+        assert!(!stale.contains("(needs restack)"));
+        assert_eq!(current(&f), "web");
+        git(&f, &["reset", "--hard", "api^"]);
+        f.wrap_git(
+            r#"case "$*" in *"merge-base --is-ancestor"*) echo checked >> checks; exit 128;; esac"#,
+        );
+
+        let failed = choose(&f, &[], "api\r", "", true);
+        bs(&f, &["switch", "web"]);
+
+        assert!(!failed.contains("(needs restack)"));
+        assert_eq!(
+            fs::read_to_string(f.root.join("repo/checks")).unwrap(),
+            "checked\n"
+        );
+        assert_eq!(current(&f), "web");
+    }
+
+    #[test]
     fn shows_compact_forks_until_search_and_matches_only_names() {
         let f = setup();
         add_layer(&f, "api", "trunk");
@@ -346,6 +413,23 @@ sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
         assert!(first.contains("↓ ◯ layer2"), "{text}");
         assert!(text.contains("↑ ◯ layer9"), "{text}");
         assert_eq!(current(&f), "trunk");
+    }
+
+    #[test]
+    fn reserves_space_for_wrapped_restack_hints() {
+        let f = setup();
+        add_layer(&f, "api", "trunk");
+        add_layer(&f, "feature/with-a-long-branch-name", "api");
+        git(&f, &["branch", "-f", "api", "HEAD"]);
+
+        let menu = choose_at_size(&f, &["--no-color"], "\r", "", true, (42, 7));
+
+        let first = menu.split_once("↑↓").unwrap().0;
+        assert!(first.contains("(needs"), "{menu}");
+        assert!(
+            first.contains("↓ ◯ api") && !first.contains("trunk"),
+            "{menu}"
+        );
     }
 
     #[test]
@@ -410,6 +494,7 @@ sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
 
         assert_eq!(current(&f), "trunk");
         assert!(!text.contains("lost") && !text.contains("outside"));
+        assert!(!text.contains("(needs restack)"));
         choose(&f, &[], "child\r", "", true);
         assert_eq!(current(&f), "child");
         bs(&f, &["switch", "trunk"]);

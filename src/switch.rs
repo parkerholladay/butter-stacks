@@ -126,7 +126,9 @@ pub(super) fn pick<'a>(
         Picker::Move => ("Move", "Choose a branch as destination"),
         Picker::Switch => ("Switch", "Choose a branch"),
     };
-    let graph = list::layout_graph(trunk, rows, inventory, Some(current));
+    let graph = list::layout_graph(trunk, rows, inventory, Some(current), |edge, child| {
+        matches!(picker, Picker::Switch) && matches!(stack::is_stale(edge, child), Ok(false))
+    });
     let color = terminal::prompt_color(invocation.stderr());
     let is_filtered = Cell::new(false);
     let choices: Vec<_> = graph
