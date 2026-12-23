@@ -112,6 +112,10 @@ Landed branches are untracked but kept locally by default. When the entire
 stack lands, `bs sync` normally switches to trunk. See [sync](CLI.md#sync)
 for cleanup options and exceptions.
 
+Butter Stacks also works with Git's native fixup and autosquash workflow.
+After `git rebase -i --autosquash --update-refs`, `bs restack` can
+[repair tracking](CLI.md#restack) without replaying branches that already line up.
+
 **Recovery:** Aborting doesn't undo completed restacks. See
 [Restack and recover](CLI.md#restack-and-recover) for details.
 

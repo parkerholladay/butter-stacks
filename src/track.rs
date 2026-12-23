@@ -89,12 +89,7 @@ pub(super) fn track(args: &[String], invocation: &mut crate::Invocation) -> GitR
         }
     }
     let selection = if is_repair {
-        let selection = build_repair(&target, &parsed.parents, &state, &inspection)?;
-        if selection.new_edges.is_empty() {
-            unchanged("Tracking is already up to date.".into());
-            return Ok(());
-        }
-        selection
+        build_repair(&target, &parsed.parents, &state, &inspection)?
     } else if parsed.parents.is_empty() {
         if !invocation.is_interactive() {
             return Err(Diagnostic::noninteractive_usage(
@@ -122,11 +117,39 @@ pub(super) fn track(args: &[String], invocation: &mut crate::Invocation) -> GitR
     } else {
         crate::stack::validate_state(&proposed)?;
     }
+    let updates = if parsed.refresh {
+        crate::stack::native::TipUpdates::plan(
+            &common_dir,
+            &proposed,
+            &inspection,
+            proposed
+                .edges
+                .iter()
+                .filter(|edge| selection.observed_tips.contains_key(&edge.child)),
+            true,
+        )?
+    } else {
+        Default::default()
+    };
+    if change_count == 0 && updates.is_empty() {
+        unchanged("Tracking is already up to date.".into());
+        return Ok(());
+    }
+    let validate = || {
+        if !parsed.refresh {
+            return validate_observed_tips(&selection.observed_tips);
+        }
+        let direct = crate::restack::direct_tips(&["refs/heads/"])?;
+        for branch in selection.observed_tips.keys() {
+            crate::restack::verify_tip(&inspection, &direct, branch)?;
+        }
+        Ok(())
+    };
     if parsed.dry_run {
         if common_dir.join(LOCK_FILE).exists() {
             return Err(crate::store::locked());
         }
-        validate_observed_tips(&selection.observed_tips)?;
+        validate()?;
         for edge in &selection.new_edges {
             if let Some(old) = state.edges.iter().find(|old| old.child == edge.child) {
                 println!(
@@ -143,23 +166,46 @@ pub(super) fn track(args: &[String], invocation: &mut crate::Invocation) -> GitR
                 );
             }
         }
+        updates.preview(invocation);
         return Ok(());
     }
-    let desired = crate::stack::serialize_state(&proposed);
+    let desired = (change_count != 0).then(|| crate::stack::serialize_state(&proposed));
     crate::store::transact(
         &common_dir,
         &state_path,
         LOCK_FILE,
         Some(&original),
-        desired.as_bytes(),
+        desired.as_deref().map_or(&original, str::as_bytes),
         invocation.stderr(),
-        || validate_observed_tips(&selection.observed_tips),
+        || {
+            validate()?;
+            if change_count == 0 {
+                updates.refresh(&common_dir, &proposed, invocation)?;
+            }
+            Ok(())
+        },
     )?;
-    invocation.status(format_args!(
+    if change_count == 0 {
+        return Ok(());
+    }
+    invocation.completed(format_args!(
         "{} {} branch(es) in the local stack.",
         if is_repair { "Updated" } else { "Tracked" },
         change_count
     ));
+    if parsed.refresh {
+        return updates.refresh(&common_dir, &proposed, invocation);
+    }
+    crate::stack::native::record_tips(
+        &common_dir,
+        &proposed,
+        selection.new_edges.iter().map(|edge| {
+            (
+                edge.child.as_str(),
+                selection.observed_tips[&edge.child].as_str(),
+            )
+        }),
+    );
     Ok(())
 }
 

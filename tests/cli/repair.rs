@@ -32,18 +32,13 @@ fn retains_child_range_after_parent_only_amendment() {
     assert!(!listing.contains("work on parent"));
 }
 
-#[test]
-fn refreshes_only_the_selected_stack_after_native_autosquash() {
-    let f = setup();
+fn autosquash(f: &Fixture) {
     let repo = f.root.join("repo");
-    add_layer(&f, "healthy", "trunk");
-    add_chain(&f, &["other", "other-tip"]);
-    add_chain(&f, &["base", "middle", "tip"]);
     fs::write(repo.join("fix"), "fixup").unwrap();
-    git(&f, &["add", "fix"]);
-    git(&f, &["commit", "--fixup=base"]);
+    git(f, &["add", "fix"]);
+    git(f, &["commit", "--fixup=base"]);
     git(
-        &f,
+        f,
         &[
             "-c",
             "sequence.editor=true",
@@ -54,6 +49,16 @@ fn refreshes_only_the_selected_stack_after_native_autosquash() {
             "trunk",
         ],
     );
+}
+
+#[test]
+fn refreshes_only_the_selected_stack_after_native_autosquash() {
+    let f = setup();
+    let repo = f.root.join("repo");
+    add_layer(&f, "healthy", "trunk");
+    add_chain(&f, &["other", "other-tip"]);
+    add_chain(&f, &["base", "middle", "tip"]);
+    autosquash(&f);
     git(&f, &["branch", "-f", "other-tip", "trunk"]);
     fs::write(repo.join("fix"), "staged").unwrap();
     git(&f, &["add", "fix"]);
@@ -66,23 +71,19 @@ fn refreshes_only_the_selected_stack_after_native_autosquash() {
         let rows = String::from_utf8(output.stdout).unwrap();
         let errors = String::from_utf8(output.stderr).unwrap();
         assert!(!output.status.success());
-        for branch in ["middle", "tip", "other-tip"] {
-            assert!(
-                rows.lines()
-                    .any(|line| line.ends_with(&format!(" {branch}"))),
-                "{rows}"
-            );
-            assert!(!rows.contains(&format!("work on {branch}")));
-        }
         assert!(
-            errors.contains("  - tip\n  - middle\nRun bs track --refresh 'tip'"),
-            "{errors}"
+            rows.lines().any(|line| line.ends_with(" other-tip")),
+            "{rows}"
         );
+        assert!(!rows.contains("work on other-tip"));
+        assert!(!errors.contains("  - middle"), "{errors}");
         assert!(errors.contains("  - other-tip\nInspect"), "{errors}");
-        assert_eq!(errors.matches("bs track --refresh").count(), 1);
+        assert!(!errors.contains("bs track --refresh"));
         if args.len() == 2 {
             assert!(rows.contains("work on healthy"));
             assert!(rows.contains("work on base"));
+            assert!(rows.contains("work on middle"));
+            assert!(rows.contains("work on tip"));
         }
         assert_eq!(get_navigation_snapshot(&f, &repo), expected);
     }

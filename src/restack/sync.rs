@@ -20,10 +20,12 @@ pub(super) fn run(
     state: &StackState,
     chain: &[&Edge],
     mut inspection: stack::Inspection,
-    original: &str,
+    selected: &Scope<'_>,
+    repairs: stack::native::RepairPlan<'_>,
     dry_run: bool,
     invocation: &mut crate::Invocation,
 ) -> Result<()> {
+    let original = selected.branch;
     validate_boundaries(chain, &inspection)?;
     if nav::is_symbolic_branch(&state.trunk)? {
         return Err(warning("configure a direct local branch as trunk"));
@@ -58,13 +60,6 @@ pub(super) fn run(
     } else if dry_run {
         println!("{} is up to date", short(&state.trunk));
     }
-    let selected = Scope {
-        branch: original,
-        reparent: None,
-        descendants_only: false,
-        landed: None,
-        roots: vec![chain[0].child.clone()],
-    };
     if dry_run {
         println!(
             "{} {tracking} to {}",
@@ -88,13 +83,15 @@ pub(super) fn run(
         let root = chain[0];
         let trunk = &inspection.tips[&state.trunk].oid;
         if history.is_ancestor(trunk, &inspection.tips[&root.child].oid)? {
-            if dry_run || !invocation.quiet {
+            repairs.persist(state, &inspection, dry_run, invocation)?;
+            if repairs.is_empty() && (dry_run || !invocation.quiet) {
                 println!("No confirmed landing; stack unchanged");
             }
             return Ok(());
         }
         let plan = plan_replay(state, chain, &inspection, history, None)?;
         validate_saved_ranges(chain, &inspection, trunk, history, Some(&plan))?;
+        repairs.persist(state, &inspection, dry_run, invocation)?;
         if dry_run {
             return plan.preview(
                 chain,
@@ -107,7 +104,7 @@ pub(super) fn run(
         return execute_replay(
             state.clone(),
             &plan.inherited,
-            &selected,
+            selected,
             inspection,
             true,
             invocation,
@@ -164,6 +161,7 @@ pub(super) fn run(
         LandingCheckout::Unchanged
     };
     if dry_run {
+        repairs.report(&updated, &inspection, true, invocation);
         for tip in &landed_tips {
             println!(
                 "{} landed {}",
@@ -198,11 +196,12 @@ pub(super) fn run(
         &dir,
         &path,
         "butter-stacks.lock",
-        Some(stack::serialize_state(state).as_bytes()),
+        Some(repairs.original),
         stack::serialize_state(&updated).as_bytes(),
         invocation.stderr(),
         || selected.verify_selected(&inspection, state),
     )?;
+    repairs.report(&updated, &inspection, false, invocation);
     for tip in &landed_tips {
         invocation.completed(format_args!("Untracked landed {}", short(&tip.reference)));
     }

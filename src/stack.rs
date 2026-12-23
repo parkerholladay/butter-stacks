@@ -5,6 +5,8 @@ use std::{
 
 use crate::{CliResult, Diagnostic, failure, warning};
 
+pub(crate) mod native;
+
 type GitResult<T> = Result<T, String>;
 const STATE_FILE: &str = "butter-stacks";
 
@@ -38,6 +40,19 @@ pub(super) struct StackState {
 }
 
 impl StackState {
+    pub(super) fn apply_repairs(
+        &mut self,
+        repairs: &HashMap<String, String>,
+        stale: &mut BTreeSet<String>,
+    ) {
+        for edge in &mut self.edges {
+            if let Some(cutoff) = repairs.get(&edge.child) {
+                edge.cutoff.clone_from(cutoff);
+                stale.remove(&edge.child);
+            }
+        }
+    }
+
     pub(super) fn leaf_first(&self) -> Vec<&Edge> {
         let mut pending = self.children(&self.trunk);
         let mut rows = Vec::new();

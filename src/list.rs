@@ -56,7 +56,7 @@ pub(super) fn list_stacks(style: ListStyle, invocation: &crate::Invocation) -> C
         return Err(Diagnostic::outside_checkout("bs ls"));
     }
 
-    let (_, state_path) = crate::stack::get_state_paths()?;
+    let (common, state_path) = crate::stack::get_state_paths()?;
     let bytes = match fs::read(&state_path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -67,9 +67,11 @@ pub(super) fn list_stacks(style: ListStyle, invocation: &crate::Invocation) -> C
             return Err(failure("could not read tracked stacks metadata").detail(error));
         }
     };
-    let state = stack::parse_state(&bytes).map_err(|e| format_diagnostic(e.into()))?;
+    let mut state = stack::parse_state(&bytes).map_err(|e| format_diagnostic(e.into()))?;
     let inventory = stack::inventory(&state).map_err(format_diagnostic)?;
-    let stale = stack::find_stale(&state, &inventory.tips).map_err(format_diagnostic)?;
+    let mut stale = stack::find_stale(&state, &inventory.tips).map_err(format_diagnostic)?;
+    let repairs = stack::native::resolve_repairs(&common, &state, &inventory.tips, &stale);
+    state.apply_repairs(&repairs, &mut stale);
     if state.edges.is_empty() {
         crate::pager::write_report(invocation, "No tracked stacks.\n");
         return Ok(());

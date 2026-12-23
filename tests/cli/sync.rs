@@ -9,6 +9,8 @@ fn preview(f: &Fixture, args: &[&str], should_succeed: bool) -> String {
     let snapshot = || {
         (
             rows(f),
+            fs::read(f.root.join("repo/.git/butter-stacks-tips")).ok(),
+            fs::read(f.root.join("repo/.git/butter-stacks-remote")).ok(),
             git(f, &["show-ref", "--head"]),
             git(f, &["branch", "--show-current"]),
             git(f, &["count-objects", "-v"]),
@@ -65,6 +67,105 @@ fn setup_single_child() -> Fixture {
     bs(&f, &["track", "c", "--parent", "trunk"]);
     setup_upstream(&f);
     f
+}
+
+fn rewrite_stack() -> Fixture {
+    let f = setup();
+    fs::write(f.root.join("repo/fix"), "fixed").unwrap();
+    git(&f, &["add", "fix"]);
+    git(&f, &["commit", "--fixup=a"]);
+    git(
+        &f,
+        &[
+            "-c",
+            "sequence.editor=true",
+            "rebase",
+            "-i",
+            "--autosquash",
+            "--update-refs",
+            "trunk",
+        ],
+    );
+    f
+}
+
+#[test]
+fn sync_repairs_without_replay_and_refuses_unproven_rewrites() {
+    let f = rewrite_stack();
+    let tips = f.root.join("repo/.git/butter-stacks-tips");
+    let saved = fs::read(&tips).unwrap();
+    fs::remove_file(&tips).unwrap();
+    let refs = git(&f, &["show-ref", "--heads"]);
+
+    for args in [&["sync", "--dry-run"][..], &["sync"]] {
+        assert!(preview(&f, args, false).contains("stale cutoff"));
+    }
+    fs::write(tips, saved).unwrap();
+    let dry = preview(&f, &["sync", "--dry-run"], true);
+    let applied = bs(&f, &["sync"]);
+
+    assert_eq!(dry.matches("Would repair cutoff").count(), 2);
+    assert_eq!(applied.matches("Repaired cutoff").count(), 2);
+    assert_eq!(git(&f, &["show-ref", "--heads"]), refs);
+    assert!(!bs(&f, &["sync"]).contains("Repaired"));
+}
+
+#[test]
+fn sync_defers_repairs_until_shared_history_checks_pass_after_fast_forward() {
+    let f = rewrite_stack();
+    land(&f, "a");
+    let before = rows(&f);
+    let tips = f.root.join("repo/.git/butter-stacks-tips");
+    let saved = fs::read(&tips).unwrap();
+
+    let dry = preview(&f, &["sync", "--dry-run"], false);
+    let error = reject(&f, &["sync"]);
+
+    assert!(dry.contains("shared commits"), "{dry}");
+    assert!(error.contains("shared commits"), "{error}");
+    assert_eq!(oid(&f, "trunk"), remote(&f, &["rev-parse", "trunk"]));
+    assert_eq!(rows(&f), before);
+    assert_eq!(fs::read(tips).unwrap(), saved);
+}
+
+#[test]
+fn sync_repairs_and_replays_the_whole_stack_on_new_trunk() {
+    let f = rewrite_stack();
+    git(&f, &["switch", "a"]);
+    remote(&f, &["commit", "--allow-empty", "-m", "advance"]);
+
+    let dry = preview(&f, &["sync", "--dry-run"], true);
+    let applied = bs(&f, &["sync"]);
+
+    assert_eq!(dry.matches("Would repair cutoff").count(), 2);
+    assert_eq!(applied.matches("Repaired cutoff").count(), 2);
+    assert_eq!(oid(&f, "a^^"), oid(&f, "trunk"));
+    assert_eq!(oid(&f, "b^"), oid(&f, "a"));
+    assert_eq!(oid(&f, "c^"), oid(&f, "b"));
+    assert_eq!(
+        git(&f, &["log", "--format=%s", "trunk..c"]),
+        "c\nb\nsecond\na"
+    );
+}
+
+#[test]
+fn sync_saves_repaired_survivors_with_landing_before_replay() {
+    let f = rewrite_stack();
+    git(&f, &["push", "--force", "origin", "a"]);
+    remote(&f, &["merge", "--no-ff", "--no-edit", "a"]);
+    let other = oid(&f, "other");
+
+    let dry = preview(&f, &["sync", "--dry-run"], true);
+    let applied = bs(&f, &["sync"]);
+
+    assert!(
+        dry.contains("Would repair cutoff for b") && dry.contains("Would replay b"),
+        "{dry}"
+    );
+    assert!(applied.contains("Repaired cutoff for b"), "{applied}");
+    assert!(!rows(&f).contains("refs/heads/a\t"));
+    assert_eq!(oid(&f, "other"), other);
+    assert_survivors(&f);
 }
 
 fn setup_upstream(f: &Fixture) {

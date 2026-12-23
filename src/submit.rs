@@ -62,6 +62,7 @@ fn short(reference: &str) -> &str {
 struct Layer<'a> {
     index: usize,
     head: &'a str,
+    tip: &'a str,
     base: &'a str,
     action: PullAction,
 }
@@ -82,13 +83,15 @@ fn submit(options: Options, invocation: &mut crate::Invocation) -> Result<()> {
     let current = current.trim_end_matches(['\r', '\n']);
     let (common, path) = stack::get_state_paths()?;
     let bytes = std::fs::read(path).map_err(stack::read_error)?;
-    let state = stack::parse_state(&bytes)?;
-    let inspection = stack::inspect_state(&state)?;
-    let selected = if options.stack {
-        state.relative(current)
-    } else {
-        state.path(current)
-    };
+    let mut state = stack::parse_state(&bytes)?;
+    let mut inspection = stack::inspect_state(&state)?;
+    let mut selected = select_layers(&state, current, options.stack);
+    let repairs =
+        stack::native::RepairPlan::resolve(&common, &bytes, &state, &inspection, &selected);
+    if !repairs.is_empty() {
+        repairs.apply(&mut state, &mut inspection);
+        selected = select_layers(&state, current, options.stack);
+    }
     let root = selected.first().ok_or_else(stack::untracked_branch)?;
     let upstream = Upstream::resolve(&state.trunk)?;
     validate(&selected, &inspection, &upstream.base)?;
@@ -100,6 +103,7 @@ fn submit(options: Options, invocation: &mut crate::Invocation) -> Result<()> {
         &upstream.base,
         &gh,
     )?;
+    repairs.persist(&state, &inspection, preview, invocation)?;
     let output = if invocation.quiet && !preview {
         output::Output::plain()
     } else {
@@ -132,7 +136,7 @@ fn submit(options: Options, invocation: &mut crate::Invocation) -> Result<()> {
         let mut observations = remote::Observations::default();
         let publication = layers.iter().try_for_each(|layer| -> Result<()> {
             push(&upstream.remote, layer.head, options.no_verify)?;
-            let row = observations.record_push(layer.head);
+            let row = observations.record_push(layer.head, layer.tip);
             let (number, pr) = layer.publish_pr(&gh)?;
             row["pr"] = pr;
             entries[layer.index].number = Some(number);
@@ -175,6 +179,18 @@ fn submit(options: Options, invocation: &mut crate::Invocation) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn select_layers<'a>(
+    state: &'a stack::StackState,
+    current: &str,
+    include_descendants: bool,
+) -> Vec<&'a stack::Edge> {
+    if include_descendants {
+        state.relative(current)
+    } else {
+        state.path(current)
+    }
 }
 
 fn validate(
@@ -220,7 +236,7 @@ fn validate(
 fn prepare<'a>(
     tree: &[&'a stack::Edge],
     selected: &[&stack::Edge],
-    inspection: &stack::Inspection,
+    inspection: &'a stack::Inspection,
     remote_trunk: &'a str,
     gh: &Github,
 ) -> Result<(Vec<Layer<'a>>, Vec<Entry>)> {
@@ -276,6 +292,7 @@ fn prepare<'a>(
         layers.push(Layer {
             index,
             head,
+            tip,
             base,
             action,
         });
