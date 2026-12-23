@@ -62,6 +62,8 @@ staged changes are committed on the new branch. Existing children stay put.
 bs create login
 ```
 
+Run `bs create` without a name to enter it at a prompt.
+
 ## Navigating a stack
 
 Run `bs switch` to search all tracked branches and trunk, or jump directly

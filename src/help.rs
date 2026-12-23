@@ -40,11 +40,13 @@ Use -- before a branch named help. An existing trunk cannot be replaced.",
                 name: "create",
                 summary: "Add a branch above the current one",
                 arguments: &[
-                    "<branch> [-m <message>] [-a|--all | -u|--update] [--no-verify] [--dry-run]",
+                    "[<branch>] [-m <message>] [-a|--all | -u|--update] [--no-verify] [--dry-run]",
                     "[--no-verify] [--dry-run] -- <branch>",
                 ],
                 purpose: "Create and switch to a child of trunk or a tracked branch.",
-                details: "Give a new branch name. Use -- before a branch named help.
+                details: "Omit the branch name to enter it at a prompt, even with --dry-run.
+Non-interactive use requires a name. On the command line, use --
+before a branch named help.
 Switch to the child before committing staged changes, then track it.
 With nothing staged, the child stays at the parent's tip.
 
@@ -583,8 +585,7 @@ fn render_index(show_all: bool, color: Color) -> String {
             }
             let hint = match command.name {
                 "init" => " [<local-trunk>]",
-                "create" => " <branch>",
-                "track" | "untrack" | "switch" | "delete" => " [<branch>]",
+                "create" | "track" | "untrack" | "switch" | "delete" => " [<branch>]",
                 "rename" => " [<new-name>]",
                 "move" => " [<destination>]",
                 "completion" => " <shell>",
