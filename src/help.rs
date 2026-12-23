@@ -528,7 +528,7 @@ saved parent links or completed replays.",
         &[Command {
             name: "submit",
             summary: "Publish GitHub PRs through the current branch",
-            arguments: &["[--stack] [--no-verify] [--dry-run]"],
+            arguments: &["[--stack] [--no-verify] [--no-web] [--dry-run]"],
             purpose: "Push branches and publish GitHub pull requests.",
             details: "By default, publish the path through the current tracked branch.
 Authenticate the GitHub CLI (gh) first. bs uses trunk's upstream.
@@ -540,6 +540,9 @@ even when up to date. Pushes and tracking changes survive later failures.
   --stack      Include descendants of the current branch.
   --no-verify  Skip the local pre-push hook for each push. Lease and
                GitHub checks still apply.
+  --no-web     Skip opening the browser. Successful interactive submits
+               open the current branch's PR or, with --stack, the last
+               published tip.
   --dry-run    Preview with authenticated reads, without pushing or writing.",
             examples: "bs submit --dry-run\n  bs submit --stack",
         }],
@@ -681,7 +684,7 @@ fn render_index(show_all: bool, color: Color, columns: Option<u16>) -> String {
             ("-q, --quiet", "Hide routine success output"),
             (
                 "--no-interactive",
-                "Skip prompts, the commit editor and paging",
+                "Skip prompts, the commit editor, paging and the browser",
             ),
             ("--no-color", "Disable colors and bold text"),
             ("--no-pager", "Print help, ls and info without paging"),

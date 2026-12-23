@@ -16,6 +16,7 @@ pub(super) use remote::{Publication, read_publications};
 const DETAILS: &str = "
 Publish GitHub PRs through the current tracked branch. --stack adds its descendants.
 --no-verify skips the local pre-push hook for each push.
+--no-web skips opening the last published PR after interactive success.
 --dry-run previews changes using authenticated gh reads without pushing or writing.";
 
 #[derive(Default)]
@@ -23,6 +24,7 @@ pub(super) struct Options {
     pub(super) stack: bool,
     pub(super) dry_run: bool,
     pub(super) no_verify: bool,
+    pub(super) no_web: bool,
 }
 
 pub(super) fn parse_args(args: &[String]) -> Result<Options> {
@@ -32,11 +34,12 @@ pub(super) fn parse_args(args: &[String]) -> Result<Options> {
             "--stack" if !options.stack => options.stack = true,
             "--dry-run" if !options.dry_run => options.dry_run = true,
             "--no-verify" if !options.no_verify => options.no_verify = true,
+            "--no-web" if !options.no_web => options.no_web = true,
             _ => {
-                return Err(
-                    Diagnostic::usage("bs submit [--stack] [--no-verify] [--dry-run]")
-                        .text(DETAILS),
-                );
+                return Err(Diagnostic::usage(
+                    "bs submit [--stack] [--no-verify] [--no-web] [--dry-run]",
+                )
+                .text(DETAILS));
             }
         }
     }
@@ -177,6 +180,13 @@ fn submit(options: Options, invocation: &mut crate::Invocation) -> Result<()> {
                 }
             }
         }
+    }
+    if !options.no_web
+        && invocation.is_interactive()
+        && let Some(layer) = layers.last()
+        && let Err(warning) = gh.open_pr(entries[layer.index].number.unwrap())
+    {
+        eprintln!("{}", warning.report(invocation.stderr()));
     }
     Ok(())
 }

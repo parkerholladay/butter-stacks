@@ -61,7 +61,7 @@ its value or put flags after `--`. Command options follow the command.
 | Option | Purpose | Default |
 | --- | --- | --- |
 | `-q`, `--quiet` | Hide routine success and no-op messages, including navigation, installation, Git commit summaries and PR results | Show progress as it happens |
-| `--no-interactive` | Skip Butter Stacks prompts, the commit editor and paging | Prompt when needed if stdin and stderr are terminals |
+| `--no-interactive` | Skip Butter Stacks prompts, the commit editor, paging and the browser | Interactive when stdin and stderr are terminals |
 | `--no-pager` | Print reports directly without changing prompts or colors | Page help, `ls` and `info` when they don't fit in an interactive terminal |
 | `--no-color` | Disable `bs` colors and bold text, including selection prompt colors, without disabling clickable PR links | Style help headings, listings, previews, PR results and diagnostics on supported terminals; use the prompt library's default colors |
 
@@ -732,7 +732,7 @@ trunk or remote branches. Individual failures are reported and cleanup continues
 
 ### `submit`
 
-`bs submit [--stack] [--no-verify] [--dry-run]`
+`bs submit [--stack] [--no-verify] [--no-web] [--dry-run]`
 
 Publish one GitHub PR per selected layer, starting at the root. Each PR
 targets its parent; the root targets remote trunk. Start on a tracked
@@ -743,6 +743,7 @@ and restack if a child is missing its non-trunk parent's commits.
 | --- | --- | --- |
 | `--stack` | Also publish all descendants of the current branch; takes **no value** | Root through current branch only |
 | `--no-verify` | Skip the local `pre-push` hook for every selected branch, including descendants; lease and GitHub checks still apply | Off |
+| `--no-web` | Skip opening the browser | Open the last published PR after a successful interactive submit |
 | `--dry-run` | Preview pushes and PR actions and check navigation comments using authenticated reads | Publish immediately |
 
 **Access.** Even read-only previews require authenticated `gh` on GitHub.com
@@ -761,6 +762,11 @@ repairs only for selected layers. These repairs survive a failed push.
 2. **Update navigation comments** in `bs ls` order, children above parents
    with fork connectors. `← current` marks the host PR. Other open PRs can
    appear without being published.
+3. **Open the last published PR** in the browser, even if up to date: the
+   current branch's PR by default or the last published tip with `--stack`.
+   Previews and unattended runs skip this; `--quiet` and redirected stdout
+   don't. Browser failures produce a warning with the URL on stderr without
+   failing submission.
 
 **Results.** Previews normally name the push remote and list planned actions
 per branch, with numbers for existing PRs only. Comment changes don't affect

@@ -249,13 +249,26 @@ fn main() {
         return;
     }
     let args: Vec<_> = env::args().skip(1).collect();
-    assert_eq!(args[..3], ["api", "--hostname", "github.com"]);
     assert_eq!(env::var("GH_PROMPT_DISABLED").unwrap(), "1");
+    let mut state: Value = serde_json::from_slice(&fs::read("../state").unwrap()).unwrap();
+    if let [pr, view, url, web] = &args[..]
+        && pr == "pr"
+        && view == "view"
+        && web == "--web"
+    {
+        log_call("WEB", url, &Fields::new());
+        println!("browser stdout");
+        eprintln!("browser stderr");
+        if state["fail"] == "WEB" {
+            exit(1);
+        }
+        return;
+    }
+    assert_eq!(args[..3], ["api", "--hostname", "github.com"]);
     assert_eq!(args[3], "--method");
     let (method, path) = (args[4].as_str(), args[5].as_str());
     let fields = parse_fields(&args);
     log_call(method, path, &fields);
-    let mut state: Value = serde_json::from_slice(&fs::read("../state").unwrap()).unwrap();
     let is_pull_query = path == "graphql" && fields["query"].contains("pullRequests(");
     if !is_pull_query && state["fail"] == format!("{method} {path}") {
         eprintln!("{}", state["detail"].as_str().unwrap_or("API unavailable"));
