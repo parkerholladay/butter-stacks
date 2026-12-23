@@ -5,6 +5,7 @@ pub(crate) struct Invocation {
     pub quiet: bool,
     pub no_color: bool,
     pub no_interactive: bool,
+    pub no_pager: bool,
     progress: Vec<String>,
     pending_switch: Option<usize>,
 }
@@ -30,6 +31,7 @@ impl Invocation {
                 "-q" | "--quiet" => (&mut self.quiet, "--quiet"),
                 "--no-color" => (&mut self.no_color, "--no-color"),
                 "--no-interactive" => (&mut self.no_interactive, "--no-interactive"),
+                "--no-pager" => (&mut self.no_pager, "--no-pager"),
                 _ => {
                     expects_value = matches!(
                         (local.first().map(String::as_str), arg.as_str()),
@@ -202,6 +204,26 @@ mod tests {
     }
 
     #[test]
+    fn respects_pager_flag_position_values_and_separator() {
+        for (input, retained, disabled) in [
+            ("--no-pager ls", "ls", true),
+            ("ls -l --no-pager", "ls -l", true),
+            ("create -m --no-pager", "create -m --no-pager", false),
+            ("init -- --no-pager", "init -- --no-pager", false),
+        ] {
+            let mut invocation = Invocation::default();
+
+            let args = invocation
+                .parse(input.split_whitespace().map(String::from).collect())
+                .unwrap();
+
+            assert_eq!(args.join(" "), retained);
+            assert_eq!(invocation.no_pager, disabled);
+            assert!(!invocation.no_interactive);
+        }
+    }
+
+    #[test]
     fn reports_duplicate_aliases_and_still_honors_later_color_suppression() {
         for (input, expected) in [
             ("-q ls --quiet --no-color", "duplicate --quiet"),
@@ -212,6 +234,10 @@ mod tests {
                 "duplicate --no-interactive",
             ),
             ("--no-color ls --no-color", "duplicate --no-color"),
+            (
+                "--no-pager ls --no-pager --no-color",
+                "duplicate --no-pager",
+            ),
         ] {
             let mut invocation = Invocation::default();
             let args = input.split_whitespace().map(String::from).collect();

@@ -27,7 +27,7 @@ fn run(args: Vec<String>, invocation: &mut Invocation) -> CliResult<()> {
 
 fn dispatch(args: &[String], invocation: &mut Invocation) -> CliResult<()> {
     if let Some(page) = help::render(args, invocation.stdout())? {
-        println!("{page}");
+        pager::write_report(invocation, &format!("{page}\n"));
         return Ok(());
     }
     match args {
@@ -109,7 +109,7 @@ fn dispatch(args: &[String], invocation: &mut Invocation) -> CliResult<()> {
         [command, rest @ ..]
             if matches!(command.as_str(), "trunk" | "parent" | "children" | "info") =>
         {
-            data::run(command, rest)
+            data::run(command, rest, invocation)
         }
         [command, rest @ ..] if command == "ls" => {
             let style = list::parse_args(rest)?;
@@ -138,6 +138,7 @@ mod list;
 mod modify;
 mod modify_args;
 mod nav;
+mod pager;
 mod rename;
 mod restack;
 mod stack;

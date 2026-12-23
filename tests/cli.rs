@@ -39,6 +39,9 @@ mod move_branch;
 #[cfg(unix)]
 #[path = "cli/no_verify.rs"]
 mod no_verify;
+#[cfg(unix)]
+#[path = "cli/pager.rs"]
+mod pager;
 #[path = "cli/pop.rs"]
 mod pop;
 #[path = "cli/rename.rs"]

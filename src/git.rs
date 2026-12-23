@@ -158,7 +158,11 @@ pub(super) fn git_command(cwd: Option<&std::path::Path>, args: &[&str]) -> Comma
 }
 
 fn sanitized_command(cwd: Option<&Path>, args: &[&str]) -> Command {
-    let mut command = Command::new("git");
+    sanitized_command_for(Path::new("git"), cwd, args)
+}
+
+pub(super) fn sanitized_command_for(program: &Path, cwd: Option<&Path>, args: &[&str]) -> Command {
+    let mut command = Command::new(program);
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
     }

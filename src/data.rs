@@ -41,7 +41,7 @@ fn resolve_relationships<'a>(state: &'a StackState, target: &str) -> CliResult<R
     Ok(Relationships { edge, children })
 }
 
-pub(super) fn run(command: &str, args: &[String]) -> CliResult<()> {
+pub(super) fn run(command: &str, args: &[String], invocation: &crate::Invocation) -> CliResult<()> {
     let selected = parse_args(command, args)?;
     git::require_supported_version()?;
     let (_, _, state) = nav::read_metadata()?;
@@ -61,7 +61,9 @@ pub(super) fn run(command: &str, args: &[String]) -> CliResult<()> {
     };
     let links = resolve_relationships(&state, &target)?;
     if command == "info" {
-        return print_info(&state, &target, links);
+        let report = render_info(&state, &target, links)?;
+        crate::pager::write_report(invocation, &report);
+        return Ok(());
     }
     if selected.is_some() {
         git::validate_saved_reference(&target)?;
@@ -82,7 +84,7 @@ fn print_names(names: &[&str]) -> CliResult<()> {
     Ok(())
 }
 
-fn print_info(state: &StackState, target: &str, links: Relationships<'_>) -> CliResult<()> {
+fn render_info(state: &StackState, target: &str, links: Relationships<'_>) -> CliResult<String> {
     let inventory = stack::inventory(state)?;
     let (parent, hint, commits) = if let Some(edge) = links.edge {
         let child = inventory
@@ -122,12 +124,11 @@ fn print_info(state: &StackState, target: &str, links: Relationships<'_>) -> Cli
             .collect::<Vec<_>>()
             .join(", ")
     };
-    println!(
-        "Branch: {}\nTrunk: {}\nParent: {parent}\nChildren: {children}\nNeeds restack: {hint}\nCommits:{commits}",
+    Ok(format!(
+        "Branch: {}\nTrunk: {}\nParent: {parent}\nChildren: {children}\nNeeds restack: {hint}\nCommits:{commits}\n",
         get_short_branch_name(target),
         get_short_branch_name(&state.trunk)
-    );
-    Ok(())
+    ))
 }
 
 #[cfg(test)]

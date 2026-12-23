@@ -221,6 +221,9 @@ pub(super) fn print_candidates(words: &[String]) {
         if !invocation.no_color {
             options.push("--no-color");
         }
+        if !invocation.no_pager {
+            options.push("--no-pager");
+        }
     }
     for option in &options {
         if option.starts_with(prefix) {

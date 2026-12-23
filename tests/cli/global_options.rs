@@ -664,6 +664,7 @@ mod tty {
     ) -> String {
         let mut cmd = f.terminal_env("python3");
         cmd.env("GIT_EDITOR", "touch editor; false")
+            .env("GIT_PAGER", "cat")
             .env("TERM", term);
         if let Some(value) = no_color {
             cmd.env("NO_COLOR", value);
@@ -773,7 +774,10 @@ sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
         let f = setup();
         let repo = f.root.join("repo");
         let select = |args: &[&str], prompt| run(&f, args, prompt, "xterm", None, true);
-        assert!(has_color(&select(&["-q", "init"], "Select local trunk")));
+        assert!(has_color(&select(
+            &["-q", "--no-pager", "init"],
+            "Select local trunk"
+        )));
         assert!(!has_color(&run(
             &f,
             &["init"],
