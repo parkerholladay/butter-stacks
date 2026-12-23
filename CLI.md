@@ -808,12 +808,19 @@ the same command.
 
 ### `completion`
 
-`bs completion <shell> [--print]`
+`bs completion [<shell>] [--print]`
 
-With `bs` on `PATH`, install a loader once and start a new shell. `--print`
-writes the script to stdout instead of editing configuration.
+With `bs` on `PATH`, choose a shell interactively or specify it directly
+(required unattended). Install the loader once, then start a new shell.
 
-| Required `<shell>` | Default installation target |
+`--print` writes the script to stdout without editing configuration.
+Redirecting stdout alone still allows interactive selection:
+
+```sh
+bs completion --print > completion.sh
+```
+
+| `<shell>` | Default installation target |
 | --- | --- |
 | `bash` | `~/.bashrc` |
 | `zsh` | `${ZDOTDIR:-$HOME}/.zshrc` |

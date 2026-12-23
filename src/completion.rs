@@ -10,29 +10,52 @@ use std::{
 
 pub(crate) const SHELLS: [&str; 4] = ["bash", "zsh", "fish", "powershell"];
 
-pub(super) fn run(args: &[String], invocation: &crate::Invocation) -> CliResult<()> {
-    let usage = || {
-        Diagnostic::usage("bs completion <bash|zsh|fish|powershell> [--print]").text(
-            "
-Install completion in .bashrc, .zshrc, fish/completions/bs.fish,
-or $PROFILE.CurrentUserAllHosts (PowerShell 7.3+).
-Use --print to output the script without changing any files.",
-        )
+fn parse_args(args: &[String]) -> Option<(Option<&str>, bool)> {
+    let (args, should_print) = match args {
+        [rest @ .., flag] if flag == "--print" => (rest, true),
+        _ => (args, false),
     };
     match args {
-        [shell] if SHELLS.contains(&shell.as_str()) => install(shell, invocation)?,
-        [shell, flag] if flag == "--print" => {
-            let script = match shell.as_str() {
-                "bash" => include_str!("completion.bash"),
-                "zsh" => include_str!("completion.zsh"),
-                "fish" => include_str!("completion.fish"),
-                "powershell" => include_str!("completion.ps1"),
-                _ => return Err(usage()),
-            };
-            print!("{script}");
-        }
-        _ => return Err(usage()),
+        [] => Some((None, should_print)),
+        [shell] if SHELLS.contains(&shell.as_str()) => Some((Some(shell), should_print)),
+        _ => None,
     }
+}
+
+pub(super) fn run(args: &[String], invocation: &crate::Invocation) -> CliResult<()> {
+    let usage = || {
+        Diagnostic::usage("bs completion [<shell>] [--print]")
+            .text("\nSpecify bash, zsh, fish or powershell when running non-interactively.\nSee ")
+            .suggest("bs help completion")
+            .text(" for details.")
+    };
+    let (shell, should_print) = parse_args(args).ok_or_else(usage)?;
+    let shell = match shell {
+        Some(shell) => shell,
+        None if invocation.is_interactive() => {
+            let choices = vec!["Bash", "Zsh", "Fish", "PowerShell"];
+            let result = invocation.select("Choose a shell", choices).prompt();
+            let selected = crate::terminal::handle_prompt(result, "Completion", |error| {
+                failure("could not select a shell").detail(error)
+            })?;
+            SHELLS
+                .into_iter()
+                .find(|shell| shell.eq_ignore_ascii_case(selected))
+                .ok_or_else(usage)?
+        }
+        None => return Err(usage()),
+    };
+    if !should_print {
+        return install(shell, invocation);
+    }
+    let script = match shell {
+        "bash" => include_str!("completion.bash"),
+        "zsh" => include_str!("completion.zsh"),
+        "fish" => include_str!("completion.fish"),
+        "powershell" => include_str!("completion.ps1"),
+        _ => unreachable!(),
+    };
+    print!("{script}");
     Ok(())
 }
 
@@ -210,12 +233,15 @@ pub(super) fn print_candidates(words: &[String]) {
         return;
     };
     let mut options = Vec::new();
-    if let Some(local) = options_for_command(&previous) {
+    if let Some(local) = options_for_command(&previous, invocation.no_interactive) {
         options = local;
         if !invocation.quiet {
             options.extend(["-q", "--quiet"]);
         }
-        if !invocation.no_interactive && previous.first().is_none_or(|name| name != "reorder") {
+        if !invocation.no_interactive
+            && previous.first().is_none_or(|name| name != "reorder")
+            && previous != ["completion", "--print"]
+        {
             options.push("--no-interactive");
         }
         if !invocation.no_color {
@@ -257,7 +283,7 @@ fn get_literal_branch_args(args: &[String]) -> Option<&[String]> {
 }
 
 // None means no options, including globals (e.g. a pending value or literal tail).
-fn options_for_command(previous: &[String]) -> Option<Vec<&'static str>> {
+fn options_for_command(previous: &[String], is_noninteractive: bool) -> Option<Vec<&'static str>> {
     let Some((command, args)) = previous.split_first() else {
         return Some(
             help::names()
@@ -306,13 +332,13 @@ fn options_for_command(previous: &[String]) -> Option<Vec<&'static str>> {
             }
             flags
         }
-        "completion" if args.is_empty() => SHELLS.to_vec(),
-        "completion" if args.len() == 1 && SHELLS.contains(&args[0].as_str()) => vec!["--print"],
-        "completion"
-            if args.len() == 2 && SHELLS.contains(&args[0].as_str()) && args[1] == "--print" =>
-        {
-            vec![]
-        }
+        "completion" => match parse_args(args)? {
+            (None, true) if is_noninteractive => return None,
+            (_, true) => vec![],
+            (Some(_), false) => vec!["--print"],
+            (None, false) if is_noninteractive => SHELLS.to_vec(),
+            (None, false) => [SHELLS.as_slice(), &["--print"]].concat(),
+        },
         "ls" if args.is_empty() => vec!["-l", "--long"],
         "ls" if crate::list::parse_args(args).is_ok() => vec![],
         "trunk" if args.is_empty() => vec![],
@@ -743,7 +769,7 @@ mod tests {
             .split_whitespace()
             .map(String::from)
             .collect::<Vec<_>>();
-        options_for_command(&words)
+        options_for_command(&words, false)
     }
 
     #[test]
@@ -783,6 +809,9 @@ mod tests {
             "track --dry-run -- help",
             "move -- target",
             "unknown",
+            "completion sh",
+            "completion --print fish",
+            "completion --print --print",
             "help missing",
             "create api web",
             "create -au",
@@ -813,6 +842,7 @@ mod tests {
             "children -b api",
             "info --branch api",
             "completion bash --print",
+            "completion --print",
             "uninstall --yes",
             "upgrade --check --version v1.2.3",
             "reorder --dry-run",
@@ -876,6 +906,10 @@ mod tests {
             ("submit --no-verify", "--stack --dry-run"),
             ("upgrade --check", "--version"),
             ("completion fish", "--print"),
+            (
+                "completion",
+                "bash zsh fish powershell --print help --help -h",
+            ),
         ] {
             let options = get_options(input).unwrap();
 

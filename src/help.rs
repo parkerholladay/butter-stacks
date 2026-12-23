@@ -541,14 +541,18 @@ Directories stay on PATH. Git data is untouched.
             Command {
                 name: "completion",
                 summary: "Install shell completion or print the script",
-                arguments: &["<bash|zsh|fish|powershell> [--print]"],
+                arguments: &["[<shell>] [--print]"],
                 purpose: "Install shell completion or print the script.",
-                details: "Choose a shell. By default, install a loader in .bashrc, .zshrc,
+                details: "Choose bash, zsh, fish or powershell. Omit the shell to choose
+interactively. A shell is required with --no-interactive or when
+stdin or stderr isn't a terminal.
+
+By default, install a loader in .bashrc, .zshrc,
 fish/completions/bs.fish or $PROFILE.CurrentUserAllHosts (PowerShell 7.3+).
 Open a new session after installation.
 
   --print  Write the script to stdout without editing your configuration.",
-                examples: "bs completion zsh\n  bs completion bash --print",
+                examples: "bs completion\n  bs completion bash --print",
             },
             Command {
                 name: "help",
@@ -588,7 +592,7 @@ fn render_index(show_all: bool, color: Color) -> String {
                 "create" | "track" | "untrack" | "switch" | "delete" => " [<branch>]",
                 "rename" => " [<new-name>]",
                 "move" => " [<destination>]",
-                "completion" => " <shell>",
+                "completion" => " [<shell>]",
                 "help" => " <command>",
                 _ => "",
             };

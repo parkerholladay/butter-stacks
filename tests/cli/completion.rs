@@ -1,6 +1,209 @@
 use super::*;
 use std::os::unix::fs::symlink;
 
+fn run_picker(
+    f: &Fixture,
+    args: &[&str],
+    keys: &str,
+    redirect: &str,
+    no_color: Option<&str>,
+    expected: i32,
+) -> (String, String) {
+    let mut python = f.command("python3", &f.root);
+    if let Some(value) = no_color {
+        python.env("NO_COLOR", value);
+    }
+    let out = python
+        .env("TERM", "xterm")
+        .args([
+            "-c",
+            r#"
+import errno, fcntl, os, pathlib, select, struct, subprocess, sys, termios, time
+keys, redirect, expected = sys.argv[1:4]
+def snapshot():
+    return {p: p.read_bytes() if p.is_file() else None for p in pathlib.Path.home().rglob('*')}
+before = snapshot()
+master, slave = os.openpty()
+fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 120, 0, 0))
+child = subprocess.Popen(sys.argv[4:], env=dict(os.environ, PATH=os.getcwd()),
+                         stdin=None if redirect in ('stdin', 'both') else slave,
+                         stderr=None if redirect in ('stderr', 'both') else slave)
+os.close(slave)
+end = time.monotonic() + 10
+seen = b''
+while select.select([master], [], [], max(0, end-time.monotonic()))[0]:
+    try:
+        data = os.read(master, 4096)
+    except OSError as error:
+        if error.errno != errno.EIO:
+            raise
+        break
+    if not data:
+        break
+    seen += data
+    if keys and b'Choose a shell' in seen and b'PowerShell' in seen:
+        assert snapshot() == before
+        os.write(master, keys.encode())
+        keys = ''
+else:
+    child.kill()
+    child.wait()
+    raise TimeoutError(seen)
+sys.stderr.buffer.write(seen)
+actual = child.wait(timeout=2)
+if actual != int(expected):
+    sys.exit(f'expected bs exit {expected}, got {actual}')
+if actual or '--print' in sys.argv:
+    assert snapshot() == before
+"#,
+            keys,
+            redirect,
+            &expected.to_string(),
+            env!("CARGO_BIN_EXE_bs"),
+            "completion",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{args:?}: {out:?}");
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(
+        stderr.contains("Choose a shell"),
+        !keys.is_empty(),
+        "{stderr}"
+    );
+    (String::from_utf8(out.stdout).unwrap(), stderr)
+}
+
+#[test]
+fn picker_filters_and_installs_only_the_selected_loader_once() {
+    let f = Fixture::new();
+    let fish = f.home.join(".config/fish/completions/bs.fish");
+
+    let (stdout, prompt) = run_picker(&f, &["--quiet"], "fi\r", "", None, 0);
+
+    assert!(stdout.is_empty());
+    for label in ["Bash", "Zsh", "Fish", "PowerShell", "❯", "\x1b[1m"] {
+        assert!(prompt.contains(label), "{prompt:?}");
+    }
+    assert!(!prompt.contains("installed"));
+    let loader = fs::read(&fish).unwrap();
+    assert_eq!(f.home.read_dir().unwrap().count(), 1);
+    fs::remove_file(&fish).unwrap();
+
+    let (status, _) = run_picker(&f, &["fish"], "", "", None, 0);
+
+    assert!(status.contains("Fish completion installed"), "{status}");
+    assert_eq!(fs::read(&fish).unwrap(), loader);
+    for (args, color) in [
+        (&["--no-color"][..], None),
+        (&[], Some("")),
+        (&[], Some("1")),
+    ] {
+        let (status, prompt) = run_picker(&f, args, "fish\r", "", color, 0);
+
+        assert!(prompt.contains("❯ Bash"), "{prompt:?}");
+        assert!(status.contains("Fish completion already installed"));
+        assert_eq!(fs::read(&fish).unwrap(), loader);
+    }
+}
+
+#[test]
+fn cancelling_or_printing_never_installs_or_discovers_profiles() {
+    let f = Fixture::new();
+    fs::write(f.home.join(".bashrc"), b"# existing").unwrap();
+    install_executable(
+        &f.root.join("pwsh"),
+        "#!/bin/sh\n: > \"$HOME/probed\"\n",
+        0o755,
+    );
+
+    for (args, keys) in [(&[][..], "power\x1b"), (&["--print"], "\x03")] {
+        let (stdout, stderr) = run_picker(&f, args, keys, "", None, 1);
+
+        assert!(stdout.is_empty());
+        assert_eq!(
+            stderr.matches("✖ Completion cancelled").count(),
+            1,
+            "{stderr}"
+        );
+    }
+
+    run_picker(&f, &["--print"], "power\r", "", None, 0);
+    assert!(!f.home.join("probed").exists());
+}
+
+#[test]
+fn picker_prints_only_the_explicit_script_without_a_shell_runtime() {
+    let f = Fixture::new();
+    for shell in ["bash", "zsh", "fish", "powershell"] {
+        let (script, stderr) = run_picker(&f, &[shell, "--print"], "", "", None, 0);
+
+        let (selected, _) = run_picker(&f, &["--print"], &format!("{shell}\r"), "", None, 0);
+
+        assert!(stderr.is_empty());
+        assert!(!script.is_empty());
+        assert_eq!(selected, script);
+    }
+}
+
+#[test]
+fn picker_requires_valid_arguments_and_terminal_stdin_and_stderr() {
+    let f = Fixture::new();
+    let usage = "bs: Usage: bs completion [<shell>] [--print]
+Specify bash, zsh, fish or powershell when running non-interactively.
+See bs help completion for details.\n";
+    let check_usage = |args: &[&str], redirect| {
+        let (stdout, stderr) = run_picker(&f, args, "", redirect, None, 1);
+
+        assert!(stdout.is_empty());
+        if matches!(redirect, "stderr" | "both") {
+            assert_eq!(stderr, usage);
+        } else {
+            assert_eq!(strip_color(&stderr).replace("\r\n", "\n"), usage);
+            assert!(stderr.contains("See \x1b[36mbs help completion\x1b[0m for details."));
+        }
+    };
+    for args in [&[][..], &["--print"]] {
+        for redirect in ["stdin", "stderr", "both"] {
+            check_usage(args, redirect);
+        }
+    }
+    for args in [
+        &["--no-interactive"][..],
+        &["--print", "--no-interactive"],
+        &["sh"],
+        &["bash", "fish"],
+        &["--print", "bash"],
+        &["--print", "--print"],
+        &["fish", "--print", "--print"],
+    ] {
+        check_usage(args, "");
+    }
+}
+
+#[test]
+fn completes_print_only_with_compatible_interactivity() {
+    let f = Fixture::new();
+
+    let replies = run_completion(
+        &f,
+        &f.root,
+        "
+        tab completion --pr
+        tab completion --no-interactive --pr
+        tab completion --no-interactive bash --pr
+        tab completion --print ''
+        tab completion bash --print --no-
+    ",
+    );
+
+    assert_eq!(
+        replies,
+        "[--print]\n[]\n[--print]\n[-q --quiet --no-color --no-pager]\n[--no-interactive --no-color --no-pager]\n"
+    );
+}
+
 fn assert_linked_install(rc: &Path, shell: &str, install: impl Fn() -> Output) {
     let link = rc.with_file_name("intermediate");
     let target = rc.with_file_name("actual config");
