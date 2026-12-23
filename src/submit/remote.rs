@@ -70,7 +70,9 @@ fn classify_publications(bytes: &[u8], repo: Option<&str>, names: [&str; 2]) -> 
 }
 
 fn is_oid(oid: &str) -> bool {
-    matches!(oid.len(), 40 | 64) && oid.bytes().all(|b| b.is_ascii_hexdigit())
+    matches!(oid.len(), 40 | 64)
+        && oid.bytes().all(|b| b.is_ascii_hexdigit())
+        && oid.bytes().any(|b| b != b'0')
 }
 
 pub(super) fn snapshot_pr(pr: &Value, base: Option<&str>) -> Value {
@@ -90,12 +92,13 @@ pub(super) fn snapshot_pr(pr: &Value, base: Option<&str>) -> Value {
 pub(super) struct Observations(HashMap<String, Value>);
 
 impl Observations {
-    pub(super) fn record_push(&mut self, head: &str) -> &mut Value {
+    pub(super) fn record_push(&mut self, head: &str, tip: &str) -> &mut Value {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default();
         let row = self.0.entry(format!("refs/heads/{head}")).or_default();
-        *row = json!({"observed_at": now.as_secs(), "head_sha": null, "pr": null});
+        *row =
+            json!({"observed_at": now.as_secs(), "pushed_sha": tip, "head_sha": null, "pr": null});
         row
     }
 
@@ -119,6 +122,7 @@ impl Observations {
     fn set_heads(&mut self, remote: &str, refs: &str) {
         let mut mappings = HashMap::new();
         let mut tips = HashMap::new();
+        let mut sources = HashMap::new();
         for line in refs.lines() {
             let fields = line.split('\t').collect::<Vec<_>>();
             let &[reference, oid, "", upstream, alias, source] = fields.as_slice() else {
@@ -126,11 +130,18 @@ impl Observations {
             };
             if reference.starts_with("refs/remotes/") && is_oid(oid) {
                 tips.insert(reference, oid);
-            } else if alias == remote && source == reference {
-                mappings.insert(reference, upstream);
+            } else if self.0.contains_key(reference) {
+                sources.insert(reference, oid);
+                if alias == remote && source == reference {
+                    mappings.insert(reference, upstream);
+                }
             }
         }
         for (reference, row) in &mut self.0 {
+            // Push uses a named source, which a hook may have moved since inspection.
+            if sources.get(reference.as_str()).copied() != row["pushed_sha"].as_str() {
+                row["pushed_sha"] = Value::Null;
+            }
             row["head_sha"] = json!(
                 mappings
                     .get(reference.as_str())
@@ -170,11 +181,12 @@ impl Observations {
                     continue;
                 };
                 let head = row["head_sha"].as_str().filter(|oid| is_oid(oid));
+                let pushed = row["pushed_sha"].as_str().filter(|oid| is_oid(oid));
                 let pr = snapshot_pr(&row["pr"], row["pr"]["base"].as_str());
                 self.0.insert(
                     reference.clone(),
                     json!({
-                        "observed_at": observed_at, "head_sha": head, "pr": pr
+                        "observed_at": observed_at, "head_sha": head, "pushed_sha": pushed, "pr": pr
                     }),
                 );
             }
@@ -243,11 +255,12 @@ mod tests {
     #[test]
     fn replaces_touched_rows_and_preserves_same_repository_history_only() {
         let mut old = Observations::default();
-        old.record_push("a")["pr"] = json!({"state":"open","number":2});
-        old.record_push("b")["pr"] = json!({"state":"open","number":3,"body":"secret"});
+        old.record_push("a", &"a".repeat(40))["pr"] = json!({"state":"open","number":2});
+        old.record_push("b", &"b".repeat(40))["pr"] =
+            json!({"state":"open","number":3,"body":"secret"});
         let bytes = old.merge(&[], "Team/Project", "fork").unwrap().to_string();
         let mut updates = Observations::default();
-        updates.record_push("a");
+        updates.record_push("a", &"c".repeat(40));
 
         let saved = updates
             .merge(bytes.as_bytes(), "team/project", "origin")
@@ -266,10 +279,40 @@ mod tests {
     }
 
     #[test]
+    fn preserves_only_valid_pushed_tips_for_the_same_repository_and_exact_ref() {
+        let tip = "a".repeat(40);
+        let previous = json!({"version":1, "repository":"github.com/Team/Project", "branches":{
+            "refs/heads/API":{"observed_at":1, "pushed_sha":tip, "head_sha":"b".repeat(40)},
+            "refs/heads/api":{"observed_at":2, "head_sha":tip},
+            "refs/heads/bad":{"observed_at":3, "pushed_sha":"0".repeat(40)}
+        }})
+        .to_string();
+        let merge = |repo| {
+            Observations::default()
+                .merge(previous.as_bytes(), repo, "origin")
+                .unwrap()
+        };
+
+        let same = merge("team/project");
+        let other = merge("other/project");
+
+        assert_eq!(same["branches"]["refs/heads/API"]["pushed_sha"], tip);
+        assert_eq!(
+            same["branches"]["refs/heads/api"]["pushed_sha"],
+            Value::Null
+        );
+        assert_eq!(
+            same["branches"]["refs/heads/bad"]["pushed_sha"],
+            Value::Null
+        );
+        assert_eq!(other["branches"], json!({}));
+    }
+
+    #[test]
     fn joins_only_matching_direct_tracking_refs_without_using_the_local_tip() {
         let mut updates = Observations::default();
         for head in ["a", "b", "c", "d", "e"] {
-            updates.record_push(head);
+            updates.record_push(head, &"a".repeat(40));
         }
         let refs = "refs/heads/a\tlocal\t\trefs/remotes/r/a\tr\trefs/heads/a\n\
                     refs/heads/b\tlocal\t\trefs/remotes/r/a\tother\trefs/heads/b\n\

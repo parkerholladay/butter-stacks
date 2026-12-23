@@ -111,6 +111,7 @@ fn snapshot_preview(f: &Fixture) -> Value {
         ".git/index",
         ".git/HEAD",
         ".git/butter-stacks",
+        ".git/butter-stacks-tips",
         ".git/butter-stacks-remote",
         ".git/butter-stacks-remote.lock",
         "../state",
@@ -197,6 +198,125 @@ fi
     f.path =
         std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&f.path))).unwrap();
     f
+}
+
+#[test]
+fn submit_repairs_only_selected_cutoffs_and_publishes_verified_tips() {
+    let f = setup_rewrite();
+    let metadata = f.root.join("repo/.git/butter-stacks");
+    let before = snapshot_preview(&f);
+    calls(&f);
+
+    let dry = run(&f, &["submit", "--dry-run"], true);
+    assert_eq!(snapshot_preview(&f), before);
+    assert_read_only(&calls(&f));
+    let applied = run(&f, &["submit"], true);
+
+    assert!(
+        dry.contains("Would repair cutoff for b") && !dry.contains("Would repair cutoff for c")
+    );
+    assert!(applied.contains("Repaired cutoff for b"));
+    assert!(!fs::read_to_string(metadata).unwrap().contains(&format!(
+        "refs/heads/c\trefs/heads/b\t{}",
+        git(&f, &["rev-parse", "b"])
+    )));
+    assert!(cache(&f)["branches"].get("refs/heads/c").is_none());
+    assert!(run(&f, &["submit", "--stack"], true).contains("Repaired cutoff for c"));
+    for branch in ["a", "b", "c"] {
+        let tip = git(&f, &["rev-parse", branch]);
+        assert_eq!(git(&f, &["--git-dir=../remote", "rev-parse", branch]), tip);
+        assert_eq!(
+            cache(&f)["branches"][format!("refs/heads/{branch}")]["pushed_sha"],
+            tip
+        );
+    }
+}
+
+fn setup_rewrite() -> Fixture {
+    let f = setup();
+    rewrite_stack(&f);
+    f
+}
+
+fn rewrite_stack(f: &Fixture) {
+    git(f, &["switch", "c"]);
+    fs::write(f.root.join("repo/fix"), "fixed").unwrap();
+    git(f, &["add", "fix"]);
+    git(f, &["commit", "--fixup=a"]);
+    git(
+        f,
+        &[
+            "-c",
+            "sequence.editor=true",
+            "rebase",
+            "-i",
+            "--autosquash",
+            "--update-refs",
+            "trunk",
+        ],
+    );
+    git(f, &["switch", "b"]);
+}
+
+#[test]
+fn submit_uses_sibling_proof_without_publishing_or_updating_that_sibling() {
+    let f = setup();
+    git(&f, &["switch", "-c", "arm"]);
+    git(&f, &["commit", "--allow-empty", "-m", "arm"]);
+    run(&f, &["track", "--parent", "b"], true);
+    rewrite_stack(&f);
+    git(&f, &["switch", "arm"]);
+    git(&f, &["merge", "--no-edit", "b"]);
+    let tip_row = || {
+        let tips: Value =
+            serde_json::from_slice(&fs::read(f.root.join("repo/.git/butter-stacks-tips")).unwrap())
+                .unwrap();
+        tips["refs/heads/c"].clone()
+    };
+    let before = tip_row();
+
+    let output = run(&f, &["submit", "--stack"], true);
+
+    assert!(output.contains("Repaired cutoff for b"));
+    assert!(!output.contains("Repaired cutoff for c"));
+    assert_eq!(tip_row(), before);
+    assert!(!git(&f, &["--git-dir=../remote", "show-ref"]).contains("refs/heads/c"));
+    assert!(run(&f, &["ls", "--long"], true).contains("Add c"));
+}
+
+#[test]
+fn submit_defers_repairs_until_pr_planning_and_reports_them_on_push_failure() {
+    let f = setup_rewrite();
+    let tips = f.root.join("repo/.git/butter-stacks-tips");
+    let saved = fs::read(&tips).unwrap();
+    fs::remove_file(&tips).unwrap();
+    let before = snapshot_preview(&f);
+
+    assert!(run(&f, &["submit"], false).contains("stale cutoff"));
+    assert_eq!(snapshot_preview(&f), before);
+    fs::write(tips, saved).unwrap();
+    let mut data = state(&f);
+    data["pull_errors"] = json!({"b":"transport"});
+    save(&f, &data);
+    let before = snapshot_preview(&f);
+    let error = run(&f, &["submit"], false);
+
+    assert!(!error.contains("stale cutoff"), "{error}");
+    assert_eq!(snapshot_preview(&f), before);
+    data["pull_errors"] = json!({});
+    save(&f, &data);
+    install_executable(
+        &f.root.join("repo/.git/hooks/pre-push"),
+        "#!/bin/sh\nexit 1\n",
+        0o700,
+    );
+    let error = run(&f, &["submit", "--quiet"], false);
+    assert!(
+        error.contains("Repaired cutoff for b") && error.contains("push of a stopped"),
+        "{error}"
+    );
+    assert!(!cache_path(&f).exists());
+    assert!(!run(&f, &["submit", "--dry-run"], true).contains("Would repair"));
 }
 
 #[test]
@@ -329,6 +449,10 @@ fn records_only_the_push_on_create_failure_then_recovers_without_a_fetch_mapping
     let branches = &cache(&f)["branches"];
     assert_eq!(branches.as_object().unwrap().len(), 1);
     assert_eq!(
+        branches["refs/heads/a"]["pushed_sha"],
+        git(&f, &["--git-dir=../remote", "rev-parse", "a"])
+    );
+    assert_eq!(
         branches["refs/heads/a"]["head_sha"],
         git(&f, &["rev-parse", "origin/a"])
     );
@@ -349,6 +473,33 @@ fn records_only_the_push_on_create_failure_then_recovers_without_a_fetch_mapping
     let row = &cache(&f)["branches"]["refs/heads/a"];
     assert_eq!(row["pr"]["number"], 1);
     assert_eq!(row["head_sha"], Value::Null);
+    assert_eq!(
+        row["pushed_sha"],
+        git(&f, &["--git-dir=../remote", "rev-parse", "a"])
+    );
+}
+
+#[test]
+fn omits_uncertain_pushed_tip_when_an_earlier_hook_moves_the_next_branch() {
+    let f = setup();
+    install_executable(
+        &f.root.join("repo/.git/hooks/pre-push"),
+        "#!/bin/sh\ngit update-ref refs/heads/b refs/heads/c\n",
+        0o700,
+    );
+
+    run(&f, &["submit"], true);
+
+    let branches = &cache(&f)["branches"];
+    assert_eq!(
+        branches["refs/heads/a"]["pushed_sha"],
+        git(&f, &["rev-parse", "a"])
+    );
+    assert_eq!(
+        branches["refs/heads/b"]["head_sha"],
+        git(&f, &["rev-parse", "c"])
+    );
+    assert_eq!(branches["refs/heads/b"]["pushed_sha"], Value::Null);
 }
 
 #[test]
@@ -1227,6 +1378,7 @@ fn uses_configured_upstream_and_rejects_unsafe_targets() {
 fn accepts_restack_but_rejects_external_updates_even_after_background_fetch() {
     let f = setup();
     run(&f, &["submit"], true);
+    let previous = cache(&f);
     git(&f, &["switch", "a"]);
     git(&f, &["commit", "--amend", "-m", "amended"]);
     git(&f, &["switch", "b"]);
@@ -1237,6 +1389,7 @@ fn accepts_restack_but_rejects_external_updates_even_after_background_fetch() {
     save(&f, &data);
 
     let preview = run(&f, &["submit", "--dry-run"], true);
+    assert_eq!(cache(&f), previous);
     let output = run(&f, &["submit"], true);
 
     assert_eq!(
@@ -1255,6 +1408,11 @@ fn accepts_restack_but_rejects_external_updates_even_after_background_fetch() {
         git(&f, &["rev-parse", "origin/b"])
     );
     let saved = cache(&f)["branches"]["refs/heads/b"].clone();
+    assert_ne!(
+        saved["pushed_sha"],
+        previous["branches"]["refs/heads/b"]["pushed_sha"]
+    );
+    assert_eq!(saved["pushed_sha"], git(&f, &["rev-parse", "b"]));
     assert_eq!(
         saved["head_sha"],
         git(&f, &["--git-dir=../remote", "rev-parse", "b"])
@@ -1268,6 +1426,8 @@ fn accepts_restack_but_rejects_external_updates_even_after_background_fetch() {
     for fetched in [false, true] {
         if fetched {
             git(&f, &["fetch", "origin"]);
+            assert_ne!(saved["pushed_sha"], git(&f, &["rev-parse", "origin/b"]));
+            assert_eq!(cache(&f)["branches"]["refs/heads/b"], saved);
             calls(&f);
         }
 

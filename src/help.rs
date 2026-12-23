@@ -77,10 +77,13 @@ Press Enter to accept the suggested parent or choose another.
   --parent <parent>  Name the immediate parent. Repeat toward trunk to
                      adopt a chain, or give one to correct a tracked link.
                      For adoption, omit to choose in a terminal.
-  --refresh          Repair stale cutoffs on the path to the branch and
-                     below it using saved parents. Do not use with --parent.
-  --dry-run          Preview parents and cutoffs without saving setup or
-                     tracking changes.",
+  --refresh          Save current local tips and repair stale cutoffs on
+                     the path to the branch and below it using saved parents.
+                     Do not use with --parent.
+  --dry-run          Preview parents, cutoffs and tip refreshes without saving.
+
+After a Git rewrite, inspect bs ls --long before using --refresh.
+On a healthy stack, refresh records tips without changing valid cutoffs.",
                 examples: "bs track api --parent main\n  bs track --refresh api --dry-run",
             },
             Command {
@@ -115,11 +118,11 @@ history to keep their relationships, or deliberately untrack leaves first.",
                 purpose: "List tracked stacks as a tree.",
                 details:
                     "The default view is compact. --long includes commit details for known ranges.
-Missing branches and stale cutoffs produce diagnostics and a nonzero exit.
+Both views use verified rebase cutoffs without changing tracking.
 
-Listing never changes tracking. Restore missing branches from verified Git
-history or, if no live descendants remain, preview cleanup with
-bs untrack --missing --dry-run.",
+Missing branches and unresolved stale cutoffs produce diagnostics and a
+nonzero exit. Restore missing branches from verified Git history or, if no
+live descendants remain, preview cleanup with bs untrack --missing --dry-run.",
                 examples: "bs ls\n  bs ls -l",
             },
             Command {
@@ -428,8 +431,12 @@ to the starting branch, keeping the new order and completed replays.",
 and its descendants. From trunk only, --stack is required and selects
 the whole stack rooted at that branch.
 
-  --dry-run  Show replay ranges and parents in order without rebasing
+  --dry-run  Show cutoff repairs, replay ranges and parents without rebasing
              or updating tracking. Conflicts cannot be predicted.
+
+After git rebase --update-refs, verified cutoff repairs are saved before
+replay. Success records missing local tips even on aligned branches.
+If verification fails, inspect bs ls --long before using bs track --refresh.
 
 If a rebase stops, resolve and stage conflicts, then run bs continue.",
                 examples: "bs restack --dry-run\n  bs restack --stack api",
@@ -441,6 +448,7 @@ If a rebase stops, resolve and stage conflicts, then run bs continue.",
                 purpose: "Update trunk and restack the selected stack.",
                 details: "Start clean. Fetch and fast-forward trunk, untrack landed branches
 and restack surviving layers, including sibling branches.
+Sync saves verified rebase cutoff repairs even when no replay is needed.
 
 When the entire stack lands, switch to trunk unless another worktree
 already has an up-to-date trunk checked out.
@@ -486,6 +494,7 @@ saved parent links or completed replays.",
             details: "By default, publish the path through the current tracked branch.
 Authenticate the GitHub CLI (gh) first. bs uses trunk's upstream.
 The remote defaults to origin and the base branch to trunk's local name.
+bs saves verified cutoff repairs for selected layers before pushing.
 Each push uses --set-upstream to set or replace the branch's upstream,
 even when up to date. Pushes and tracking changes survive later failures.
 

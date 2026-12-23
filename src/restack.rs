@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     fs,
     path::{Path, PathBuf},
 };
@@ -93,9 +93,11 @@ pub(super) fn start_with_options(
         .then(|| crate::create::CheckoutPreview::current(invocation.stderr()))
         .transpose()?;
     checkout::check_clean(view.as_ref())?;
-    let state = load()?;
+    let (common, path) = stack::get_state_paths()?;
+    let original_bytes = fs::read(&path).map_err(stack::read_error)?;
+    let mut state = stack::parse_state(&original_bytes)?;
     let original = current()?;
-    let inspection = stack::inspect_state(&state)?;
+    let mut inspection = stack::inspect_state(&state)?;
     let root = match (original == state.trunk, root) {
         (true, None) => {
             return Err(warning("on trunk select a stack")
@@ -114,36 +116,77 @@ pub(super) fn start_with_options(
             .next()
             .ok_or_else(stack::untracked_branch)?,
     };
-    if command == "sync" {
-        return sync::run(
-            &state,
-            &state.subtree(&root.child),
-            inspection,
-            &original,
-            dry_run,
-            invocation,
-        );
-    }
+    let is_sync = command == "sync";
     let scope = Scope {
         branch: &original,
         reparent: None,
         descendants_only: false,
         landed: None,
-        roots: (original == state.trunk)
+        roots: (is_sync || original == state.trunk)
             .then(|| root.child.clone())
             .into_iter()
             .collect(),
     };
+    let repairs = stack::native::RepairPlan::resolve(
+        &common,
+        &original_bytes,
+        &state,
+        &inspection,
+        &scope.edges(&state),
+    );
+    repairs.apply(&mut state, &mut inspection);
     let edges = scope.edges(&state);
+    if is_sync {
+        return sync::run(
+            &state, &edges, inspection, &scope, repairs, dry_run, invocation,
+        );
+    }
     let plan = plan_replay(&state, &edges, &inspection, History::Local, None)?;
+    if !repairs.witnesses.is_empty() {
+        // Inheriting a cutoff can invalidate the old side of a sibling's
+        // proof even when every shared branch stays at its current tip.
+        let selected: HashSet<_> = edges.iter().map(|edge| &edge.child).collect();
+        let threatened = repairs.witnesses.iter().filter_map(|witness| {
+            let path = state.path(witness);
+            let fork = path
+                .iter()
+                .position(|edge| !selected.contains(&edge.child))?;
+            let changes_boundary = path[..fork].iter().any(|edge| {
+                plan.rewrites.contains_key(&edge.child)
+                    || edge.cutoff != inspection.tips[&edge.parent].oid
+            });
+            changes_boundary.then_some((fork, path[fork]))
+        });
+        if let Some((_, edge)) = threatened.min_by_key(|(depth, edge)| (*depth, &edge.child)) {
+            return Err(preserve_boundary(edge));
+        }
+    }
+    // Replays, inherited boundaries and repairs already record their final tips.
+    let updates = stack::native::TipUpdates::plan(
+        &common,
+        &state,
+        &inspection,
+        edges.iter().copied().filter(|edge| {
+            !repairs.records_tip(edge)
+                && !plan.rewrites.contains_key(&edge.child)
+                && edge.cutoff == inspection.tips[&edge.parent].oid
+        }),
+        false,
+    )?;
+    repairs.persist(&state, &inspection, dry_run, invocation)?;
     if let Some(view) = view {
-        return plan.preview(
+        if !updates.is_empty() && common.join("butter-stacks.lock").exists() {
+            return Err(store::locked());
+        }
+        plan.preview(
             &edges,
             &inspection,
             History::Local,
             &view,
             invocation.stdout(),
-        );
+        )?;
+        updates.preview(invocation);
+        return Ok(());
     }
     execute_replay(
         state,
@@ -152,7 +195,8 @@ pub(super) fn start_with_options(
         inspection,
         false,
         invocation,
-    )
+    )?;
+    updates.backfill(&common, &path, invocation)
 }
 
 fn execute_replay(
@@ -354,21 +398,25 @@ fn plan_replay(
         if parent != &edge.cutoff
             && is_inherited(history, edge, parent, &inspection.tips[&edge.child].oid)?
         {
-            return Err(warning(format!(
-                "{} already includes commits from {}",
-                short(&edge.child),
-                short(&edge.parent)
-            ))
-            .text("; preserve its boundary by running ")
-            .command(format!(
-                "git switch {}",
-                nav::bash_quote(short(&edge.parent))
-            ))
-            .text(" then ")
-            .command("bs restack"));
+            return Err(preserve_boundary(edge));
         }
     }
     Ok(plan)
+}
+
+fn preserve_boundary(edge: &Edge) -> Diagnostic {
+    warning(format!(
+        "{} already includes commits from {}",
+        short(&edge.child),
+        short(&edge.parent)
+    ))
+    .text("; preserve its boundary by running ")
+    .command(format!(
+        "git switch {}",
+        nav::bash_quote(short(&edge.parent))
+    ))
+    .text(" then ")
+    .command("bs restack")
 }
 
 fn is_inherited(history: History<'_>, edge: &Edge, parent: &str, tip: &str) -> Result<bool> {
@@ -886,6 +934,7 @@ fn save_boundary(
             .detail(e),
         )
     })?;
+    stack::native::record_tips(&dir, state, [(edge.child.as_str(), tip)]);
     Ok(())
 }
 

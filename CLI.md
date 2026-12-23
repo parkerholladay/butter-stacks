@@ -19,7 +19,8 @@
   trunk is the **root** of a separate stack.
 - **Stack** means a root and all its descendants. It can fork: in the example
   below, `mobile` and `web` share a **parent**, `api`, but form separate arms.
-  A **tip** has no children.
+  A **stack tip** is a branch with no children. A **branch tip** is the commit
+  a branch points to.
 - **Layer** means the work a branch adds to its parent. A saved commit called
   the **cutoff** marks where that work starts, even if you later amend the
   parent. **Restacking** replays layers onto their updated parents.
@@ -246,8 +247,8 @@ switches branches or rewrites commits.
 | --- | --- | --- |
 | `<branch>` | Select the branch to adopt or repair | Current branch; name one if detached |
 | `--parent <parent>` | Name the immediate parent; repeat toward trunk when adopting a chain | Choose interactively; required for unattended adoption |
-| `--refresh` | Repair stale cutoffs using saved parents on the path to the branch and in its descendants | Off; cannot combine with `--parent` |
-| `--dry-run` | Show proposed parents and cutoffs, including repairs, without saving setup or tracking changes | Save changes |
+| `--refresh` | Record current local tips and repair stale cutoffs using saved parents on the path to the branch and in its descendants | Off; cannot combine with `--parent` |
+| `--dry-run` | Show proposed parents, cutoffs and tip refreshes without saving setup or tracking changes | Save changes |
 
 End an explicit chain at trunk or an already tracked branch. A non-trunk
 parent must be an ancestor of its child or point to the same commit. Trunk
@@ -260,9 +261,13 @@ bs track ui --parent web --parent api --parent main
 ```
 
 For an already tracked branch, use one `--parent` to correct its link to a
-tracked branch or trunk. After rewriting history outside Butter Stacks,
-inspect `bs ls --long` before refreshing stale cutoffs. Repair requires
-linear replacement ranges and doesn't change sibling arms.
+tracked branch or trunk. If `bs ls --long` reports stale cutoffs after a
+rewrite, inspect the history before using `bs track --refresh`. This explicit
+repair requires linear replacement ranges and doesn't change sibling arms.
+Valid cutoffs stay intact. Even on a healthy stack, `--refresh` saves
+missing or changed tips for [future rebase checks](#restack). If saving
+tips fails, completed cutoff updates stand. Fix the reported problem and
+repeat the refresh.
 
 ### `untrack`
 
@@ -305,11 +310,11 @@ After you amend a parent, only its direct children get new hints. Switch
 to a marked branch and run `bs restack --dry-run` to preview the stack.
 Sometimes only the saved cutoff needs updating, not the commits.
 
-Missing branches and stale cutoffs produce diagnostics on stderr and
-a nonzero exit. The graph omits entirely missing subtrees and marks missing
-ancestors of live branches with `×`. `--long` omits uncertain ranges. Resolve
-missing branches before refreshing stale cutoffs. Listing never repairs
-tracking automatically.
+After a [verified native rebase](#restack), both views use the new cutoffs
+without saving them. Missing branches and unresolved stale cutoffs produce
+diagnostics on stderr and a nonzero exit. The graph omits entirely missing
+subtrees and marks missing ancestors of live branches with `×`. `--long`
+omits uncertain ranges. Resolve missing branches before refreshing stale cutoffs.
 
 ### Branch information
 
@@ -641,12 +646,31 @@ Starting at the new root covers both arms even if another worktree has
 
 Rebase each selected branch onto its saved parent, bottom up, then return
 to the starting branch. This rewrites local history without fetching or
-pushing. Run from a fork to include all its arms.
+pushing. If you amend only the parent, the child's old cutoff stays valid,
+so only the child's own commits replay.
 
 | Option | Purpose | Default |
 | --- | --- | --- |
 | `--stack <root-branch>` | Select a whole stack from trunk | Required on trunk; elsewhere omit it to select the path through the current branch and all its descendants |
 | `--dry-run` | Show replay order, commit ranges, target parents and cutoff updates without changing the checkout or tracking | Apply the restack |
+
+**Native Git rewrites.** After `git rebase -i --autosquash --update-refs`,
+`bs restack` can repair stale cutoffs between tracked branches. It checks
+recorded branch tips, branch and HEAD reflogs, and linear history before
+and after the rewrite. It saves selected repairs together before replay
+and skips branches that already line up.
+
+**Forks.** Restack from the fork to include all arms. If moving a shared
+ancestor or updating its cutoff could prevent verification of another arm,
+`bs` stops before writing and asks you to restack from the fork.
+
+**Recorded tips.** A successful restack fills in missing branch tips in the
+selected scope even if nothing moves. Adding commits alone doesn't replace
+recorded tips. On older stacks, run `bs track --refresh` before rewriting
+to record current tips.
+
+**Recovery.** If `bs` can't verify the rewrite, inspect `bs ls --long`
+and preview repairs with `bs track --refresh --dry-run`.
 
 ### `continue`
 
@@ -669,12 +693,15 @@ or tracking changes made by `sync`. Save unrelated edits before aborting.
 
 To finish later, restack the unfinished branches. If `bs continue` can't
 resume a rebase, inspect `git status` and handle any outstanding Git
-operation first. Use `bs track --refresh` only for stale cutoffs.
+operation first. Refreshing tracking cannot resume an interrupted replay.
 
 ## Sync and submit
 
 Both commands use trunk's configured upstream. If unset, the remote defaults
 to `origin` and the branch name defaults to the local trunk name.
+Both recognize [verified native rebases](#restack). Previews show selected
+cutoff repairs without saving them. If verification fails, inspect
+`bs ls --long` before using `bs track --refresh`.
 
 ### `sync`
 
@@ -700,6 +727,10 @@ a merged PR targeting trunk, then, if absent, the same head across all bases
 including former parents. A single same-repository PR must match the exact
 local tip with its merge commit in fetched trunk. Ambiguous or unverifiable
 results stop sync.
+
+After landing and replay checks, sync saves verified cutoff repairs for
+the whole selected stack, even without a replay. When branches land, it
+saves surviving repairs together with the tracking changes below.
 
 - **All landed:** Switch to trunk before untracking the stack, even unattended.
   If another worktree holds an up-to-date trunk, remain on the current branch
@@ -740,6 +771,8 @@ Publishing additionally requires Git push access.
 
 **Publication order.** By default, `bs` announces initial checks, reports
 each layer's push and PR action, then announces comment updates.
+After planning PRs and before the first push, `bs` saves verified cutoff
+repairs only for selected layers. These repairs survive a failed push.
 
 1. **For each layer**, push with `--force-with-lease`, `--force-if-includes` and
    `--set-upstream` (`-u`). Each push sets or replaces the upstream with the

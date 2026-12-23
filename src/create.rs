@@ -1754,6 +1754,7 @@ fn record_child(state: &StackState, child_oid: &str, context: &CreateContext<'_>
         };
         publication_failure(progress.inspect("bs ls"))
     })?;
+    crate::stack::native::record_tips(context.common_dir, state, [(context.target_ref, child_oid)]);
     context.invocation.status(format_args!(
         "Created {} from {}.",
         context.target_ref.trim_start_matches("refs/heads/"),
