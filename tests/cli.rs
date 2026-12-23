@@ -1419,14 +1419,23 @@ fn nav_moves_use_saved_stack_identity_and_skip_occupied_intermediate_branches() 
 #[test]
 fn nav_help_lists_commands_without_git() {
     let fixture = Fixture::new();
+
     let help = fixture.run_butter_without_git(&fixture.root, &["help", "--all"]);
+    let up = fixture.run_butter_without_git(&fixture.root, &["help", "up"]);
+    let extra = fixture.run_butter_without_git(&fixture.root, &["up", "extra"]);
+
     assert!(help.status.success());
     let text = String::from_utf8_lossy(&help.stdout);
     for command in ["up", "down", "top", "bottom"] {
-        assert!(text.contains(command));
+        let prefix = format!("  bs {command} ");
+        assert!(
+            text.lines().any(|line| line.starts_with(&prefix)),
+            "{command}"
+        );
     }
-    assert!(text.contains("--stack <root-branch>"));
-    let extra = fixture.run_butter_without_git(&fixture.root, &["up", "extra"]);
+    assert!(!text.contains("--stack"));
+    assert!(up.status.success());
+    assert!(String::from_utf8_lossy(&up.stdout).contains("--stack <root-branch>"));
     assert!(!extra.status.success());
     assert!(String::from_utf8_lossy(&extra.stderr).contains("unknown command"));
 }

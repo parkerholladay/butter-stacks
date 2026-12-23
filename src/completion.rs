@@ -275,7 +275,7 @@ fn options_for_command(previous: &[String]) -> Option<Vec<&'static str>> {
         );
     if args.len() == 1
         && !can_add_branch_options
-        && help::render(previous).is_ok_and(|page| page.is_some())
+        && help::render(previous, crate::terminal::Color(false)).is_ok_and(|page| page.is_some())
     {
         return Some(vec![]);
     }

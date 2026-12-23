@@ -26,7 +26,7 @@ fn run(args: Vec<String>, invocation: &mut Invocation) -> CliResult<()> {
 }
 
 fn dispatch(args: &[String], invocation: &mut Invocation) -> CliResult<()> {
-    if let Some(page) = help::render(args)? {
+    if let Some(page) = help::render(args, invocation.stdout())? {
         println!("{page}");
         return Ok(());
     }
