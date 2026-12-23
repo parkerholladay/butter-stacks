@@ -167,16 +167,6 @@ impl Diagnostic {
     }
 }
 
-impl From<inquire::InquireError> for Diagnostic {
-    fn from(error: inquire::InquireError) -> Self {
-        match error {
-            inquire::InquireError::OperationCanceled
-            | inquire::InquireError::OperationInterrupted => warning(error.to_string()),
-            _ => failure(error.to_string()),
-        }
-    }
-}
-
 impl From<String> for Diagnostic {
     fn from(reason: String) -> Self {
         failure(reason)

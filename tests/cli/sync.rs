@@ -675,10 +675,15 @@ mod cleanup {
             .args([
                 "-c",
                 r#"
-import errno, os, pty, select, subprocess, sys, time
+import errno, fcntl, os, pty, select, struct, subprocess, sys, termios, time
 question, answer, change = sys.argv[1:4]
+cancel = answer.endswith(('\x1b', '\x03', '\x04'))
+stdout = os.dup(1)
 pid, fd = pty.fork()
 if not pid:
+    fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 120, 0, 0))
+    if cancel:
+        os.dup2(stdout, 1)
     os.execv(sys.argv[4], sys.argv[4:])
 seen = b''
 end = time.monotonic() + 15
@@ -701,7 +706,7 @@ while True:
             subprocess.run(['sh', '-ec', change], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         os.write(fd, answer.encode())
         question = ''
-sys.stdout.buffer.write(seen)
+(sys.stderr if cancel else sys.stdout).buffer.write(seen)
 sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
 "#,
                 QUESTION,
@@ -713,14 +718,24 @@ sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
             .args(args)
             .output()
             .unwrap();
-        assert!(output.stderr.is_empty(), "{output:?}");
+        let cancel = answer.ends_with(['\x1b', '\x03', '\x04']);
+        if cancel {
+            assert!(output.stdout.is_empty(), "{output:?}");
+        } else {
+            assert!(output.stderr.is_empty(), "{output:?}");
+        }
         assert_eq!(
             output.status.code(),
             Some(i32::from(!success)),
             "{output:?}"
         );
-        let text = String::from_utf8(output.stdout).unwrap().replace('\r', "");
-        assert!(text.matches(QUESTION).count() <= 1, "{text}");
+        let stream = if cancel { output.stderr } else { output.stdout };
+        let text = String::from_utf8(stream).unwrap().replace('\r', "");
+        // Inquire redraws the question on the same line for each keystroke.
+        assert!(
+            text.lines().filter(|line| line.contains(QUESTION)).count() <= 1,
+            "{text}"
+        );
         text
     }
 
@@ -742,7 +757,12 @@ sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
 
         assert!(plan.contains(list) && !plan.contains(QUESTION), "{plan}");
         assert_eq!(preview_output, plan);
-        assert!(output.contains(&format!("{list}{QUESTION}")), "{output}");
+        assert!(
+            output
+                .split_once(list)
+                .is_some_and(|(_, rest)| rest.contains(QUESTION)),
+            "{output}"
+        );
         assert_eq!(protected(), before);
         assert_eq!(remote(&f, &["show-ref"]), upstream);
         assert_eq!(oid(&f, "trunk"), remote(&f, &["rev-parse", "trunk"]));
@@ -778,7 +798,7 @@ sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
 
     #[test]
     fn preserves_synced_branches_without_explicit_consent() {
-        for answer in ["n\n", "\n", "\x04", ""] {
+        for answer in ["n\n", "\n", ""] {
             let f = setup();
             land(&f, "a");
             let tip = oid(&f, "a");
@@ -791,6 +811,26 @@ sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
             let output = terminal(&f, args, answer, "", true);
 
             assert_eq!(output.contains(QUESTION), !answer.is_empty(), "{output}");
+            assert_eq!(oid(&f, "a"), tip);
+            assert_survivors(&f);
+        }
+    }
+
+    #[test]
+    fn cancels_cleanup_without_undoing_sync_or_deleting_branches() {
+        for answer in ["\x04", "yes\x04", "y\x03", "yes\x1b"] {
+            let f = setup();
+            land(&f, "a");
+            let tip = oid(&f, "a");
+
+            let text = terminal(&f, &["-q"], answer, "", false);
+
+            assert!(text.contains("Sync completed"), "{text}");
+            assert_eq!(text.matches("✖ Cleanup cancelled").count(), 1, "{text}");
+            assert!(
+                !text.contains("<canceled>") && !text.contains("bs:"),
+                "{text}"
+            );
             assert_eq!(oid(&f, "a"), tip);
             assert_survivors(&f);
         }

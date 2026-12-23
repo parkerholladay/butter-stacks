@@ -141,11 +141,13 @@ pub(super) fn offer(
         println!("{review}Kept local branches: non-interactive sync.");
         return Ok(());
     }
-    eprint!("{review}Delete these local branches? [y/N] ");
-    let mut answer = String::new();
-    io::stdin()
-        .read_line(&mut answer)
-        .map_err(|error| failure("cannot read confirmation").detail(error))?;
+    eprint!("{review}");
+    let result = invocation
+        .text("Delete these local branches? [y/N]")
+        .prompt();
+    let answer = crate::terminal::handle_prompt(result, "Cleanup", |error| {
+        failure("cannot read confirmation").detail(error)
+    })?;
     if !confirms_deletion(&answer) {
         invocation.status("Kept local branches: deletion not confirmed.");
         return Ok(());

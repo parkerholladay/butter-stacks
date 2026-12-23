@@ -1,4 +1,4 @@
-use std::{env, fs, io, path::Path};
+use std::{env, fs, path::Path};
 
 use crate::{
     CliResult, Diagnostic, Invocation, failure,
@@ -36,15 +36,14 @@ pub(super) fn run(args: &[String], invocation: &mut Invocation) -> CliResult<()>
                 .text("; nothing changed; to confirm without prompting run ")
                 .command("bs uninstall --yes"));
         }
-        eprint!("Uninstall Butter Stacks? [y/N] ");
-        let mut answer = String::new();
-        io::stdin().read_line(&mut answer).map_err(|e| {
+        let result = invocation.text("Uninstall Butter Stacks? [y/N]").prompt();
+        let answer = crate::terminal::handle_prompt(result, "Uninstall", |e| {
             failure("cannot read confirmation")
                 .detail(e)
                 .text("; nothing changed; retry in a terminal")
         })?;
         if !is_affirmative(&answer) {
-            eprintln!("Uninstall cancelled; nothing changed.");
+            eprintln!("Uninstall declined; nothing changed.");
             return Ok(());
         }
     }

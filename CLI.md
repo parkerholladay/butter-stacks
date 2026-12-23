@@ -179,7 +179,7 @@ installs, use your original installation method instead.
 | `--yes` | Confirm removal without prompting. Required with `--no-interactive` or when stdin or stderr isn't a terminal. | Ask for confirmation (default: No) |
 | `-h`, `--help` | Show usage without uninstalling | Off |
 
-Run `bs uninstall` to review the plan. Press Enter to cancel or type `y`
+Run `bs uninstall` to review the plan. Press Enter to decline or type `y`
 or `yes` to proceed. For unattended removal, run `bs uninstall --yes`.
 The plan appears on stderr even with `--yes` or `--quiet`.
 
@@ -859,6 +859,7 @@ to trunk and restacks their descendants with them. It does not push.
 After a successful sync, review the count and names of local branches you can
 delete together. Only branches confirmed landed in this stack during this sync
 qualify, including verified squash merges. **The default is to keep them.**
+Cancelling cleanup keeps the branches and leaves the completed sync intact.
 Type `y` or `yes` to delete the listed branches. The review and prompt appear
 on stderr even with `--quiet`. With `--no-interactive` or if stdin or stderr
 isn't a terminal, `bs` keeps the branches without prompting.

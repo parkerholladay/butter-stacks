@@ -128,7 +128,10 @@ fn select_branch(invocation: &crate::Invocation) -> CliResult<Branch> {
         return Err(warning("no local branches are available to select"));
     }
     let branches: Vec<String> = branches.into_iter().map(str::to_owned).collect();
-    let branch = invocation.select("Select local trunk", branches).prompt()?;
+    let result = invocation.select("Select local trunk", branches).prompt();
+    let branch = crate::terminal::handle_prompt(result, "Initialization", |error| {
+        failure("could not select a trunk").detail(error)
+    })?;
     validate_branch(&branch)
 }
 

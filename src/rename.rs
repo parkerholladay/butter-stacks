@@ -3,7 +3,7 @@ use crate::{
     stack::{self, StackState},
     store,
     submit::{Publication, read_publications},
-    terminal::{Color, prompt_color},
+    terminal::{Color, handle_prompt},
     untrack, warning,
 };
 use std::{fs, path::Path};
@@ -44,15 +44,13 @@ fn prompt(old: &str, invocation: &Invocation) -> Result<String> {
             .text("; use ")
             .command("bs rename <new-name>"));
     }
-    inquire::Text::new("New branch name:")
+    let result = invocation
+        .text("New branch name:")
         .with_initial_value(old)
-        .with_render_config(prompt_color(invocation.stderr()).picker_config())
-        .prompt()
-        .map_err(|error| match error {
-            inquire::InquireError::OperationCanceled
-            | inquire::InquireError::OperationInterrupted => Diagnostic::cancelled("rename"),
-            _ => failure("could not prompt for a branch name").detail(error),
-        })
+        .prompt();
+    handle_prompt(result, "Rename", |error| {
+        failure("could not prompt for a branch name").detail(error)
+    })
 }
 
 fn short(reference: &str) -> &str {

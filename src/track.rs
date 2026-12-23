@@ -456,12 +456,15 @@ fn build_interactive_selection(
             )));
         }
         order_parent_choices(&mut choices, &child.oid, &state.trunk)?;
-        let selected = invocation
+        let result = invocation
             .select(
                 &format!("Select parent for {}", short_branch_name(&child.reference)),
                 choices,
             )
-            .prompt()?;
+            .prompt();
+        let selected = crate::terminal::handle_prompt(result, "Tracking", |error| {
+            failure("could not select a parent").detail(error)
+        })?;
         observed_tips.insert(selected.tip.reference.clone(), selected.tip.oid.clone());
         let is_anchor = selected.edge.parent == state.trunk
             || state

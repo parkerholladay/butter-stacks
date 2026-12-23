@@ -169,11 +169,12 @@ mod picker {
                 r#"
 import errno, fcntl, os, pty, select, struct, subprocess, sys, termios, time
 keys, change = sys.argv[1:3]
+stdout = os.dup(1)
 pid, fd = pty.fork()
 if not pid:
     rows, cols = int(os.environ['LINES']), int(os.environ['COLUMNS'])
     fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack('HHHH', rows, cols, 0, 0))
-    os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
+    os.dup2(stdout, 1)
     os.execv(sys.argv[3], sys.argv[3:])
 end = time.monotonic() + 10
 seen = b''
@@ -199,7 +200,7 @@ while True:
             subprocess.run(['git', *change.split()], check=True, stdout=subprocess.DEVNULL)
         os.write(fd, keys.encode())
         keys = ''
-sys.stdout.buffer.write(seen)
+sys.stderr.buffer.write(seen)
 sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
 "#,
                 keys,
@@ -209,12 +210,10 @@ sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
             .args(args)
             .output()
             .unwrap();
-        let text = String::from_utf8(out.stdout).unwrap();
-        assert!(
-            out.stderr.is_empty(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        let text = String::from_utf8(out.stderr).unwrap();
+        if !success && change.is_empty() {
+            assert!(out.stdout.is_empty(), "{text}");
+        }
         assert_eq!(out.status.code(), Some(i32::from(!success)), "{text}");
         assert!(text.contains("Choose a branch"), "{text}");
         text
