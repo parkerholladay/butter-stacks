@@ -87,6 +87,7 @@ fn rejects_ambiguous_or_invalid_arguments_before_running_git() {
     let f = Fixture::new();
     for args in [
         &["move", "-s"][..],
+        &["mv", "-s"],
         &["move", "--source", "--quiet"],
         &["move", "-s", "x", "--source", "y"],
         &["move", "a", "b"],
@@ -94,12 +95,12 @@ fn rejects_ambiguous_or_invalid_arguments_before_running_git() {
         &["move", "--stack", "a"],
         &["move", "--"],
         &["move", ""],
-        &["mv", "x"],
+        &["mvv", "x"],
     ] {
         let result = f.run_butter_without_git(&f.root, args);
 
         assert!(!result.status.success());
-        let expected = if args[0] == "mv" {
+        let expected = if args[0] == "mvv" {
             "unknown command"
         } else {
             "bs move"

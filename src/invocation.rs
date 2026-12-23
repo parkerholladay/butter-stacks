@@ -33,6 +33,12 @@ impl Invocation {
                 "--no-interactive" => (&mut self.no_interactive, "--no-interactive"),
                 "--no-pager" => (&mut self.no_pager, "--no-pager"),
                 _ => {
+                    if local.is_empty()
+                        && let Some(command) = crate::help::resolve_alias(&arg)
+                    {
+                        local.push(command.to_owned());
+                        continue;
+                    }
                     expects_value = matches!(
                         (local.first().map(String::as_str), arg.as_str()),
                         (Some("create"), "-m" | "-am" | "-um")
@@ -118,6 +124,33 @@ impl Invocation {
 #[cfg(test)]
 mod tests {
     use super::Invocation;
+
+    #[test]
+    fn resolves_only_exact_command_aliases_before_protecting_values() {
+        for (input, expected) in [
+            ("-q c sw -am --no-color", "create sw -am --no-color"),
+            ("-q m -ucm --no-color", "modify -ucm --no-color"),
+            ("-q tr --parent --no-color", "track --parent --no-color"),
+            (
+                "-q update --version --no-color",
+                "upgrade --version --no-color",
+            ),
+            ("-q mv -s co -- c", "move -s co -- c"),
+            ("-q -- sw", "-- sw"),
+            ("-q swi", "swi"),
+            ("-q SW", "SW"),
+            ("-q get", "get"),
+            ("-q g", "g"),
+        ] {
+            let mut invocation = Invocation::default();
+            let args = input.split_whitespace().map(String::from).collect();
+
+            let local = invocation.parse(args).unwrap();
+
+            assert_eq!(local.join(" "), expected);
+            assert!(invocation.quiet && !invocation.no_color);
+        }
+    }
 
     #[test]
     fn extracts_globals_anywhere_before_the_separator_and_preserves_local_order() {

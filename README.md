@@ -6,7 +6,8 @@ Butter Stacks helps you manage local branch stacks with regular Git.
 
 Repository commands require Git 2.39 or newer.
 
-Run `bs help` for a quick reference or `bs help --all` for the full command list.
+Run `bs help` for everyday commands and aliases like `bs sw` for `bs switch`.
+Use `bs help --all` for all commands or `bs help sw` for one command.
 See the [CLI reference](CLI.md) for examples and recovery steps, including
 [global options](CLI.md#global-options) for unattended use.
 
