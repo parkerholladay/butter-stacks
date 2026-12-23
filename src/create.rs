@@ -41,7 +41,8 @@ impl Options {
     }
 }
 
-struct IndexSnapshot {
+#[derive(PartialEq)]
+pub(super) struct IndexSnapshot {
     path: PathBuf,
     bytes: Option<Vec<u8>>,
     modified: Option<std::time::SystemTime>,
@@ -434,7 +435,7 @@ pub(super) fn ensure_no_other_operation(git_dir: &Path) -> CliResult<()> {
     Ok(())
 }
 
-fn snapshot_index() -> CliResult<IndexSnapshot> {
+pub(super) fn snapshot_index() -> CliResult<IndexSnapshot> {
     let git_dir = git_path(&["rev-parse", "--path-format=absolute", "--absolute-git-dir"])?;
     let path = git_dir.join("index");
     let reported_path = git_path(&["rev-parse", "--path-format=absolute", "--git-path", "index"])?;
@@ -729,7 +730,7 @@ pub(super) fn run_add(
 }
 
 pub(super) struct CheckoutPreview {
-    repo: crate::git::PreviewRepo,
+    pub(super) repo: crate::git::PreviewRepo,
     settings: Vec<String>,
 }
 
@@ -951,7 +952,7 @@ impl CheckoutPreview {
         String::from_utf8(self.paths(args)?).map_err(|e| e.to_string().into())
     }
 
-    fn stage_changes(&self, selection: StageSelection) -> CliResult<String> {
+    pub(super) fn stage_changes(&self, selection: StageSelection) -> CliResult<String> {
         // Git freshens matching objects even in alternates. Keep only private
         // copies of indexed objects available while writing trees and blobs.
         let objects = self.repo.dir().join("objects");

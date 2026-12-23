@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) const COMMANDS: [&str; 31] = [
+pub(super) const COMMANDS: [&str; 32] = [
     "init",
     "create",
     "track",
@@ -16,6 +16,7 @@ pub(super) const COMMANDS: [&str; 31] = [
     "top",
     "bottom",
     "modify",
+    "absorb",
     "pop",
     "delete",
     "fold",
@@ -42,6 +43,24 @@ fn get_help(fixture: &Fixture, args: &[&str]) -> String {
         "{args:?}: {output:?}"
     );
     String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn absorb_help_explains_selection_confirmation_and_fork_recovery() {
+    let f = Fixture::new();
+
+    let page = get_help(&f, &["absorb", "--help"]);
+
+    for text in [
+        "bs absorb [-a|--all | -u|--update] [-f|--force] [--dry-run]",
+        "lose signatures",
+        "git add -p",
+        "already staged",
+        "default: No",
+        "bs restack",
+    ] {
+        assert!(page.contains(text), "{text}: {page}");
+    }
 }
 
 #[test]

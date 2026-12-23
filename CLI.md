@@ -36,6 +36,7 @@ From `web`, these commands have different scopes:
 | `bs submit` | `api`, `web` |
 | `bs submit --stack` | `api`, `web`, `ui` |
 | `bs modify` | Commit on `web`, then replay `ui` |
+| `bs absorb` | Rewrite matching commits on `api` or `web` and replay affected descendants, including `mobile` if `api` changes |
 | `bs pop` | Refuse because `web` has a child; from `ui`, return to `web` with the layer staged |
 | `bs delete` | Delete `web` and replay `ui` onto `api`; add `--upstack` to delete `ui` too |
 | `bs fold` | Combine `web` and `api`, then restack both `ui` and `mobile` |
@@ -163,9 +164,10 @@ Record a local branch pointing to a commit as trunk without switching.
 Choose interactively or supply the name (required unattended). Repeating
 setup preserves tracking; `init` cannot replace trunk.
 
-### Staging for `create` and `modify`
+### Shared staging rules
 
-Choose at most one staging flag:
+For `create`, `modify` and `absorb`, choose at most one staging flag, even
+in a preview:
 
 | Selection | Effect |
 | --- | --- |
@@ -173,9 +175,10 @@ Choose at most one staging flag:
 | `-a`, `--all` | Stage all changes, including new non-ignored files |
 | `-u`, `--update` | Stage tracked changes, including deletions |
 
-In short clusters (`-am "Add API"`, `-um "Update API"`), put `m` last and
-pass the message separately. Both previews skip the editor and commit hooks,
-require no message and leave setup, branches, index and files unchanged.
+For `create` and `modify`, put `m` last in short clusters (`-am "Add API"`,
+`-um "Update API"`) and pass the message separately. Previews skip the
+editor and commit hooks, require no message and leave setup, branches,
+index and files unchanged.
 
 ### `create`
 
@@ -349,7 +352,7 @@ For **`fold`, `squash`, `move`, `reorder`, `restack` and `sync`**, finish Git
 operations, commit or stash tracked changes and move aside files that would
 be overwritten. Replay ranges must be linear. Previews show effective
 `cutoff..tip` ranges, not new commit IDs or guaranteed checkout/rebase success.
-`delete`, `fold` and `squash` also reject replacement refs and nonempty
+`absorb`, `delete`, `fold` and `squash` reject replacement refs and nonempty
 legacy graft files, even in previews.
 
 ### `modify`
@@ -372,7 +375,7 @@ the first one. You can't modify trunk.
 | `--no-verify` | Skip `pre-commit` and `commit-msg` for the amend or new commit, not descendant replay | Off |
 | `--dry-run` | Preview staging, commit and descendant replay without changing files, index, branches or tracking | Apply the changes |
 
-Use the [shared staging rules](#staging-for-create-and-modify) and at most
+Use the [shared staging rules](#shared-staging-rules) and at most
 one message option. `bs modify -cam "Add validation"` stages all changes
 and appends a commit. Previews can't predict conflicts.
 
@@ -381,6 +384,54 @@ branch with descendants it stops before replay rather than stashing your
 edits. Commit or stash them and preview `bs restack --dry-run` before
 running `bs restack`: it also includes the path to the current branch.
 For a rebase conflict, use `bs continue` or `bs abort` as described below.
+
+### `absorb`
+
+`bs absorb [-a|--all | -u|--update] [-f|--force] [--dry-run]`
+
+Match staged edits to the commits that last changed those lines on the
+current tracked branch or its tracked ancestors, never trunk. Replay
+affected descendants across forks. Rewritten commits retain authors and
+messages but lose signatures. No editor or commit hooks run.
+
+| Option | Purpose | Default |
+| --- | --- | --- |
+| `-f`, `--force` | Skip rewrite confirmation only; required for unattended writes | Ask before rewriting (default: No) |
+| `--dry-run` | Show staging, matches, skips and replay order without confirmation or writes | Apply the confirmed plan locally |
+
+**Prerequisites:** Finish Git operations, free affected branches in other
+worktrees and repair stale tracking. Replay ranges must be linear.
+If a branch on the current path lacks its non-trunk parent's latest
+commit, run `bs restack` first. An advance of trunk alone doesn't require it.
+
+**Staging:** Follow the [shared staging rules](#shared-staging-rules).
+Short flags combine (`-uf`). To select hunks, run `git add -p` first and
+keep the current index. To include new files, **even those already staged**,
+use `-a` or choose **Stage all changes**. They go into the current branch's
+last commit. If it has none of its own, `bs` refuses to amend its parent.
+In both preview and execution, `bs` stops if verifying staging would
+require an external clean filter or if a file/directory swap would displace
+an unmatched path.
+
+**Matching:** The same commit must have last changed every replaced or
+deleted line in a hunk, or both lines around an insertion (one at a file
+edge). `bs` skips ambiguous and trunk-only hunks, detected renames, mode
+changes and submodule changes. For existing files it skips symlinks,
+files marked `-diff` or assigned a named diff driver, and changes without
+text hunks (such as binary edits). Skipped staged edits stay staged;
+unstaged edits stay in your files. With no matches, nothing changes.
+
+**Recovery:** A replay failure on the path to the current branch stops
+before staging or moving branches. A conflict on another arm leaves the
+conflicting branch and its descendants in place. This includes paths
+changed on both sides that use a binary or custom merge driver.
+Successful rewrites stand; no rebase is paused. Save remaining edits,
+switch to the reported branch and run `bs restack`. It won't replay
+inherited commits twice.
+
+If updating local branches fails, check `git status` for completed staging
+and compare `git branch -vv` and `bs ls --long` with the reported tips
+before retrying.
 
 ### `pop`
 
