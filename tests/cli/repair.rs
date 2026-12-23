@@ -258,11 +258,7 @@ fn help_explains_refresh_without_git() {
     assert!(usage.contains("track --refresh [<branch>]"));
     assert!(global.status.success());
     let index = String::from_utf8_lossy(&global.stdout);
-    assert!(
-        index
-            .lines()
-            .any(|line| line.starts_with("  bs track [<branch>] "))
-    );
+    assert!(index.contains("\n  bs track  "));
     assert!(!index.contains("--parent"));
     assert!(!index.contains("--refresh"));
 }

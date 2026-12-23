@@ -1049,8 +1049,8 @@ fn help_and_version_work_without_git() {
     let help_text = String::from_utf8_lossy(&help.stdout);
     assert!(help_text.starts_with("Usage: bs <COMMAND>\n"));
     assert!(help_text.contains("ls"));
-    assert!(help_text.contains("init [<local-trunk>]"));
-    assert!(help_text.contains("track [<branch>]"));
+    assert!(help_text.contains("\n  bs init  "));
+    assert!(help_text.contains("\n  bs track  "));
     assert!(help_text.contains("--version"));
 
     let version = fixture.run_butter_without_git(&fixture.root, &["--version"]);
