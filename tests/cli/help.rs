@@ -215,6 +215,7 @@ fn distinguishes_the_quick_reference_from_the_full_index() {
     for flag in [
         "--no-interactive",
         "--no-color",
+        "--no-pager",
         "--quiet",
         "-V",
         "--version",
@@ -236,7 +237,13 @@ fn shows_the_same_topic_in_both_orders_without_setup() {
             matches!(command, "create" | "modify" | "squash" | "submit"),
             "{topic}"
         );
-        for flag in ["-q", "--quiet", "--no-interactive", "--no-color"] {
+        for flag in [
+            "-q",
+            "--quiet",
+            "--no-interactive",
+            "--no-color",
+            "--no-pager",
+        ] {
             assert!(topic.contains(flag), "{topic}");
         }
 

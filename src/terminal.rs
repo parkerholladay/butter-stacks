@@ -83,9 +83,21 @@ fn supports_color(stream: impl IsTerminal) -> bool {
 
 pub(crate) fn stderr_size() -> Option<(u16, u16)> {
     #[cfg(unix)]
+    return terminal_size(std::io::stderr());
+    #[cfg(not(unix))]
+    stdout_size()
+}
+
+#[cfg(unix)]
+fn terminal_size(stream: impl std::os::fd::AsFd) -> Option<(u16, u16)> {
+    let size = rustix::termios::tcgetwinsize(stream).ok()?;
+    Some((size.ws_col, size.ws_row))
+}
+
+pub(crate) fn stdout_size() -> Option<(u16, u16)> {
+    #[cfg(unix)]
     {
-        let size = rustix::termios::tcgetwinsize(std::io::stderr()).ok()?;
-        Some((size.ws_col, size.ws_row))
+        terminal_size(std::io::stdout())
     }
     #[cfg(windows)]
     {

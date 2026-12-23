@@ -60,7 +60,8 @@ its value or put flags after `--`. Command options follow the command.
 | Option | Purpose | Default |
 | --- | --- | --- |
 | `-q`, `--quiet` | Hide routine success and no-op messages, including navigation, installation, Git commit summaries and PR results | Show progress as it happens |
-| `--no-interactive` | Skip Butter Stacks prompts and the commit editor, even in a terminal | Prompt when needed if stdin and stderr are terminals |
+| `--no-interactive` | Skip Butter Stacks prompts, the commit editor and paging | Prompt when needed if stdin and stderr are terminals |
+| `--no-pager` | Print reports directly without changing prompts or colors | Page help, `ls` and `info` when they don't fit in an interactive terminal |
 | `--no-color` | Disable `bs` colors and bold text, including selection prompt colors, without disabling clickable PR links | Style help headings, listings, previews, PR results and diagnostics on supported terminals; use the prompt library's default colors |
 
 Quiet mode still shows prompts, warnings, recovery steps, help, version,
@@ -82,6 +83,27 @@ branch. Missing branches and an unknown PR head are marked in yellow.
 **Unattended** means `--no-interactive` or nonterminal stdin or stderr.
 Initialize explicitly, specify parents for new tracking and use direct
 destinations where navigation would prompt.
+
+### Paging
+
+Help, `bs ls` and `bs info` open in a pager when they don't fit in your
+terminal. `bs` prints directly with `--no-pager`, when unattended, when stdout
+is redirected or on unsupported terminals. Neither `--quiet` nor `--no-color`
+disables paging.
+
+**Configuration:** The first setting wins: `GIT_PAGER`, Git's global
+`core.pager` (not the repository's), then `PAGER`. Empty or whitespace-only
+values and `cat` disable paging. With none set, `bs` tries `less`,
+then `more` with plain text, then prints directly. For the pager only, `bs`
+sets `LESS=FRX` and `LV=-c` if unset.
+
+Use an executable on `PATH` or an absolute path (Windows: `.exe` or `.com`
+only). `PATH` lookup skips relative entries and the current directory.
+Quote spaces with single or double quotes. Arguments are literal; no shell runs.
+
+**Recovery:** If a configured pager can't start, `bs` warns and prints
+directly. If it fails later, rerun with `--no-pager`. Quitting early preserves
+diagnostics and exit status.
 
 ## Help and version
 

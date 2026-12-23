@@ -546,7 +546,8 @@ Open a new session after installation.
                 purpose: "Show the quick reference, a command page or the full index.",
                 details: "With no topic, bs help shows the same quick reference as bs.
 Use --all or all for the full index. For details on one command,
-put help, -h or --help before or after its name.",
+put help, -h or --help before or after its name.
+Long help pages open in your pager in an interactive terminal.",
                 examples: "bs help --all\n  bs help submit\n  bs submit -h",
             },
         ],
@@ -590,8 +591,9 @@ fn render_index(show_all: bool, color: Color) -> String {
         index.push_str(
             "
   -q, --quiet               Hide routine success output
-  --no-interactive          Skip prompts and the commit editor
+  --no-interactive          Skip prompts, the commit editor and paging
   --no-color                Disable colors and bold text
+  --no-pager                Print help, ls and info without paging
   -h, --help                Show help
   -V, --version             Print the installed version",
         );
@@ -624,7 +626,7 @@ fn render_topic(name: &str) -> CliResult<String> {
     }
     write!(
         page,
-        "\n\n{}\n\n{}\n\nGlobal options: -q, --quiet; --no-interactive; --no-color (see bs help --all).\n\nExamples:\n  {}",
+        "\n\n{}\n\n{}\n\nGlobal options (bs help --all):\n  -q, --quiet; --no-interactive; --no-color; --no-pager\n\nExamples:\n  {}",
         command.purpose, command.details, command.examples
     )
     .unwrap();

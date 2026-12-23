@@ -60,7 +60,7 @@ pub(super) fn list_stacks(style: ListStyle, invocation: &crate::Invocation) -> C
     let bytes = match fs::read(&state_path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            println!("No tracked stacks.");
+            crate::pager::write_report(invocation, "No tracked stacks.\n");
             return Ok(());
         }
         Err(error) => {
@@ -71,7 +71,7 @@ pub(super) fn list_stacks(style: ListStyle, invocation: &crate::Invocation) -> C
     let inventory = stack::inventory(&state).map_err(format_diagnostic)?;
     let stale = stack::find_stale(&state, &inventory.tips).map_err(format_diagnostic)?;
     if state.edges.is_empty() {
-        println!("No tracked stacks.");
+        crate::pager::write_report(invocation, "No tracked stacks.\n");
         return Ok(());
     }
 
@@ -96,7 +96,7 @@ pub(super) fn list_stacks(style: ListStyle, invocation: &crate::Invocation) -> C
         |edge, _| !stale.contains(&edge.child),
     );
     let mut stale_paths = Vec::new();
-    let mut lines = Vec::new();
+    let mut report = String::new();
     let color = invocation.stdout();
     for row in rows {
         let branch = row.branch;
@@ -108,7 +108,8 @@ pub(super) fn list_stacks(style: ListStyle, invocation: &crate::Invocation) -> C
         } else {
             get_short_branch_name(branch)
         };
-        lines.push(row.render(color, name, false));
+        report.push_str(&row.render(color, name, false));
+        report.push('\n');
         let Some(cutoff) = row.cutoff else { continue };
         if row.children == 0 {
             stale_paths.push(Vec::new());
@@ -128,7 +129,8 @@ pub(super) fn list_stacks(style: ListStyle, invocation: &crate::Invocation) -> C
                 let mut detail = row.render_prefix(color);
                 detail.push_str(&Segment::Lane(lane).render(color, &format!("│ {padding}")));
                 detail.push_str(&format_commit_detail(&oid, &subject));
-                lines.push(detail);
+                report.push_str(&detail);
+                report.push('\n');
             }
         }
     }
@@ -172,9 +174,7 @@ pub(super) fn list_stacks(style: ListStyle, invocation: &crate::Invocation) -> C
         }
     }
 
-    for line in lines {
-        println!("{line}");
-    }
+    crate::pager::write_report(invocation, &report);
     if let Some(warning) = warnings.into_iter().reduce(|a, b| a.text("\n").append(b)) {
         return Err(warning);
     }
