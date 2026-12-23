@@ -123,17 +123,18 @@ After `git rebase -i --autosquash --update-refs`, `bs restack` can
 
 ## Shell completion
 
-With `bs` on your `PATH`, run the command for your shell once:
+With `bs` on your `PATH`, run `bs completion` and choose Bash, Zsh, Fish or
+PowerShell. Start a new shell after installation.
+
+To specify a shell directly or manage your own configuration:
 
 ```sh
-bs completion bash  # ~/.bashrc
-bs completion zsh   # ${ZDOTDIR:-$HOME}/.zshrc
-bs completion fish  # ${XDG_CONFIG_HOME:-$HOME/.config}/fish/completions/bs.fish
-bs completion powershell  # PowerShell 7.3+: $PROFILE.CurrentUserAllHosts
+bs completion bash
+bs completion bash --print
 ```
 
-If you manage your own configuration, add `--print` to the command to print
-the script without installing it.
+See [Shell completion](CLI.md#shell-completion) for installation locations
+and requirements.
 
 ## License
 

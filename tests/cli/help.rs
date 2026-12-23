@@ -46,6 +46,27 @@ fn get_help(fixture: &Fixture, args: &[&str]) -> String {
 }
 
 #[test]
+fn completion_help_distinguishes_the_picker_from_unattended_use() {
+    let f = Fixture::new();
+
+    let page = get_help(&f, &["completion", "--help"]);
+    let index = get_help(&f, &["help", "--all"]);
+
+    assert!(index.contains("bs completion [<shell>]"));
+    for text in [
+        "bs completion [<shell>] [--print]",
+        "bash, zsh, fish or powershell",
+        "A shell is required with --no-interactive",
+        "stdin or stderr isn't a terminal",
+        "install a loader",
+        "without editing",
+        "bs completion bash --print",
+    ] {
+        assert!(page.contains(text), "{page}");
+    }
+}
+
+#[test]
 fn absorb_help_explains_selection_confirmation_and_fork_recovery() {
     let f = Fixture::new();
 
