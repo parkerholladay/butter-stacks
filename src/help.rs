@@ -272,6 +272,30 @@ uncertain, a warning shows how to recreate the branch before pruning.",
                 examples: "bs pop --dry-run\n  bs pop",
             },
             Command {
+                name: "delete",
+                summary: "Delete a local branch and restack its descendants",
+                arguments: &[
+                    "[<branch>] [--upstack] [-f|--force] [--dry-run]",
+                    "[--upstack] [-f|--force] [--dry-run] -- <branch>",
+                ],
+                purpose: "Delete a tracked local branch (default: current), never trunk.",
+                details: "Move its children to its parent and restack only its descendants.
+Return to the starting branch unless deleted, then to the target's parent.
+Remote branches and PRs stay unchanged.
+
+  --upstack    Delete all descendants too, across forks, without replay.
+  -f, --force  Allow loss of unmerged commits. Other safeguards still apply.
+  --dry-run    Preview checkout, tracking, deletion and replay without writes.
+
+Even in previews, each selected tip must equal its saved cutoff or be
+reachable from the target's surviving parent or local trunk unless forced.
+For conflicts, resolve and stage, then use bs continue. Use bs abort to
+cancel only the active rebase, not the deletion or new parent links.
+
+Use bs pop to keep a tip's work staged or bs untrack to keep the branch.",
+                examples: "bs delete --dry-run\n  bs delete api --upstack --force --dry-run\n  bs delete -- help",
+            },
+            Command {
                 name: "fold",
                 summary: "Join this branch to its parent, keeping commits",
                 arguments: &["[-k|--keep] [--dry-run]"],
@@ -407,8 +431,8 @@ From trunk only, --stack is required to select a stack root.
                 summary: "Resume a rebase after resolving conflicts",
                 arguments: &[],
                 purpose: "Resume a paused rebase after resolving conflicts.",
-                details: "For modify, fold, squash, move, reorder, restack or sync, stage the
-resolutions with git add first.",
+                details: "For modify, delete, fold, squash, move, reorder, restack or sync,
+stage the resolutions with git add first.",
                 examples: "git add api.rs\n  bs continue",
             },
             Command {
@@ -416,8 +440,8 @@ resolutions with git add first.",
                 summary: "Cancel only the current restack rebase",
                 arguments: &[],
                 purpose: "Cancel only the current restack rebase.",
-                details: "This does not undo a fold, a modify or squash commit, moved or
-reordered links, or completed replays.",
+                details: "This does not undo a deletion, a fold, a modify or squash commit,
+saved parent links or completed replays.",
                 examples: "bs abort",
             },
         ],
@@ -520,7 +544,7 @@ fn render_index(show_all: bool, color: Color) -> String {
             let hint = match command.name {
                 "init" => " [<local-trunk>]",
                 "create" => " <branch>",
-                "track" | "untrack" | "switch" => " [<branch>]",
+                "track" | "untrack" | "switch" | "delete" => " [<branch>]",
                 "rename" => " [<new-name>]",
                 "move" => " [<destination>]",
                 "completion" => " <shell>",
@@ -602,7 +626,7 @@ mod tests {
         super::render(args, super::Color(false))
     }
 
-    const TOPICS: [&str; 30] = [
+    const TOPICS: [&str; 31] = [
         "init",
         "create",
         "track",
@@ -619,6 +643,7 @@ mod tests {
         "bottom",
         "modify",
         "pop",
+        "delete",
         "fold",
         "squash",
         "rename",
@@ -772,6 +797,7 @@ mod tests {
                     | "modify"
                     | "fold"
                     | "pop"
+                    | "delete"
                     | "squash"
                     | "rename"
                     | "move"

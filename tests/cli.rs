@@ -16,6 +16,8 @@ use harness::{Terminal, expected_problem, install_executable, strip_color};
 mod completion;
 #[path = "cli/data.rs"]
 mod data;
+#[path = "cli/delete.rs"]
+mod delete;
 #[path = "cli/dry_run.rs"]
 mod dry_run;
 #[path = "cli/fold.rs"]
@@ -3966,6 +3968,7 @@ fn git_requirement_guards_repository_commands_but_not_help_or_invalid_requests()
         vec!["track"],
         vec!["track", "feature", "--parent", "trunk"],
         vec!["create", "feature"],
+        vec!["delete", "--dry-run"],
         vec!["up"],
         vec!["down"],
         vec!["top"],
@@ -3996,6 +3999,7 @@ fn git_requirement_guards_repository_commands_but_not_help_or_invalid_requests()
         (vec!["init", "trunk", "extra"], false),
         (vec!["create"], false),
         (vec!["create", "--invalid"], false),
+        (vec!["delete", "--stack"], false),
     ] {
         let output = fixture.run_butter_without_git(&fixture.root, &args);
         assert_eq!(output.status.success(), succeeds, "{args:?}");

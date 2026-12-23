@@ -37,6 +37,7 @@ From `web`, these commands have different scopes:
 | `bs submit --stack` | `api`, `web`, `ui` |
 | `bs modify` | Commit on `web`, then replay `ui` |
 | `bs pop` | Refuse because `web` has a child; from `ui`, return to `web` with the layer staged |
+| `bs delete` | Delete `web` and replay `ui` onto `api`; add `--upstack` to delete `ui` too |
 | `bs fold` | Combine `web` and `api`, then restack both `ui` and `mobile` |
 | `bs squash` | Replace `web`'s own commits with one, then replay only `ui` |
 | `bs move main` | Move `web` onto `main`, then replay `ui` onto `web` |
@@ -95,7 +96,7 @@ Both overviews use bold headings on supported terminals. Substitute `-h` or
 Only global options may accompany a topic request. Help and version need
 neither Git nor a checkout, never run the command and never prompt for setup.
 
-**Literal names.** `init`, `create`, `track`, `untrack`, `switch`, `rename`
+**Literal names.** `init`, `create`, `track`, `untrack`, `switch`, `delete`, `rename`
 and `move` accept `--` followed by one validated name. For example,
 `bs create help --no-interactive` shows help; `bs create --no-interactive -- help`
 creates the branch. Put preview flags first: `bs create --dry-run -- help`.
@@ -348,8 +349,8 @@ For **`fold`, `squash`, `move`, `reorder`, `restack` and `sync`**, finish Git
 operations, commit or stash tracked changes and move aside files that would
 be overwritten. Replay ranges must be linear. Previews show effective
 `cutoff..tip` ranges, not new commit IDs or guaranteed checkout/rebase success.
-`fold` and `squash` also reject replacement refs and nonempty legacy graft
-files, even in previews.
+`delete`, `fold` and `squash` also reject replacement refs and nonempty
+legacy graft files, even in previews.
 
 ### `modify`
 
@@ -402,6 +403,45 @@ warns even with `--quiet` and proceeds without prompting. Save the printed
 command and restore before pruning. On failure check `git status`,
 `git branch -vv` and `bs ls --long`: HEAD may already be on the parent
 with the leaf untracked but not deleted.
+
+### `delete`
+
+```text
+bs delete [<branch>] [--upstack] [-f|--force] [--dry-run]
+bs delete [--upstack] [-f|--force] [--dry-run] -- <branch>
+```
+
+Delete a tracked local branch without confirmation. Reparent its direct
+children to its parent and restack only its descendants, parent first.
+Trunk cannot be deleted.
+
+| Argument or option | Purpose | Default |
+| --- | --- | --- |
+| `<branch>` | Tracked branch to delete, from any attached local branch | Current branch |
+| `--upstack` | Delete all descendants across forks without replay | Preserve and restack descendants |
+| `-f`, `--force` | Allow loss of unmerged commits | Require local proof for every selected branch |
+| `--dry-run` | Preview checkout, tracking changes, deletions, replay ranges and final branch | Apply changes |
+
+**Safeguards.** Each selected tip must equal its saved cutoff or be reachable
+from the target's surviving parent or local trunk. A PR or a parent being
+deleted isn't proof. Previews enforce the same checks; use `--force --dry-run`
+to preview unproven deletions. Force bypasses only the merge requirement.
+
+Finish active Git operations first. Switching branches or replaying descendants
+requires a clean index and working tree for tracked files.
+
+**Result.** Return to the starting branch unless deleted, then to the target's
+parent. Branch configuration, remotes and PRs stay intact. Use `bs pop` to
+keep a tip's work staged or `bs untrack` to keep the local branch.
+
+**Recovery.** Tracking changes precede local branch deletion. If deletion
+fails, inspect `git branch -vv` and `bs ls --long` before repairing links.
+Restore a deleted branch before pruning with `git branch <name> <old-tip>`
+using the commit printed on deletion (unless `--quiet`). This doesn't
+restore tracking.
+
+`bs abort` preserves deletions, updated parent links and completed replays.
+Preview `bs restack --dry-run` from each unfinished arm before retrying.
 
 ### `fold`
 
@@ -539,7 +579,7 @@ pushing. Run from a fork to include all its arms.
 
 `bs continue`
 
-Resume a rebase paused by `modify`, `fold`, `squash`, `move`, `reorder`,
+Resume a rebase paused by `modify`, `delete`, `fold`, `squash`, `move`, `reorder`,
 `restack` or `sync`. Resolve conflicts and stage the resolutions first.
 Repeat for any further conflicts as `bs continue` works through the
 remaining layers.
@@ -548,8 +588,9 @@ remaining layers.
 
 `bs abort`
 
-Cancel **only the current rebase** and return to the starting branch.
-Completed layers stay restacked. This does not undo a fold, a commit made
+Cancel **only the current rebase** and return to the starting branch
+(the target's parent if `delete` removed it). Completed layers stay
+restacked. This does not undo a deletion or reparenting, a fold, a commit made
 by `modify` or `squash`, links saved by `move` or `reorder`, or trunk updates
 or tracking changes made by `sync`. Save unrelated edits before aborting.
 
@@ -681,3 +722,4 @@ Alongside commands and options, completion suggests branches by context:
 | `move` | Tracked sources; destinations exclude the source and its descendants |
 | `rename` | Current tracked name only, never trunk; `bs rename -- he` completes the literal name `help` |
 | `untrack` | Live tracked leaves available here; none after `--missing` |
+| `delete` | Live tracked branches available here, including parents but not trunk |

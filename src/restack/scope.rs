@@ -3,6 +3,7 @@ use super::{Edge, StackState, nav, short, stack::Inspection};
 #[derive(Clone, Copy)]
 pub(super) enum Reparent<'a> {
     Move,
+    Delete,
     Reorder { start: &'a str },
 }
 
@@ -11,7 +12,7 @@ pub(super) struct Scope<'a> {
     pub reparent: Option<Reparent<'a>>,
     pub landed: Option<&'a str>,
     pub descendants_only: bool,
-    // Sync can leave multiple roots.
+    // Sync and delete can leave multiple roots.
     pub roots: Vec<String>,
 }
 
@@ -30,11 +31,15 @@ impl<'a> Scope<'a> {
         matches!(self.reparent, Some(Reparent::Move))
     }
 
+    pub fn pins_return(&self) -> bool {
+        matches!(self.reparent, Some(Reparent::Move | Reparent::Delete))
+    }
+
     pub fn edges<'s>(&self, state: &'s StackState) -> Vec<&'s Edge> {
         if self.descendants_only {
             return state.subtree(self.branch).into_iter().skip(1).collect();
         }
-        if self.roots.is_empty() {
+        if self.roots.is_empty() && !matches!(self.reparent, Some(Reparent::Delete)) {
             return state.relative(self.branch);
         }
         self.roots
@@ -55,6 +60,24 @@ impl<'a> Scope<'a> {
                 .text("\n  ")
                 .command("bs restack")
                 .text("\nThis also checks and may restack ancestors.");
+        }
+        if matches!(self.reparent, Some(Reparent::Delete)) {
+            let mut advice =
+                advice.text("Deletion and new parents stay in place. Retry remaining arms:");
+            let path = state.path(&remaining[0].child);
+            for root in self
+                .roots
+                .iter()
+                .skip_while(|root| !path.iter().any(|e| e.child == **root))
+            {
+                let edge = state.edges.iter().find(|e| e.child == *root).unwrap();
+                advice = advice.text("\n  ").command(format!(
+                    "bs move --source {} {}",
+                    nav::bash_quote(short(root)),
+                    nav::bash_quote(short(&edge.parent))
+                ));
+            }
+            return advice;
         }
         if self.is_move() {
             let source = self.edges(state)[0];
@@ -95,6 +118,12 @@ impl<'a> Scope<'a> {
                 format!(
                     "move\t{}\t{}\t{}",
                     self.roots[0], self.branch, inspection.tips[self.branch].oid
+                )
+            } else if matches!(self.reparent, Some(Reparent::Delete)) {
+                format!(
+                    "delete\t{}\t{}",
+                    inspection.tips[self.branch].oid,
+                    self.roots.join("\t")
                 )
             } else if let Some(Reparent::Reorder { start }) = self.reparent {
                 format!("reorder\t{start}\t{}", self.roots[0])
@@ -160,7 +189,18 @@ impl<'a> Scope<'a> {
                 .is_empty()
                 .then(|| (Self::descendants(branch), index));
         }
-        let (reparent, selection) = if let Some(rest) = selection.strip_prefix("reorder\t") {
+        let (reparent, selection) = if let Some(rest) = selection.strip_prefix("delete\t") {
+            let (oid, roots) = rest.split_once('\t')?;
+            if !landed.is_empty()
+                || !branch.starts_with("refs/heads/")
+                || roots.is_empty()
+                || !matches!(oid.len(), 40 | 64)
+                || !oid.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                return None;
+            }
+            (Some(Reparent::Delete), roots)
+        } else if let Some(rest) = selection.strip_prefix("reorder\t") {
             let (start, root) = rest.split_once('\t')?;
             if !landed.is_empty()
                 || !start.starts_with("refs/heads/")
