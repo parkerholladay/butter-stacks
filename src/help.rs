@@ -3,7 +3,45 @@ use std::{fmt::Write, io::IsTerminal};
 use unicode_width::UnicodeWidthStr;
 
 pub(super) const ALIASES: [&str; 3] = ["help", "--help", "-h"];
-pub(super) const INDEX_TOPICS: [&str; 2] = ["--all", "all"];
+pub(super) const INDEX_TOPICS: [&str; 3] = ["--all", "-a", "all"];
+
+const COMMAND_ALIASES: &[(&str, &[&str])] = &[
+    ("create", &["c"]),
+    ("track", &["tr"]),
+    ("untrack", &["ut"]),
+    ("ls", &["l"]),
+    ("switch", &["sw", "co"]),
+    ("up", &["u"]),
+    ("down", &["d"]),
+    ("top", &["t"]),
+    ("bottom", &["b"]),
+    ("modify", &["m"]),
+    ("absorb", &["ab"]),
+    ("delete", &["dl"]),
+    ("fold", &["f"]),
+    ("squash", &["sq"]),
+    ("rename", &["rn"]),
+    ("move", &["mv"]),
+    ("reorder", &["ro"]),
+    ("restack", &["r"]),
+    ("sync", &["y"]),
+    ("continue", &["cn"]),
+    ("submit", &["s"]),
+    ("upgrade", &["update"]),
+];
+
+pub(super) fn resolve_alias(word: &str) -> Option<&'static str> {
+    COMMAND_ALIASES
+        .iter()
+        .find_map(|&(name, aliases)| aliases.contains(&word).then_some(name))
+}
+
+fn aliases_for(name: &str) -> &'static [&'static str] {
+    COMMAND_ALIASES
+        .iter()
+        .find_map(|&(command, aliases)| (command == name).then_some(aliases))
+        .unwrap_or_default()
+}
 
 const INTRO: &str = "Butter Stacks helps you review and land Git branches one layer at a time.";
 
@@ -556,11 +594,11 @@ Open a new session after installation.
             Command {
                 name: "help",
                 summary: "Read usage and examples for a command",
-                arguments: &["[<command>]", "--all", "all"],
+                arguments: &["[<command>]", "--all", "-a", "all"],
                 purpose: "Show the quick reference, a command page or the full index.",
                 details: "With no topic, bs help shows the same quick reference as bs.
-Use --all or all for the full index. For details on one command,
-put help, -h or --help before or after its name.
+Use --all, -a, or all for the full index. For details on one command,
+put help, -h or --help before or after its name or alias.
 Long help pages open in your pager in an interactive terminal.",
                 examples: "bs help --all\n  bs help submit\n  bs submit -h",
             },
@@ -574,6 +612,14 @@ fn commands() -> impl Iterator<Item = &'static Command> {
 
 pub(super) fn names() -> impl Iterator<Item = &'static str> {
     commands().map(|command| command.name)
+}
+
+pub(super) fn completion_names() -> impl Iterator<Item = &'static str> {
+    names().chain(
+        COMMAND_ALIASES
+            .iter()
+            .flat_map(|&(_, aliases)| aliases.iter().copied()),
+    )
 }
 
 fn write_wrapped(out: &mut String, text: &str, indent: usize, width: usize) {
@@ -621,7 +667,12 @@ fn render_index(show_all: bool, color: Color, columns: Option<u16>) -> String {
             if i == 0 {
                 write!(index, "\n\n{}", color.bold(heading)).unwrap();
             }
-            let label = format!("bs {}", command.name);
+            let mut label = format!("bs {}", command.name);
+            if command.name != "upgrade"
+                && let Some(alias) = aliases_for(command.name).first()
+            {
+                label = format!("{label:14}{alias}");
+            }
             write_row(&mut index, &label, command.summary, width);
         }
     }
@@ -655,6 +706,7 @@ fn render_index(show_all: bool, color: Color, columns: Option<u16>) -> String {
 }
 
 fn render_topic(name: &str) -> CliResult<String> {
+    let name = resolve_alias(name).unwrap_or(name);
     let command = commands()
         .find(|command| command.name == name)
         .ok_or_else(|| {
@@ -669,6 +721,11 @@ fn render_topic(name: &str) -> CliResult<String> {
         for arguments in rest {
             write!(page, "\n       bs {name} {arguments}").unwrap();
         }
+    }
+    match aliases_for(name) {
+        [] => {}
+        [alias] => write!(page, "\n\nAlias: {alias}").unwrap(),
+        aliases => write!(page, "\n\nAliases: {}", aliases.join(", ")).unwrap(),
     }
     write!(
         page,
@@ -697,7 +754,7 @@ pub(super) fn render(args: &[String], color: Color) -> CliResult<Option<String>>
         [prefix, topic] if is_help(prefix) => render_topic(topic)?,
         [command, suffix] if is_help(suffix) => render_topic(command)?,
         [prefix, ..] if is_help(prefix) => {
-            return Err(Diagnostic::usage("bs help [<command> | --all | all]"));
+            return Err(Diagnostic::usage("bs help [<command> | --all | -a | all]"));
         }
         _ => return Ok(None),
     };
@@ -962,7 +1019,7 @@ mod tests {
         assert!(index.contains("\nGlobal options\n"));
         for alias in ["help", "--help", "-h"] {
             assert_eq!(render(&[alias.into()]).unwrap().unwrap(), quick);
-            for topic in ["all", "--all"] {
+            for topic in ["all", "--all", "-a"] {
                 let page = render(&[alias.into(), topic.into()]).unwrap().unwrap();
 
                 assert_eq!(page, index, "{alias} {topic}");
@@ -1008,7 +1065,7 @@ mod tests {
 
             assert_eq!(
                 error.to_string(),
-                "Usage: bs help [<command> | --all | all]"
+                "Usage: bs help [<command> | --all | -a | all]"
             );
         }
     }

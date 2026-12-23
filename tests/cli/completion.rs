@@ -622,7 +622,7 @@ fn completes_commands_and_flags_without_a_repository() {
     assert_eq!(
         replies,
         concat!(
-            "[track trunk]\n[--check]\n[submit]\n[all]\n[--all]\n[help]\n[bash]\n[--print]\n[zsh]\n",
+            "[track trunk tr]\n[--check]\n[submit]\n[all]\n[--all]\n[help]\n[bash]\n[--print]\n[zsh]\n",
             "[--print]\n[powershell]\n[--print]\n[--refresh]\n[--long]\n[-l]\n[]\n",
             "[--dry-run]\n[]\n[-- help --help -h -q --quiet --no-interactive --no-color --no-pager]\n[--help]\n[]\n[]\n"
         )
@@ -692,7 +692,7 @@ fn completes_previews_only_in_valid_option_positions() {
 }
 
 #[test]
-fn completes_help_once_and_distinguishes_literal_branch_positions() {
+fn completes_help_and_aliases_once_and_distinguishes_literal_branch_positions() {
     let f = Fixture::new();
     let repo = f.root.join("repo");
     f.create_checkout(&repo);
@@ -704,16 +704,30 @@ fn completes_help_once_and_distinguishes_literal_branch_positions() {
         String::from_utf8(output.stdout).unwrap()
     };
 
+    let commands = candidates(&[""]);
+    for (alias, _) in super::help::COMMAND_ALIASES {
+        assert_eq!(
+            commands.lines().filter(|&line| line == alias).count(),
+            1,
+            "{alias}"
+        );
+    }
     for prefix in ["help", "--help", "-h"] {
         let topics = candidates(&[prefix, ""]);
-        for topic in super::help::COMMANDS.into_iter().chain(["all", "--all"]) {
+        for topic in super::help::COMMANDS
+            .into_iter()
+            .chain(super::help::COMMAND_ALIASES.map(|(alias, _)| alias))
+            .chain(["all", "--all", "-a"])
+        {
             assert_eq!(
                 topics.lines().filter(|&line| line == topic).count(),
                 1,
                 "{topics}"
             );
         }
-        let expected = super::help::COMMANDS.len() + if prefix == "help" { 9 } else { 7 };
+        let expected = super::help::COMMANDS.len()
+            + super::help::COMMAND_ALIASES.len()
+            + if prefix == "help" { 10 } else { 8 };
         assert_eq!(topics.lines().count(), expected);
     }
     assert_eq!(candidates(&["help"]), "help\n");
@@ -947,9 +961,9 @@ fn loads_powershell_profile_and_completes_literal_live_refs() {
         Tab 'bs sync --dry-run --stack b'
         Tab 'bs untrack b'
         Tab 'bs untrack --missing b'
-        Tab 'bs sw'
-        Tab 'bs switch --s'
-        Tab 'bs switch b'
+        Tab 'bs swi'
+        Tab 'bs sw --s'
+        Tab 'bs co b'
         Tab 'bs switch -- t'
         Tab 'bs switch --stack b'
         Tab 'bs switch trunk b'
@@ -1117,9 +1131,9 @@ fn loads_fish_completions_and_tracks_live_refs() {
         complete -C 'bs sync --dry-run --stack b'
         complete -C 'bs untrack b'
         complete -C 'bs untrack --missing b'
-        complete -C 'bs sw'
-        complete -C 'bs switch --s'
-        complete -C 'bs switch b'
+        complete -C 'bs swi'
+        complete -C 'bs sw --s'
+        complete -C 'bs co b'
         complete -C 'bs switch -- t'
         complete -C 'bs switch --stack b'
         complete -C 'bs switch trunk b'
@@ -1152,7 +1166,8 @@ fn loads_zsh_completions_and_tracks_live_refs() {
                'bs upgrade --version 1.2.3 --c' 'bs reorder --d' 'bs modify -cam --d' 'bs modify -cam fix --d' 'bs modify --edit --c'
                'bs absorb -u --f'
                'bs track --refresh --d' 'bs track --refresh --dry-run b' 'bs create api --d' 'bs restack --stack base --d' 'bs --quiet sync --dry-run --stack b'
-               'bs sw' 'bs switch --s' 'bs switch b' 'bs switch -- t' 'bs switch --stack b' 'bs switch trunk b'
+               'bs swi' 'bs switch --s' 'bs switch b' 'bs switch -- t' 'bs switch --stack b' 'bs switch trunk b'
+               'bs sw --s' 'bs co b'
                'bs move -s b' 'bs move --source base t'
                'bs untrack b' 'bs untrack --missing b' 'bs init feature/'
                'bs info --b' 'bs -q parent -b b' 'bs children --branch t' 'bs rename --f' 'bs rename -- b')
@@ -1191,7 +1206,7 @@ fn loads_zsh_completions_and_tracks_live_refs() {
     );
     assert_eq!(
         fs::read_to_string(fixture.home.join("replies")).unwrap(),
-        "bs --quiet\nbs -q ls --no-color\nbs ls --no-pager\nbs track\nbs help submit\nbs down --help\nbs ls --long\nbs init missing\nbs track feature/auth\nbs track b\nbs init literal/\\$name\nbs fold --dry-run --keep\nbs pop --dry-run\nbs squash -n --dry-run\nbs upgrade --version 1.2.3 --check\nbs reorder --dry-run\nbs modify -cam --d\nbs modify -cam fix --dry-run\nbs modify --edit --c\nbs absorb -u --force\nbs track --refresh --dry-run\nbs track --refresh --dry-run base\nbs create api --dry-run\nbs restack --stack base --dry-run\nbs --quiet sync --dry-run --stack base\nbs switch\nbs switch --stack\nbs switch base\nbs switch -- trunk\nbs switch --stack b\nbs switch trunk b\nbs move -s base\nbs move --source base trunk\nbs untrack base\nbs untrack --missing b\nbs init feature/login\nbs info --branch\nbs -q parent -b base\nbs children --branch trunk\nbs rename --force\nbs rename -- base\n"
+        "bs --quiet\nbs -q ls --no-color\nbs ls --no-pager\nbs track\nbs help submit\nbs down --help\nbs ls --long\nbs init missing\nbs track feature/auth\nbs track b\nbs init literal/\\$name\nbs fold --dry-run --keep\nbs pop --dry-run\nbs squash -n --dry-run\nbs upgrade --version 1.2.3 --check\nbs reorder --dry-run\nbs modify -cam --d\nbs modify -cam fix --dry-run\nbs modify --edit --c\nbs absorb -u --force\nbs track --refresh --dry-run\nbs track --refresh --dry-run base\nbs create api --dry-run\nbs restack --stack base --dry-run\nbs --quiet sync --dry-run --stack base\nbs switch\nbs switch --stack\nbs switch base\nbs switch -- trunk\nbs switch --stack b\nbs switch trunk b\nbs sw --stack\nbs co base\nbs move -s base\nbs move --source base trunk\nbs untrack base\nbs untrack --missing b\nbs init feature/login\nbs info --branch\nbs -q parent -b base\nbs children --branch trunk\nbs rename --force\nbs rename -- base\n"
     );
 }
 
@@ -1283,6 +1298,8 @@ fn completes_switch_only_for_live_tracked_branches_and_trunk() {
         &repo,
         "
         tab sw
+        tab sw --s
+        tab co c
         tab switch --s
         tab switch --t
         tab switch -t
@@ -1301,7 +1318,7 @@ fn completes_switch_only_for_live_tracked_branches_and_trunk() {
 
     assert_eq!(
         replies,
-        "[switch]\n[--stack]\n[--trunk]\n[-t]\n[-q --quiet --no-interactive --no-color --no-pager]\n[-q --quiet --no-interactive --no-color --no-pager]\n[child]\n[help]\n[child help parent trunk]\n[]\n[-q --quiet --no-interactive --no-color --no-pager]\n[-q --quiet --no-interactive --no-color --no-pager]\n[]\n[]\n"
+        "[switch sw]\n[--stack]\n[child]\n[--stack]\n[--trunk]\n[-t]\n[-q --quiet --no-interactive --no-color --no-pager]\n[-q --quiet --no-interactive --no-color --no-pager]\n[child]\n[help]\n[child help parent trunk]\n[]\n[-q --quiet --no-interactive --no-color --no-pager]\n[-q --quiet --no-interactive --no-color --no-pager]\n[]\n[]\n"
     );
     assert_eq!(get_navigation_snapshot(&f, &repo), before);
 }

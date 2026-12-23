@@ -111,7 +111,7 @@ diagnostics and exit status.
 | Invocation | Result |
 | --- | --- |
 | `bs`, `bs help`, `bs -h`, `bs --help` | Everyday commands grouped by workflow |
-| `bs help --all`, `bs help all` | Same layout, every public command and global options |
+| `bs help --all`, `bs help -a`, `bs help all` | Same layout, every public command and global options |
 | `bs help <command>`, `bs <command> help` | One command's full page, including `bs help --help` for help itself |
 | `bs -V`, `bs --version` | Installed version |
 
@@ -127,55 +127,35 @@ creates the branch. Put preview flags first: `bs create --dry-run -- help`.
 With additional command arguments (`bs track help --parent main`) or as an
 option value (`-m help`, `-b help`, `bs up --stack help`), `help` is already literal.
 
-## Upgrade
+### Command aliases
 
-`bs upgrade [--check] [--version <version>]`
+Aliases work wherever a command name is accepted, including help and shell
+completion. Branch names and option values stay literal.
 
-Update the running copy of Butter Stacks to the latest stable GitHub release.
-If your version is current or newer, nothing changes. Only `bs upgrade`
-checks for releases. It needs `curl` on `PATH`, not Git or a checkout.
-
-| Option | Purpose | Default |
-| --- | --- | --- |
-| `--check` | Show installed and target versions, even with `--quiet`. A successful lookup exits 0 without downloading the archive or changing files. | Install an available update |
-| `--version <version>` | Select an exact stable release (`X.Y.Z` or `vX.Y.Z`), **including a downgrade** | Latest stable, never downgrade |
-
-In-place updates require a matching `.bs-install` receipt from the
-[installer](README.md#installing). `bs` verifies the archive against
-`SHA256SUMS` and checks the new binary's version before replacement.
-For Cargo, Homebrew or manual installs, use your original installation
-method. You can still run `bs upgrade --check`.
-
-## Uninstall
-
-`bs uninstall [--yes]`
-
-Remove the running `bs` executable and its matching `.bs-install` receipt.
-No Git checkout or network access is needed. If `bs` can't verify the
-installation, it refuses to make changes. For Cargo, Homebrew or manual
-installs, use your original installation method instead.
-
-The plan appears on stderr even with `--quiet` or `--yes`. Confirm with `y`
-or `yes` (default **No**). `--yes` skips confirmation and is required unattended.
-
-Before removing the executable, `bs` cleans up these user settings:
-
-- Exact loader lines installed by [`bs completion`](#shell-completion) for
-  Bash, Zsh, Fish and PowerShell. Other copies can share these loaders.
-  Run `bs completion <shell>` with a remaining copy to restore completion.
-- Only literal entries for the **full executable path** that also appear in
-  the current `PATH`, in supported shell startup lines or the Windows user
-  `Path`. The installer adds a **directory**, so that entry stays. Review
-  it manually if you no longer need it. System `PATH` is never changed.
-
-Directories, other installations and Git data stay intact. If `bs` can't
-safely edit a profile or tell whether a line stands alone, it leaves the
-affected settings untouched. Follow the manual cleanup guidance on stderr.
-
-By default, `bs` reports completed steps on stdout as it goes. With `--quiet`,
-it reports them only on failure, on stderr. If removal stops partway through,
-check stderr for remaining paths and recovery steps. On Windows, you may
-need to delete a locked file after `bs` exits.
+| Command | Alias |
+| --- | --- |
+| `absorb` | `ab` |
+| `bottom` | `b` |
+| `continue` | `cn` |
+| `create` | `c` |
+| `delete` | `dl` |
+| `down` | `d` |
+| `fold` | `f` |
+| `ls` | `l` |
+| `modify` | `m` |
+| `move` | `mv` |
+| `rename` | `rn` |
+| `reorder` | `ro` |
+| `restack` | `r` |
+| `squash` | `sq` |
+| `submit` | `s` |
+| `switch` | `sw`, `co` |
+| `sync` | `y` |
+| `top` | `t` |
+| `track` | `tr` |
+| `untrack` | `ut` |
+| `up` | `u` |
+| `upgrade` | `update` |
 
 ## Set up and build a stack
 
@@ -841,3 +821,53 @@ Alongside commands and options, completion suggests branches by context:
 | `rename` | Current tracked name only, never trunk; `bs rename -- he` completes the literal name `help` |
 | `untrack` | Live tracked leaves available here; none after `--missing` |
 | `delete` | Live tracked branches available here, including parents but not trunk |
+
+## Upgrade
+
+`bs upgrade [--check] [--version <version>]`
+
+Update the running copy of Butter Stacks to the latest stable GitHub release.
+If your version is current or newer, nothing changes. Only `bs upgrade`
+checks for releases. It needs `curl` on `PATH`, not Git or a checkout.
+
+| Option | Purpose | Default |
+| --- | --- | --- |
+| `--check` | Show installed and target versions, even with `--quiet`. A successful lookup exits 0 without downloading the archive or changing files. | Install an available update |
+| `--version <version>` | Select an exact stable release (`X.Y.Z` or `vX.Y.Z`), **including a downgrade** | Latest stable, never downgrade |
+
+In-place updates require a matching `.bs-install` receipt from the
+[installer](README.md#installing). `bs` verifies the archive against
+`SHA256SUMS` and checks the new binary's version before replacement.
+For Cargo, Homebrew or manual installs, use your original installation
+method. You can still run `bs upgrade --check`.
+
+## Uninstall
+
+`bs uninstall [--yes]`
+
+Remove the running `bs` executable and its matching `.bs-install` receipt.
+No Git checkout or network access is needed. If `bs` can't verify the
+installation, it refuses to make changes. For Cargo, Homebrew or manual
+installs, use your original installation method instead.
+
+The plan appears on stderr even with `--quiet` or `--yes`. Confirm with `y`
+or `yes` (default **No**). `--yes` skips confirmation and is required unattended.
+
+Before removing the executable, `bs` cleans up these user settings:
+
+- Exact loader lines installed by [`bs completion`](#shell-completion) for
+  Bash, Zsh, Fish and PowerShell. Other copies can share these loaders.
+  Run `bs completion <shell>` with a remaining copy to restore completion.
+- Only literal entries for the **full executable path** that also appear in
+  the current `PATH`, in supported shell startup lines or the Windows user
+  `Path`. The installer adds a **directory**, so that entry stays. Review
+  it manually if you no longer need it. System `PATH` is never changed.
+
+Directories, other installations and Git data stay intact. If `bs` can't
+safely edit a profile or tell whether a line stands alone, it leaves the
+affected settings untouched. Follow the manual cleanup guidance on stderr.
+
+By default, `bs` reports completed steps on stdout as it goes. With `--quiet`,
+it reports them only on failure, on stderr. If removal stops partway through,
+check stderr for remaining paths and recovery steps. On Windows, you may
+need to delete a locked file after `bs` exits.

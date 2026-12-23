@@ -35,6 +35,93 @@ pub(super) const COMMANDS: [&str; 32] = [
     "help",
 ];
 const ALIASES: [&str; 3] = ["help", "--help", "-h"];
+pub(super) const COMMAND_ALIASES: [(&str, &str); 23] = [
+    ("c", "create"),
+    ("tr", "track"),
+    ("ut", "untrack"),
+    ("l", "ls"),
+    ("sw", "switch"),
+    ("co", "switch"),
+    ("u", "up"),
+    ("d", "down"),
+    ("t", "top"),
+    ("b", "bottom"),
+    ("m", "modify"),
+    ("ab", "absorb"),
+    ("dl", "delete"),
+    ("f", "fold"),
+    ("sq", "squash"),
+    ("rn", "rename"),
+    ("mv", "move"),
+    ("ro", "reorder"),
+    ("r", "restack"),
+    ("y", "sync"),
+    ("cn", "continue"),
+    ("s", "submit"),
+    ("update", "upgrade"),
+];
+
+#[test]
+fn shows_primary_aliases_in_indexes_and_all_spellings_on_canonical_pages() {
+    let f = Fixture::new();
+    let full = get_help(&f, &["help", "--all"]);
+    let quick = get_help(&f, &["help"]);
+
+    for (alias, command) in COMMAND_ALIASES {
+        let page = get_help(&f, &["help", command]);
+
+        assert_eq!(get_help(&f, &["-q", "help", alias]), page);
+        assert_eq!(get_help(&f, &[alias, "--help"]), page);
+        let label = match command {
+            "switch" => "Aliases: sw, co".to_owned(),
+            _ => format!("Alias: {alias}"),
+        };
+        assert!(page.lines().any(|line| line == label), "{command}");
+        for index in [&full, &quick] {
+            let row = index
+                .lines()
+                .find(|line| line.starts_with(&format!("  bs {command} ")));
+            if let Some(row) = row {
+                assert_eq!(
+                    row.split_whitespace().nth(2) == Some(alias),
+                    !matches!(alias, "co" | "update"),
+                    "{row}"
+                );
+            } else {
+                assert_eq!(index, &quick, "{command}");
+            }
+        }
+    }
+}
+
+#[test]
+fn executes_aliases_without_rewriting_branch_names_or_mutating_during_preview() {
+    let f = Fixture::new();
+    let repo = f.root.join("repo");
+    f.create_checkout(&repo);
+    let run = |args: &[&str]| {
+        let output = f.run_butter(&repo, args);
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    run(&["init", "trunk"]);
+
+    let before = run(&["ls"]);
+    let preview = run(&["c", "--dry-run", "--", "sw"]);
+
+    assert_eq!(preview, run(&["create", "--dry-run", "--", "sw"]));
+    assert_eq!(run(&["l"]), before);
+    run(&["-q", "c", "sw"]);
+    run(&["co", "trunk"]);
+    run(&["sw", "--", "sw"]);
+    assert_eq!(run(&["l"]), "◉ sw\n◯ trunk\n");
+    let error = f.run_butter(&repo, &["sw", "--bad"]);
+    assert!(!error.status.success());
+    assert_eq!(
+        error.stderr,
+        f.run_butter(&repo, &["switch", "--bad"]).stderr
+    );
+}
 
 fn get_help(fixture: &Fixture, args: &[&str]) -> String {
     let output = fixture.run_butter_without_git(&fixture.root, args);
@@ -146,7 +233,7 @@ fn distinguishes_the_quick_reference_from_the_full_index() {
 
     for alias in ALIASES {
         assert_eq!(get_help(&f, &[alias]), quick);
-        for all in ["all", "--all"] {
+        for all in ["all", "--all", "-a"] {
             assert_eq!(get_help(&f, &[alias, all]), full);
         }
     }

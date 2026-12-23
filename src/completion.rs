@@ -286,7 +286,7 @@ fn get_literal_branch_args(args: &[String]) -> Option<&[String]> {
 fn options_for_command(previous: &[String], is_noninteractive: bool) -> Option<Vec<&'static str>> {
     let Some((command, args)) = previous.split_first() else {
         return Some(
-            help::names()
+            help::completion_names()
                 .chain(["--help", "-h", "--version", "-V"])
                 .collect(),
         );
@@ -312,7 +312,7 @@ fn options_for_command(previous: &[String], is_noninteractive: bool) -> Option<V
         if !args.is_empty() {
             return None;
         }
-        let mut topics: Vec<_> = help::names().chain(help::INDEX_TOPICS).collect();
+        let mut topics: Vec<_> = help::completion_names().chain(help::INDEX_TOPICS).collect();
         if command == "help" {
             topics.extend(["-h", "--help"]);
         }
@@ -982,15 +982,20 @@ mod tests {
     #[test]
     fn distinguishes_command_and_help_topic_choices() {
         let topics = "init create track untrack ls trunk parent children info switch up down top bottom modify absorb pop delete fold squash rename move reorder restack sync continue abort submit upgrade uninstall completion help";
+        let aliases = "c tr ut l sw co u d t b m ab dl f sq rn mv ro r y cn s update";
         for (input, suffix) in [
             ("", "--help -h --version -V"),
-            ("help", "--all all -h --help"),
-            ("--help", "--all all"),
-            ("-h", "--all all"),
+            ("help", "--all -a all -h --help"),
+            ("--help", "--all -a all"),
+            ("-h", "--all -a all"),
         ] {
             let options = get_options(input).unwrap();
 
-            assert_eq!(options.join(" "), format!("{topics} {suffix}"), "{input}");
+            assert_eq!(
+                options.join(" "),
+                format!("{topics} {aliases} {suffix}"),
+                "{input}"
+            );
         }
         assert_eq!(get_options("trunk"), Some(vec!["help", "--help", "-h"]));
         assert_eq!(
