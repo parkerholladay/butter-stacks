@@ -21,7 +21,8 @@ if redirect:
 pid, fd = pty.fork()
 if not pid:
     tty.setraw(0)
-    fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack('HHHH', int(os.getenv('ROWS', '2')), 100, 0, 0))
+    cols = int(os.getenv('TEST_COLS', '100'))
+    fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack('HHHH', int(os.getenv('ROWS', '2')), cols, 0, 0))
     if redirect:
         os.dup2(saved, stream)
     if separate:
@@ -89,6 +90,37 @@ fn pages_overflowing_help() {
     );
     let report = fs::read_to_string(f.home.join("report")).unwrap();
     assert!(report.contains("Butter Stacks") && !report.contains('\x1b'));
+}
+
+#[test]
+fn pages_help_at_the_wrapped_row_count() {
+    let f = setup_pager();
+    let narrow = || {
+        let mut cmd = prepare_terminal(&f, &["help"]);
+        cmd.env("TEST_COLS", "40");
+        cmd
+    };
+
+    let direct = narrow().arg("--no-pager").output().unwrap();
+    let text = std::str::from_utf8(&direct.stdout).unwrap();
+    let rows = text.lines().count();
+    let fits = narrow()
+        .env("ROWS", (rows + 1).to_string())
+        .output()
+        .unwrap();
+    let paged = narrow().env("ROWS", rows.to_string()).output().unwrap();
+    let redirected = narrow().env("REDIRECT", "1").output().unwrap();
+
+    for out in [&direct, &fits, &paged, &redirected] {
+        assert!(out.status.success(), "{out:?}");
+    }
+    assert!(text.contains("  bs init\n    Set the local trunk"));
+    assert_eq!(fits.stdout, direct.stdout);
+    assert!(paged.stdout.is_empty());
+    assert_eq!(fs::read(f.home.join("report")).unwrap(), direct.stdout);
+    let plain = String::from_utf8(redirected.stdout).unwrap();
+    assert!(plain.lines().any(|line| line.len() > 40));
+    assert!(!plain.contains('\x1b'));
 }
 
 #[test]

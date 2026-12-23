@@ -1,12 +1,11 @@
 use crate::{CliResult, Diagnostic, terminal::Color, warning};
-use std::fmt::Write;
+use std::{fmt::Write, io::IsTerminal};
+use unicode_width::UnicodeWidthStr;
 
 pub(super) const ALIASES: [&str; 3] = ["help", "--help", "-h"];
 pub(super) const INDEX_TOPICS: [&str; 2] = ["--all", "all"];
 
-const INTRO: &str = "Usage: bs <COMMAND>
-
-Butter Stacks helps you review and land Git branches one layer at a time.";
+const INTRO: &str = "Butter Stacks helps you review and land Git branches one layer at a time.";
 
 const EVERYDAY: &[&str] = &[
     "init", "create", "track", "ls", "switch", "up", "down", "modify", "restack", "sync", "submit",
@@ -577,8 +576,43 @@ pub(super) fn names() -> impl Iterator<Item = &'static str> {
     commands().map(|command| command.name)
 }
 
-fn render_index(show_all: bool, color: Color) -> String {
-    let mut index = String::from(INTRO);
+fn write_wrapped(out: &mut String, text: &str, indent: usize, width: usize) {
+    let mut column = indent;
+    for word in text.split_whitespace() {
+        let cells = word.width();
+        if column > indent {
+            if column + 1 + cells > width {
+                write!(out, "\n{:indent$}", "").unwrap();
+                column = indent;
+            } else {
+                out.push(' ');
+                column += 1;
+            }
+        }
+        out.push_str(word);
+        column += cells;
+    }
+}
+
+fn write_row(out: &mut String, label: &str, description: &str, width: usize) {
+    const DESCRIPTION_COLUMN: usize = 21;
+    write!(out, "\n  {label}").unwrap();
+    let column = 2 + label.width();
+    let indent = if width < DESCRIPTION_COLUMN + 40 || column >= DESCRIPTION_COLUMN {
+        out.push_str("\n    ");
+        4
+    } else {
+        let gap = DESCRIPTION_COLUMN - column;
+        write!(out, "{:gap$}", "").unwrap();
+        DESCRIPTION_COLUMN
+    };
+    write_wrapped(out, description, indent, width);
+}
+
+fn render_index(show_all: bool, color: Color, columns: Option<u16>) -> String {
+    let width = usize::from(columns.filter(|&n| n > 0).unwrap_or(u16::MAX));
+    let mut index = String::from("Usage: bs <COMMAND>\n\n");
+    write_wrapped(&mut index, INTRO, 0, width);
     for (heading, group) in GROUPS {
         let visible = group
             .iter()
@@ -587,37 +621,35 @@ fn render_index(show_all: bool, color: Color) -> String {
             if i == 0 {
                 write!(index, "\n\n{}", color.bold(heading)).unwrap();
             }
-            let hint = match command.name {
-                "init" => " [<local-trunk>]",
-                "create" | "track" | "untrack" | "switch" | "delete" => " [<branch>]",
-                "rename" => " [<new-name>]",
-                "move" => " [<destination>]",
-                "completion" => " [<shell>]",
-                "help" => " <command>",
-                _ => "",
-            };
-            let usage = format!("bs {}{hint}", command.name);
-            write!(index, "\n  {usage:26}{}", command.summary).unwrap();
+            let label = format!("bs {}", command.name);
+            write_row(&mut index, &label, command.summary, width);
         }
     }
-    if show_all {
-        write!(index, "\n\n{}", color.bold("Global options")).unwrap();
-        index.push_str(
-            "
-  -q, --quiet               Hide routine success output
-  --no-interactive          Skip prompts, the commit editor and paging
-  --no-color                Disable colors and bold text
-  --no-pager                Print help, ls and info without paging
-  -h, --help                Show help
-  -V, --version             Print the installed version",
-        );
+    let footer: &[(&str, &str)] = if show_all {
+        &[
+            ("-q, --quiet", "Hide routine success output"),
+            (
+                "--no-interactive",
+                "Skip prompts, the commit editor and paging",
+            ),
+            ("--no-color", "Disable colors and bold text"),
+            ("--no-pager", "Print help, ls and info without paging"),
+            ("-h, --help", "Show help"),
+            ("-V, --version", "Print the installed version"),
+        ]
     } else {
-        write!(index, "\n\n{}", color.bold("Help")).unwrap();
-        index.push_str(
-            "
-  bs help --all             Browse all commands and global options
-  bs help <command>         Read usage and examples, e.g. bs help submit",
-        );
+        &[
+            ("bs help --all", "Browse all commands and global options"),
+            (
+                "bs help <command>",
+                "Read usage and examples, e.g. bs help submit",
+            ),
+        ]
+    };
+    let heading = if show_all { "Global options" } else { "Help" };
+    write!(index, "\n\n{}", color.bold(heading)).unwrap();
+    for (label, description) in footer {
+        write_row(&mut index, label, description, width);
     }
     index
 }
@@ -649,12 +681,18 @@ fn render_topic(name: &str) -> CliResult<String> {
 
 pub(super) fn render(args: &[String], color: Color) -> CliResult<Option<String>> {
     let is_help = |word: &String| ALIASES.contains(&word.as_str());
+    let index = |show_all| {
+        let columns = std::io::stdout()
+            .is_terminal()
+            .then(crate::terminal::stdout_size)
+            .flatten()
+            .map(|(columns, _)| columns);
+        render_index(show_all, color, columns)
+    };
     let page = match args {
-        [] => render_index(false, color),
-        [word] if is_help(word) => render_index(false, color),
-        [prefix, topic] if is_help(prefix) && INDEX_TOPICS.contains(&topic.as_str()) => {
-            render_index(true, color)
-        }
+        [] => index(false),
+        [word] if is_help(word) => index(false),
+        [prefix, topic] if is_help(prefix) && INDEX_TOPICS.contains(&topic.as_str()) => index(true),
         [command, suffix] if is_help(suffix) && command == "help" => render_topic(command)?,
         [prefix, topic] if is_help(prefix) => render_topic(topic)?,
         [command, suffix] if is_help(suffix) => render_topic(command)?,
@@ -884,6 +922,33 @@ mod tests {
                     assert_eq!(page.as_deref(), Some(expected.as_str()), "{words:?}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn wraps_indexes_without_losing_words_or_changing_the_description_column() {
+        for show_all in [false, true] {
+            let render = |width| super::render_index(show_all, super::Color(false), width);
+            let wide = render(None);
+
+            assert_eq!(wide, render(Some(0)));
+            assert_eq!(wide, render(Some(120)));
+            assert_eq!(wide, render(Some(80)));
+            for width in [1, 40, 60, 61] {
+                let page = render(Some(width));
+
+                assert!(page.split_whitespace().eq(wide.split_whitespace()));
+                if width >= 40 {
+                    assert!(page.lines().all(|line| line.len() <= usize::from(width)));
+                }
+            }
+            let page = render(Some(61));
+            let column = page
+                .lines()
+                .find_map(|line| line.find("Set the local trunk"))
+                .unwrap();
+            assert!(page.contains(&format!("repair its\n{:column$}tracking", "")));
+            assert!(render(Some(60)).contains("  bs init\n    Set the local trunk"));
         }
     }
 

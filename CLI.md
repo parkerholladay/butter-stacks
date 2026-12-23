@@ -90,7 +90,7 @@ destinations where navigation would prompt.
 Help, `bs ls` and `bs info` open in a pager when they don't fit in your
 terminal. `bs` prints directly with `--no-pager`, when unattended, when stdout
 is redirected or on unsupported terminals. Neither `--quiet` nor `--no-color`
-disables paging.
+disables paging. Redirected help overviews remain unwrapped.
 
 **Configuration:** The first setting wins: `GIT_PAGER`, Git's global
 `core.pager` (not the repository's), then `PAGER`. Empty or whitespace-only
@@ -115,8 +115,8 @@ diagnostics and exit status.
 | `bs help <command>`, `bs <command> help` | One command's full page, including `bs help --help` for help itself |
 | `bs -V`, `bs --version` | Installed version |
 
-Both overviews use bold headings on supported terminals. Substitute `-h` or
-`--help` for `help` before or after a command or before `all` or `--all`.
+Substitute `-h` or `--help` for `help` before or after a command or before
+`all` or `--all`.
 Only global options may accompany a topic request. Help and version need
 neither Git nor a checkout, never run the command and never prompt for setup.
 

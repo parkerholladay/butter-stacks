@@ -52,7 +52,7 @@ fn completion_help_distinguishes_the_picker_from_unattended_use() {
     let page = get_help(&f, &["completion", "--help"]);
     let index = get_help(&f, &["help", "--all"]);
 
-    assert!(index.contains("bs completion [<shell>]"));
+    assert!(index.contains("  bs completion  "));
     for text in [
         "bs completion [<shell>] [--print]",
         "bash, zsh, fish or powershell",
@@ -154,6 +154,7 @@ fn distinguishes_the_quick_reference_from_the_full_index() {
     assert!(quick.contains("global options"));
     assert!(full.contains("Global options"));
     for page in [&quick, &full] {
+        assert!(!page.contains("[<"));
         assert!(page.lines().all(|line| line.len() <= 80));
         assert!(!page.contains("\n\n\n"));
         for section in page.split("\n\n").skip(2) {
@@ -170,23 +171,9 @@ fn distinguishes_the_quick_reference_from_the_full_index() {
             .split_whitespace()
             .any(|word| matches!(word, "main" | "api"))
     );
-    for item in [
-        "bs init [<local-trunk>]",
-        "bs create [<branch>]",
-        "bs track [<branch>]",
-        "bs ls",
-        "bs switch [<branch>]",
-        "bs up",
-        "bs down",
-        "bs modify",
-        "bs restack",
-        "bs sync",
-        "bs submit",
-        "bs help --all",
-        "bs help <command>",
-    ] {
-        assert!(quick.contains(item), "{item}");
-    }
+    assert!(quick.contains("bs help --all"));
+    assert!(quick.contains("bs help <command>"));
+    assert!(!full.contains("bs help <command>"));
     for (topic, option) in [
         ("track", "--refresh"),
         ("rename", "--force"),
