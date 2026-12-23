@@ -434,7 +434,7 @@ pub(super) fn switch_with_confirmation(
     Err(switch_failure(message))
 }
 
-fn find_occupied_worktrees(reference: &str) -> Result<Option<Vec<std::path::PathBuf>>, String> {
+pub(super) fn find_occupied_worktrees(reference: &str) -> Result<Option<Vec<PathBuf>>, String> {
     let current = git::run_git_output(&["rev-parse", "--path-format=absolute", "--show-toplevel"])
         .ok()
         .filter(|output| output.status.success())

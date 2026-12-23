@@ -439,15 +439,19 @@ If a rebase stops, resolve and stage conflicts, then run bs continue.",
                 summary: "Update trunk and restack the selected stack",
                 arguments: &["[--stack <root-branch>] [--dry-run]"],
                 purpose: "Update trunk and restack the selected stack.",
-                details: "Start clean. Fetch and fast-forward trunk, then refresh its
-remote-tracking ref. Stop tracking confirmed landings. After a successful
-sync, review eligible local branches and delete them together (default: No).
-Keep them without a prompt when non-interactive. Never delete remote branches.
-If nothing landed and the root lacks current trunk, restack the whole
-stack, including siblings.
+                details: "Start clean. Fetch and fast-forward trunk, untrack landed branches
+and restack surviving layers, including sibling branches.
+
+When the entire stack lands, switch to trunk unless another worktree
+already has an up-to-date trunk checked out.
+
+After a successful sync, review eligible local branches for deletion
+(default: No). Non-interactive runs keep them. Remote branches are
+never deleted.
+
 From trunk only, --stack is required to select a stack root.
 
-  --dry-run  Fetch into temporary storage and preview trunk, tracking,
+  --dry-run  Fetch into temporary storage and preview trunk, checkout, tracking,
              replay and cleanup candidates without prompting or writing
              refs. Verification may require authenticated GitHub CLI reads.",
                 examples: "bs sync --dry-run\n  bs sync --stack api",
@@ -711,9 +715,10 @@ mod tests {
         let page = get_help("sync");
 
         for text in [
+            "switch to trunk",
             "eligible local branches",
             "default: No",
-            "non-interactive",
+            "Non-interactive",
             "cleanup candidates",
         ] {
             assert!(page.contains(text), "{page}");

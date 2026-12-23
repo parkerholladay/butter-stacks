@@ -9,6 +9,13 @@ use super::{
     nav, plan_replay, replay, restore, run_git, short, stack, store, validate_boundaries,
 };
 
+#[derive(Clone, Copy)]
+enum LandingCheckout<'a> {
+    Unchanged,
+    SwitchToTrunk,
+    KeepOccupied(&'a str),
+}
+
 pub(super) fn run(
     state: &StackState,
     chain: &[&Edge],
@@ -37,7 +44,8 @@ pub(super) fn run(
             upstream.base
         );
     }
-    if trunk.oid != fetched {
+    let needs_fast_forward = trunk.oid != fetched;
+    if needs_fast_forward {
         fast_forward(trunk, &fetched, original, history, invocation)?;
         if dry_run {
             println!(
@@ -65,6 +73,7 @@ pub(super) fn run(
         );
     } else {
         run_git(&["update-ref", "--no-deref", &tracking, &trunk.oid])?;
+        invocation.completed(format_args!("Refreshed {tracking} to {}", trunk.oid));
         selected.verify_selected(&inspection, state)?;
         invocation.status(format_args!(
             "{} is up to date with {}/{}",
@@ -143,6 +152,17 @@ pub(super) fn run(
         .filter(|edge| landed.contains(edge.child.as_str()) && edge.child != state.trunk)
         .map(|edge| &inspection.tips[&edge.child])
         .collect();
+    let destination = if survivors.is_empty() {
+        finish_checkout(
+            &inspection.tips[&state.trunk],
+            original,
+            needs_fast_forward,
+            history,
+            invocation,
+        )?
+    } else {
+        LandingCheckout::Unchanged
+    };
     if dry_run {
         for tip in &landed_tips {
             println!(
@@ -163,14 +183,16 @@ pub(super) fn run(
                 short(&state.trunk)
             );
         }
-        plan.preview(
-            &remaining,
-            &inspection,
-            history,
-            &crate::create::CheckoutPreview::current(invocation.stderr())?,
-            invocation.stdout(),
-        )?;
-        return cleanup::offer(&landed_tips, &dir, true, invocation);
+        if !survivors.is_empty() {
+            plan.preview(
+                &remaining,
+                &inspection,
+                history,
+                &crate::create::CheckoutPreview::current(invocation.stderr())?,
+                invocation.stdout(),
+            )?;
+        }
+        return cleanup::offer(&landed_tips, &dir, destination, true, invocation);
     }
     store::transact(
         &dir,
@@ -184,9 +206,104 @@ pub(super) fn run(
     for tip in &landed_tips {
         invocation.completed(format_args!("Untracked landed {}", short(&tip.reference)));
     }
-    replay(updated.clone(), &remaining, 0, &scope, None, invocation)?;
-    cleanup::offer(&landed_tips, &dir, false, invocation)
+    if !survivors.is_empty() {
+        replay(updated.clone(), &remaining, 0, &scope, None, invocation)?;
+    }
+    cleanup::offer(&landed_tips, &dir, destination, false, invocation)
         .map_err(|error| error.context("Sync completed; local cleanup stopped: "))
+}
+
+fn is_occupied_elsewhere(reference: &str, original: &str) -> Result<bool> {
+    let checkouts = crate::untrack::occupied_branches(false)?
+        .iter()
+        .filter(|branch| branch.as_slice() == reference.as_bytes())
+        .count();
+    Ok(checkouts > usize::from(reference == original))
+}
+
+fn describe_occupancy(reference: &str) -> crate::Diagnostic {
+    let message = warning(format!(
+        "{} is checked out in another worktree",
+        nav::escape_ref_name(reference)
+    ));
+    if let Ok(Some(paths)) = nav::find_occupied_worktrees(reference)
+        && let Some(path) = paths.first().and_then(|path| path.to_str())
+        && !path.chars().any(char::is_control)
+    {
+        return message.text(format!(" at {path}"));
+    }
+    message.inspect("git worktree list")
+}
+
+fn verify_checkout(expected: &str) -> Result<()> {
+    let actual = nav::read_current_branch().map_err(|error| error.inspect("git status"))?;
+    if actual != expected {
+        return Err(failure("checkout changed during sync")
+            .text(format!(
+                "; HEAD is attached to {}",
+                nav::escape_ref_name(&actual)
+            ))
+            .inspect("git status"));
+    }
+    Ok(())
+}
+
+fn finish_checkout<'a>(
+    trunk: &git::BranchTip,
+    original: &'a str,
+    needs_fast_forward: bool,
+    history: History<'_>,
+    invocation: &mut crate::Invocation,
+) -> Result<LandingCheckout<'a>> {
+    let dry_run = matches!(history, History::Preview(_));
+    if !dry_run {
+        verify_checkout(original)?;
+        checkout::require_clean()?;
+    }
+    if original == trunk.reference {
+        return Ok(LandingCheckout::Unchanged);
+    }
+    if !needs_fast_forward && is_occupied_elsewhere(&trunk.reference, original)? {
+        let reason = describe_occupancy(&trunk.reference);
+        let name = nav::escape_ref_name(original);
+        if dry_run {
+            println!(
+                "{} on {name}: {}",
+                invocation.stdout().bold("Would stay"),
+                reason.render(invocation.stdout())
+            );
+        } else {
+            eprintln!(
+                "{}",
+                reason
+                    .context(format!("Staying on {name}: "))
+                    .report(invocation.stderr())
+            );
+        }
+        return Ok(LandingCheckout::KeepOccupied(original));
+    }
+    nav::check_switch_name(&trunk.reference)?;
+    if dry_run {
+        if !needs_fast_forward {
+            let view = crate::create::CheckoutPreview::current(invocation.stderr())?;
+            checkout::protect_destination(Some(&view), history, &trunk.oid, None)?;
+        }
+        println!(
+            "{} to {}",
+            invocation.stdout().bold("Would switch"),
+            nav::escape_ref_name(&trunk.reference)
+        );
+    } else {
+        checkout::protect_destination(None, history, &trunk.oid, None)?;
+        nav::switch_with_confirmation(&trunk.reference, invocation, || {
+            verify_checkout(&trunk.reference)
+        })?;
+        if invocation.quiet {
+            invocation.remember_switch(nav::escape_ref_name(&trunk.reference));
+        }
+        checkout::require_clean()?;
+    }
+    Ok(LandingCheckout::SwitchToTrunk)
 }
 
 fn validate_saved_ranges(
@@ -243,14 +360,21 @@ fn fast_forward(
         return Err(warning("cannot fast-forward trunk")
             .text("; reconcile local commits with upstream and retry"));
     }
-    let view = matches!(history, History::Preview(_))
+    let dry_run = matches!(history, History::Preview(_));
+    let view = dry_run
         .then(|| crate::create::CheckoutPreview::current(invocation.stderr()))
         .transpose()?;
     checkout::protect_destination(view.as_ref(), history, fetched, None)?;
     if original != trunk.reference {
         checkout::protect_destination(view.as_ref(), History::Local, &trunk.oid, None)?;
     }
-    if matches!(history, History::Preview(_)) {
+    // A live switch enforces occupancy itself. Check explicitly when there is no switch.
+    if (dry_run || original == trunk.reference)
+        && is_occupied_elsewhere(&trunk.reference, original)?
+    {
+        return Err(describe_occupancy(&trunk.reference).text("; free it before fast-forwarding"));
+    }
+    if dry_run {
         return Ok(());
     }
     if original != trunk.reference {

@@ -1,6 +1,6 @@
 use std::{collections::HashMap, fs, io, path::Path};
 
-use super::{Result, git, short};
+use super::{LandingCheckout, Result, git, short};
 use crate::{Invocation, failure, git::BranchTip, untrack::occupied_branches, warning};
 
 enum LocalRef {
@@ -74,13 +74,18 @@ fn delete(tip: &BranchTip, common: &Path, occupied: &[Vec<u8>]) -> Result<()> {
 fn candidates<'a>(
     tips: &[&'a BranchTip],
     common: &Path,
+    destination: LandingCheckout<'_>,
     dry_run: bool,
     invocation: &Invocation,
 ) -> Result<Vec<&'a BranchTip>> {
-    let occupied = occupied_branches(false)?;
+    let occupied =
+        occupied_branches(dry_run && matches!(destination, LandingCheckout::SwitchToTrunk))?;
     let refs = inspect_refs(tips)?;
     let mut eligible = Vec::new();
     for &tip in tips {
+        if matches!(destination, LandingCheckout::KeepOccupied(name) if name == tip.reference) {
+            continue;
+        }
         match check_candidate(tip, common, &occupied, &refs) {
             Ok(()) => eligible.push(tip),
             Err(error) => {
@@ -113,6 +118,7 @@ fn confirms_deletion(answer: &str) -> bool {
 pub(super) fn offer(
     tips: &[&BranchTip],
     common: &Path,
+    destination: LandingCheckout<'_>,
     dry_run: bool,
     invocation: &Invocation,
 ) -> Result<()> {
@@ -120,7 +126,7 @@ pub(super) fn offer(
     if !interactive && !dry_run && invocation.quiet {
         return Ok(());
     }
-    let eligible = candidates(tips, common, dry_run, invocation)?;
+    let eligible = candidates(tips, common, destination, dry_run, invocation)?;
     if eligible.is_empty() {
         return Ok(());
     }

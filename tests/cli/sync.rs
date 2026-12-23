@@ -651,7 +651,8 @@ fn untracks_multiple_or_all_landed_layers_without_deletion() {
 
         bs(&f, &["sync"]);
 
-        assert_eq!(git(&f, &["branch", "--show-current"]), "b");
+        let expected = if branch == "c" { "trunk" } else { "b" };
+        assert_eq!(git(&f, &["branch", "--show-current"]), expected);
         assert_eq!(oid(&f, branch), landed);
         assert!(!rows(&f).contains("refs/heads/a\t"));
         assert!(!rows(&f).contains("refs/heads/b\t"));
@@ -659,6 +660,97 @@ fn untracks_multiple_or_all_landed_layers_without_deletion() {
             assert_eq!(oid(&f, "c^"), oid(&f, "trunk"));
         } else {
             assert!(!rows(&f).contains("refs/heads/c\t"));
+        }
+    }
+}
+
+fn setup_landed() -> Fixture {
+    let f = setup_single_child();
+    land(&f, "c");
+    git(&f, &["fetch", "origin", "trunk:trunk"]);
+    f
+}
+
+#[cfg(unix)]
+#[test]
+fn untracks_from_trunk_without_an_extra_checkout() {
+    let f = setup_landed();
+    git(&f, &["switch", "trunk"]);
+    super::install_executable(
+        &f.root.join("repo/.git/hooks/post-checkout"),
+        "#!/bin/sh\nexit 1\n",
+        0o755,
+    );
+
+    let plan = preview(&f, &["sync", "--stack", "c", "--dry-run"], true);
+    let output = bs(&f, &["sync", "--stack", "c"]);
+
+    assert!(!plan.contains("Would switch"), "{plan}");
+    assert!(!output.contains("switched to"), "{output}");
+    assert_eq!(git(&f, &["branch", "--show-current"]), "trunk");
+    assert!(!rows(&f).contains("refs/heads/c\t"));
+}
+
+#[test]
+fn protects_local_files_before_switching_to_current_trunk() {
+    for ignored in [false, true] {
+        let f = setup_landed();
+        fs::write(f.root.join("upstream/new"), "upstream").unwrap();
+        remote(&f, &["add", "new"]);
+        remote(&f, &["commit", "-m", "new"]);
+        git(&f, &["fetch", "origin", "trunk:trunk"]);
+        if ignored {
+            fs::write(f.root.join("repo/.git/info/exclude"), "new\n").unwrap();
+        }
+        let file = f.root.join("repo/new");
+        fs::write(&file, "mine").unwrap();
+        let before = rows(&f);
+
+        assert!(preview(&f, &["sync", "--dry-run"], false).contains("new"));
+        assert_eq!(fs::read(&file).unwrap(), b"mine");
+        assert!(reject(&f, &["sync"]).contains("new"));
+
+        assert_eq!(fs::read(file).unwrap(), b"mine");
+        assert_eq!(rows(&f), before);
+        assert_eq!(git(&f, &["branch", "--show-current"]), "c");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn verifies_final_checkout_before_untracking_and_reports_quiet_progress() {
+    for (hook, expected, problem) in [
+        (
+            "git symbolic-ref HEAD refs/heads/c",
+            "c",
+            "HEAD is attached to c",
+        ),
+        ("git branch -f c trunk", "trunk", "branch changed: c"),
+        ("echo mine >> c", "trunk", "tracked changes"),
+        ("touch .git/butter-stacks.lock", "trunk", "lock"),
+    ] {
+        let f = setup_landed();
+        let before = rows(&f);
+        super::install_executable(
+            &f.root.join("repo/.git/hooks/post-checkout"),
+            &format!("#!/bin/sh\n{hook}\n"),
+            0o755,
+        );
+
+        let error = reject(&f, &["sync", "-q"]);
+
+        assert!(error.contains(problem), "{error}");
+        assert!(error.contains("refs/remotes/origin/trunk"), "{error}");
+        assert_eq!(
+            error.contains("switched to trunk"),
+            expected == "trunk",
+            "{error}"
+        );
+        assert!(!error.contains("Untracked landed"), "{error}");
+        assert_eq!(git(&f, &["branch", "--show-current"]), expected);
+        assert_eq!(rows(&f), before);
+        if hook.starts_with("git branch") {
+            assert_eq!(oid(&f, "c"), oid(&f, "trunk"));
         }
     }
 }
@@ -747,15 +839,23 @@ sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
         git(&f, &["branch", "keep", "b"]);
         git(&f, &["config", "branch.a.description", "landed"]);
         let upstream = remote(&f, &["show-ref"]);
-        let protected = || ["c", "keep", "other"].map(|name| oid(&f, name));
+        let protected = || ["keep", "other"].map(|name| oid(&f, name));
         let before = protected();
-        let list = "2 local branches eligible for deletion:\n  a\n  b\n";
+        let list = "3 local branches eligible for deletion:\n  a\n  b\n  c\n";
 
         let plan = preview(&f, &["sync", "--dry-run", "-q"], true);
         let preview_output = terminal(&f, &["--dry-run", "-q"], "y\n", "", true);
         let output = terminal(&f, &["-q"], "YES\n", "", true);
 
         assert!(plan.contains(list) && !plan.contains(QUESTION), "{plan}");
+        assert!(
+            plan.contains("Would switch to trunk\nWould untrack landed a"),
+            "{plan}"
+        );
+        for text in [&plan, &output] {
+            assert_eq!(text.matches(list).count(), 1, "{text}");
+            assert!(!text.contains("in use by a worktree"), "{text}");
+        }
         assert_eq!(preview_output, plan);
         assert!(
             output
@@ -766,7 +866,8 @@ sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
         assert_eq!(protected(), before);
         assert_eq!(remote(&f, &["show-ref"]), upstream);
         assert_eq!(oid(&f, "trunk"), remote(&f, &["rev-parse", "trunk"]));
-        assert_eq!(git(&f, &["branch", "--list", "a", "b"]), "");
+        assert_eq!(git(&f, &["branch", "--show-current"]), "trunk");
+        assert_eq!(git(&f, &["branch", "--list", "a", "b", "c"]), "");
         assert!(!git(&f, &["config", "--list"]).contains("branch.a.description"));
         assert!(rows(&f).contains("refs/heads/other\t"));
     }
@@ -797,11 +898,79 @@ sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
     }
 
     #[test]
+    fn stays_on_the_original_when_current_trunk_is_occupied() {
+        for (f, answer) in [
+            (setup_single_child(), "y\n"),
+            (setup(), "n\n"),
+            (setup(), "y\n"),
+        ] {
+            land(&f, "c");
+            git(&f, &["fetch", "origin", "trunk:trunk"]);
+            git(&f, &["worktree", "add", "../linked", "trunk"]);
+            let file = f.root.join("linked/c");
+            fs::write(&file, "mine").unwrap();
+            let tip = oid(&f, "c");
+            let trunk = oid(&f, "trunk");
+            let has_others = rows(&f).contains("refs/heads/a\t");
+
+            let plan = preview(&f, &["sync", "--dry-run"], true);
+            let output = terminal(&f, &[], answer, "", true);
+
+            for text in [&plan, &output] {
+                assert!(
+                    text.contains("trunk is checked out") && text.contains("linked"),
+                    "{text}"
+                );
+                assert!(!text.contains("in use by a worktree"), "{text}");
+                assert_eq!(
+                    text.contains("eligible for deletion:\n  a\n  b\n"),
+                    has_others,
+                    "{text}"
+                );
+                assert!(!text.contains("\n  c\n"), "{text}");
+            }
+            assert_eq!(output.contains(QUESTION), has_others);
+            assert_eq!(git(&f, &["branch", "--show-current"]), "c");
+            assert_eq!(oid(&f, "c"), tip);
+            assert_eq!(oid(&f, "trunk"), trunk);
+            assert_eq!(
+                git(&f, &["-C", "../linked", "branch", "--show-current"]),
+                "trunk"
+            );
+            assert_eq!(fs::read(file).unwrap(), b"mine");
+            assert_eq!(
+                git(
+                    &f,
+                    &["branch", "--format=%(refname:short)", "--list", "a", "b"]
+                ),
+                if answer == "n\n" { "a\nb" } else { "" }
+            );
+            assert!(!rows(&f).contains("refs/heads/c\t"));
+        }
+    }
+
+    #[test]
+    fn discounts_only_one_checkout_of_the_vacated_tip() {
+        let f = setup_landed();
+        git(&f, &["worktree", "add", "--force", "../linked", "c"]);
+        let tip = oid(&f, "c");
+
+        let plan = preview(&f, &["sync", "--dry-run"], true);
+        let output = terminal(&f, &[], "y\n", "", true);
+
+        for text in [plan, output] {
+            assert!(text.contains("in use by a worktree"), "{text}");
+            assert!(!text.contains(QUESTION) && !text.contains("eligible for deletion"));
+        }
+        assert_eq!(oid(&f, "c"), tip);
+        assert_eq!(git(&f, &["branch", "--show-current"]), "trunk");
+    }
+
+    #[test]
     fn preserves_synced_branches_without_explicit_consent() {
         for answer in ["n\n", "\n", ""] {
-            let f = setup();
-            land(&f, "a");
-            let tip = oid(&f, "a");
+            let f = setup_landed();
+            let tip = oid(&f, "c");
             let args = if answer.is_empty() {
                 &["--no-interactive"][..]
             } else {
@@ -811,17 +980,17 @@ sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
             let output = terminal(&f, args, answer, "", true);
 
             assert_eq!(output.contains(QUESTION), !answer.is_empty(), "{output}");
-            assert_eq!(oid(&f, "a"), tip);
-            assert_survivors(&f);
+            assert_eq!(oid(&f, "c"), tip);
+            assert_eq!(git(&f, &["branch", "--show-current"]), "trunk");
+            assert!(!rows(&f).contains("refs/heads/c\t"));
         }
     }
 
     #[test]
     fn cancels_cleanup_without_undoing_sync_or_deleting_branches() {
         for answer in ["\x04", "yes\x04", "y\x03", "yes\x1b"] {
-            let f = setup();
-            land(&f, "a");
-            let tip = oid(&f, "a");
+            let f = setup_landed();
+            let tip = oid(&f, "c");
 
             let text = terminal(&f, &["-q"], answer, "", false);
 
@@ -831,8 +1000,9 @@ sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
                 !text.contains("<canceled>") && !text.contains("bs:"),
                 "{text}"
             );
-            assert_eq!(oid(&f, "a"), tip);
-            assert_survivors(&f);
+            assert_eq!(oid(&f, "c"), tip);
+            assert_eq!(git(&f, &["branch", "--show-current"]), "trunk");
+            assert!(!rows(&f).contains("refs/heads/c\t"));
         }
     }
 
@@ -1054,6 +1224,7 @@ fn skips_all_squashed_layers_even_after_overlapping_trunk_edits() {
     );
     bs(&f, &["sync"]);
     assert_eq!(tips(), before);
+    assert_eq!(git(&f, &["branch", "--show-current"]), "trunk");
     assert_eq!(oid(&f, "trunk"), remote(&f, &["rev-parse", "trunk"]));
     for head in ["a", "b", "c"] {
         assert!(!rows(&f).contains(&format!("refs/heads/{head}\t")));
@@ -1096,6 +1267,7 @@ fn keeps_an_empty_sibling_of_squashed_layers_tracked_on_trunk() {
     let f = squash();
     git(&f, &["switch", "a"]);
     bs(&f, &["create", "empty", "--no-interactive"]);
+    git(&f, &["switch", "c"]);
     let answers =
         [("a", "trunk"), ("b", "a"), ("c", "b")].map(|(head, base)| squash_layer(&f, head, base));
     fs::write(f.root.join("answer"), answers.concat()).unwrap();
@@ -1111,6 +1283,7 @@ fn keeps_an_empty_sibling_of_squashed_layers_tracked_on_trunk() {
         assert!(!plan.contains(&format!("Would replay {head}")));
     }
     bs(&f, &["sync"]);
+    assert_eq!(git(&f, &["branch", "--show-current"]), "c");
     assert_eq!(oid(&f, "empty"), oid(&f, "trunk"));
     assert!(rows(&f).contains(&format!(
         "refs/heads/empty\trefs/heads/trunk\t{}",
@@ -1325,7 +1498,7 @@ fn color_keeps_sync_progress_neutral_before_an_occupied_worktree() {
     assert_eq!(
         progress,
         format!(
-            "Fast-forwarded trunk to {trunk}\nUntracked landed a\nrestacked b onto trunk\nrestacked c onto b\n"
+            "Fast-forwarded trunk to {trunk}\nRefreshed refs/remotes/origin/trunk to {trunk}\nUntracked landed a\nrestacked b onto trunk\nrestacked c onto b\n"
         )
     );
     assert!(fault.contains("\x1b[1mGit switch\x1b[0m \x1b[33mfailed\x1b[0m: "));
@@ -1608,6 +1781,55 @@ fn empty_root_is_not_evidence_of_landing() {
     assert_eq!(rows(&f), before);
 }
 
+fn assert_duplicate_trunk_blocks_fast_forward(dry_run: bool) {
+    let f = setup();
+    land(&f, "c");
+    git(&f, &["switch", "trunk"]);
+    git(&f, &["worktree", "add", "--force", "../linked", "trunk"]);
+    let linked = f.root.join("linked");
+    fs::write(linked.join("a"), "local work").unwrap();
+    let admin = std::path::PathBuf::from(git(
+        &f,
+        &["-C", "../linked", "rev-parse", "--absolute-git-dir"],
+    ));
+    let snapshot = || {
+        let files = fs::read_dir(&linked)
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                (entry.file_name(), fs::read(entry.path()).unwrap())
+            })
+            .collect::<std::collections::BTreeMap<_, _>>();
+        (
+            oid(&f, "trunk"),
+            rows(&f),
+            fs::read(admin.join("HEAD")).unwrap(),
+            fs::read(admin.join("index")).unwrap(),
+            files,
+        )
+    };
+    let before = snapshot();
+
+    let error = if dry_run {
+        preview(&f, &["sync", "--stack", "a", "--dry-run"], false)
+    } else {
+        reject(&f, &["sync", "--stack", "a"])
+    };
+
+    assert!(error.contains("linked"), "{error}");
+    assert_eq!(snapshot(), before);
+}
+
+#[test]
+fn duplicate_trunk_blocks_fast_forward_preview() {
+    assert_duplicate_trunk_blocks_fast_forward(true);
+}
+
+#[test]
+fn duplicate_trunk_blocks_fast_forward_execution() {
+    assert_duplicate_trunk_blocks_fast_forward(false);
+}
+
 #[test]
 fn respects_operations_local_files_and_occupied_worktrees() {
     let f = setup();
@@ -1619,6 +1841,7 @@ fn respects_operations_local_files_and_occupied_worktrees() {
     assert!(reject(&f, &["sync"]).contains("git status"));
     fs::remove_file(marker).unwrap();
     git(&f, &["worktree", "add", "../linked", "trunk"]);
+    assert!(preview(&f, &["sync", "--dry-run"], false).contains("linked"));
     assert!(reject(&f, &["sync"]).contains("linked"));
     assert_eq!(oid(&f, "trunk"), trunk);
     git(&f, &["worktree", "remove", "../linked"]);
