@@ -151,7 +151,7 @@ fn distinguishes_the_quick_reference_from_the_full_index() {
     );
     for item in [
         "bs init [<local-trunk>]",
-        "bs create <branch>",
+        "bs create [<branch>]",
         "bs track [<branch>]",
         "bs ls",
         "bs switch [<branch>]",
@@ -257,6 +257,10 @@ fn shows_the_same_topic_in_both_orders_without_setup() {
                 .is_some_and(|(_, examples)| examples.contains(&format!("bs {command}"))),
             "{topic}"
         );
+        if command == "create" {
+            assert!(topic.starts_with("Usage: bs create [<branch>]"));
+            assert!(topic.contains("Non-interactive use requires a name"));
+        }
         if matches!(command, "create" | "help") {
             for alias in ALIASES {
                 assert_eq!(get_help(&f, &[alias, command]), topic);

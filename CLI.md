@@ -206,7 +206,7 @@ index and files unchanged.
 ### `create`
 
 ```text
-bs create <branch> [-m <message>] [-a|--all | -u|--update] [--no-verify] [--dry-run]
+bs create [<branch>] [-m <message>] [-a|--all | -u|--update] [--no-verify] [--dry-run]
 bs create [--no-verify] [--dry-run] -- <branch>
 ```
 
@@ -224,7 +224,7 @@ before retrying.
 
 | Argument or option | Purpose | Default |
 | --- | --- | --- |
-| `<branch>` | Name the new local branch | Required |
+| `<branch>` | Name the new local branch. Prompt input is literal, including `help`. | Prompt before setup or staging, even for previews; required unattended |
 | `-m <message>` | Supply the commit message | Git editor interactively; required for a commit otherwise |
 | `--no-verify` | Skip `pre-commit` and `commit-msg` if creating a commit | Off |
 | `--dry-run` | Preview the child, parent, files to stage and final files to commit | Create the branch and commit staged changes |

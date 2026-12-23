@@ -88,7 +88,7 @@ fn dispatch(args: &[String], invocation: &mut Invocation) -> CliResult<()> {
             modify::run(options, invocation)
         }
         [command, rest @ ..] if command == "create" => {
-            let options = create::prepare(rest)?;
+            let options = create::prepare(rest, invocation)?;
             git::require_supported_version()?;
             create::create(options, invocation)
         }

@@ -103,10 +103,16 @@ impl Drop for RefTransaction {
     }
 }
 
-pub(super) fn prepare(args: &[String]) -> CliResult<Options> {
-    let options = parse_args(args).map_err(warning)?;
+pub(super) fn prepare(args: &[String], invocation: &crate::Invocation) -> CliResult<Options> {
+    let mut options = parse_args(args).map_err(warning)?;
     if options.branch.is_none() {
-        return Err(usage());
+        if !invocation.is_interactive() {
+            return Err(usage());
+        }
+        let result = invocation.text("New branch name:").prompt();
+        options.branch = Some(crate::terminal::handle_prompt(result, "Create", |error| {
+            failure("could not prompt for a branch name").detail(error)
+        })?);
     }
     Ok(options)
 }
@@ -264,9 +270,9 @@ fn usage() -> Diagnostic {
     warning("usage:")
         .text(" ")
         .reference(
-            "bs create <branch> [-m <message>] [-a|--all | -u|--update] [--no-verify] [--dry-run]",
+            "bs create [<branch>] [-m <message>] [-a|--all | -u|--update] [--no-verify] [--dry-run]",
         )
-        .text("; see ")
+        .text("; provide a branch name in non-interactive mode; see ")
         .command("bs help --all")
         .text(" for global options")
 }
@@ -340,7 +346,7 @@ fn git(args: &[&str]) -> CliResult<String> {
 fn reject_existing_name(branch: &str) -> CliResult<()> {
     let reference = format!("refs/heads/{branch}");
     let result = crate::git::run_git_output(&["check-ref-format", &reference])?;
-    if !result.status.success() || matches!(branch, "-" | "@" | "") {
+    if !result.status.success() || branch.starts_with('-') || matches!(branch, "@" | "") {
         return Err(crate::git::invalid_branch(branch));
     }
     let refs = git(&["for-each-ref", "--format=%(refname)", "refs/heads"])?;
@@ -1822,7 +1828,9 @@ mod tests {
     }
 
     #[test]
-    fn requires_a_branch_only_at_preparation_time() {
+    fn requires_a_branch_at_preparation_time_when_non_interactive() {
+        let mut invocation = crate::Invocation::default();
+        invocation.no_interactive = true;
         for input in ["", "-am text --dry-run"] {
             let args = input
                 .split_whitespace()
@@ -1832,7 +1840,7 @@ mod tests {
             let options = parse_args(&args).unwrap();
 
             assert_eq!(options.branch, None);
-            assert!(prepare(&args).is_err());
+            assert!(prepare(&args, &invocation).is_err());
         }
     }
 
@@ -1857,7 +1865,7 @@ mod tests {
                 .map(String::from)
                 .collect::<Vec<_>>();
 
-            let options = prepare(&args).unwrap();
+            let options = prepare(&args, &crate::Invocation::default()).unwrap();
 
             assert_eq!(options.branch.as_deref(), Some("api"), "{input}");
             assert_eq!(options.message.as_deref(), message, "{input}");
