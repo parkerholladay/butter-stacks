@@ -1,4 +1,22 @@
 use super::{Edge, StackState, nav, short, stack::Inspection};
+use crate::git::{BranchTip, validate_saved_reference};
+use sha2::{Digest, Sha256};
+use std::collections::HashSet;
+use std::fmt::Write;
+
+fn checksum(snapshot: &str) -> String {
+    let mut hex = String::with_capacity(64);
+    for byte in Sha256::digest(snapshot) {
+        write!(hex, "{byte:02x}").unwrap();
+    }
+    hex
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Landing<'a> {
+    LegacyReturn(&'a str),
+    Sync(Vec<BranchTip>),
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum Reparent<'a> {
@@ -7,10 +25,11 @@ pub(super) enum Reparent<'a> {
     Reorder { start: &'a str },
 }
 
+#[derive(Clone)]
 pub(super) struct Scope<'a> {
     pub branch: &'a str,
     pub reparent: Option<Reparent<'a>>,
-    pub landed: Option<&'a str>,
+    pub landed: Option<Landing<'a>>,
     pub descendants_only: bool,
     // Sync and delete can leave multiple roots.
     pub roots: Vec<String>,
@@ -113,7 +132,11 @@ impl<'a> Scope<'a> {
         let mut saved = format!(
             "{}\n{}\n{index}\n{}\n",
             self.branch,
-            self.landed.unwrap_or_default(),
+            match &self.landed {
+                Some(Landing::LegacyReturn(oid)) => (*oid).to_owned(),
+                Some(Landing::Sync(tips)) => format!("sync-v1\t{}", tips.len()),
+                None => String::new(),
+            },
             if self.is_move() {
                 format!(
                     "move\t{}\t{}\t{}",
@@ -133,6 +156,11 @@ impl<'a> Scope<'a> {
                 self.roots.join("\t")
             }
         );
+        if let Some(Landing::Sync(tips)) = &self.landed {
+            for tip in tips {
+                saved.push_str(&format!("{}\t{}\n", tip.reference, tip.oid));
+            }
+        }
         let snapshot = if self.descendants_only {
             state.subtree(self.branch)
         } else {
@@ -152,7 +180,32 @@ impl<'a> Scope<'a> {
                 }
             ));
         }
+        if matches!(self.landed, Some(Landing::Sync(_))) {
+            saved.push_str(&checksum(&saved));
+            saved.push('\n');
+        }
         saved
+    }
+
+    pub fn valid_sync(&self, state: &StackState, inspection: &Inspection) -> bool {
+        let Some(Landing::Sync(tips)) = &self.landed else {
+            return false;
+        };
+        let width = inspection.tips[&state.trunk].oid.len();
+        self.roots.iter().all(|root| {
+            state
+                .edges
+                .iter()
+                .any(|edge| edge.child == *root && edge.parent == state.trunk)
+        }) && tips
+            .iter()
+            .all(|tip| !inspection.tips.contains_key(&tip.reference) && tip.oid.len() == width)
+            && (self.branch == state.trunk
+                || tips.iter().any(|tip| tip.reference == self.branch)
+                || self
+                    .edges(state)
+                    .iter()
+                    .any(|edge| edge.child == self.branch))
     }
 
     pub fn parse(saved: &'a str) -> Option<(Self, usize)> {
@@ -220,12 +273,55 @@ impl<'a> Scope<'a> {
         if roots.iter().any(|root| !root.starts_with("refs/heads/")) {
             return None;
         }
+        let landed = if let Some(count) = landed.strip_prefix("sync-v1\t") {
+            let count = count.parse::<usize>().ok()?;
+            let (body, digest) = saved.strip_suffix('\n')?.rsplit_once('\n')?;
+            if count == 0
+                || roots.is_empty()
+                || reparent.is_some()
+                || !roots.is_sorted_by(|a, b| a < b)
+                || digest != checksum(&saved[..=body.len()])
+            {
+                return None;
+            }
+            let mut names = HashSet::new();
+            let mut tips = Vec::new();
+            for _ in 0..count {
+                let (reference, oid) = lines.next()?.split_once('\t')?;
+                if !names.insert(reference)
+                    || validate_saved_reference(reference).is_err()
+                    || !matches!(oid.len(), 40 | 64)
+                    || !oid
+                        .bytes()
+                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                    || oid.bytes().all(|b| b == b'0')
+                {
+                    return None;
+                }
+                tips.push(BranchTip {
+                    reference: reference.into(),
+                    oid: oid.into(),
+                });
+            }
+            Some(Landing::Sync(tips))
+        } else if landed.is_empty() {
+            None
+        } else {
+            if roots.is_empty()
+                || !matches!(landed.len(), 40 | 64)
+                || !landed.bytes().all(|b| b.is_ascii_hexdigit())
+                || validate_saved_reference(branch).is_err()
+            {
+                return None;
+            }
+            Some(Landing::LegacyReturn(landed))
+        };
         Some((
             Self {
                 branch,
                 reparent,
                 descendants_only: false,
-                landed: (!landed.is_empty()).then_some(landed),
+                landed,
                 roots,
             },
             index,
@@ -351,7 +447,7 @@ mod tests {
 
         assert!(scope.reparent.is_none() && !scope.descendants_only);
         assert_eq!(scope.branch, "refs/heads/landed");
-        assert_eq!(scope.landed, Some(landed.as_str()));
+        assert_eq!(scope.landed, Some(Landing::LegacyReturn(&landed)));
         assert_eq!(scope.roots, ["refs/heads/mobile", "refs/heads/api"]);
         assert_eq!(index, 1);
         let [api, mobile, ui, web] = &state.edges[..] else {
@@ -359,6 +455,116 @@ mod tests {
         };
         assert_eq!(scope.edges(&state), [mobile, api, web, ui]);
         assert_eq!(scope.marker(&state, &inspection, index), saved);
+    }
+
+    #[test]
+    fn preserves_ordered_sync_batches_and_rejects_substitutions() {
+        for width in [40, 64] {
+            let (state, inspection) = make_snapshot(width);
+            let tips = ["one", "two"].map(|name| BranchTip {
+                reference: format!("refs/heads/{name}"),
+                oid: "f".repeat(width),
+            });
+            for branch in ["refs/heads/main", "refs/heads/two", "refs/heads/ui"] {
+                let scope = Scope {
+                    branch,
+                    reparent: None,
+                    descendants_only: false,
+                    roots: vec!["refs/heads/api".into(), "refs/heads/mobile".into()],
+                    landed: Some(Landing::Sync(tips.to_vec())),
+                };
+                let saved = scope.marker(&state, &inspection, 3);
+
+                let (parsed, index) = Scope::parse(&saved).unwrap();
+
+                assert!(parsed.valid_sync(&state, &inspection));
+                assert_eq!(parsed.roots, scope.roots);
+                assert_eq!(parsed.landed, scope.landed);
+                assert_eq!(parsed.marker(&state, &inspection, index), saved);
+                assert!(Scope::parse(&saved.replace("heads/one", "heads/alias")).is_none());
+                assert!(Scope::parse(&saved[..saved.len() - 2]).is_none());
+                assert!(Scope::parse(&saved.replace("sync-v1", "sync-v2")).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_sync_records_even_with_matching_checksums() {
+        let (state, inspection) = make_snapshot(40);
+        let tip = BranchTip {
+            reference: "refs/heads/one".into(),
+            oid: "a".repeat(40),
+        };
+        let scope = Scope {
+            branch: "refs/heads/main",
+            reparent: None,
+            descendants_only: false,
+            roots: vec!["refs/heads/api".into()],
+            landed: Some(Landing::Sync(vec![tip.clone()])),
+        };
+        let rejects = |scope: &Scope<'_>| {
+            let saved = scope.marker(&state, &inspection, 0);
+
+            let parsed = Scope::parse(&saved);
+
+            assert!(
+                parsed.is_none_or(|(scope, _)| !scope.valid_sync(&state, &inspection)),
+                "{saved}"
+            );
+        };
+        for reference in [
+            "refs/heads/main",
+            "refs/heads/mobile",
+            "refs/heads/../bad",
+            "refs/tags/no",
+            "refs/heads/a.lock",
+            "refs/heads/",
+        ] {
+            let invalid = BranchTip {
+                reference: reference.into(),
+                ..tip.clone()
+            };
+            rejects(&Scope {
+                landed: Some(Landing::Sync(vec![invalid])),
+                ..scope.clone()
+            });
+        }
+        for oid in [
+            "0".repeat(40),
+            "g".repeat(40),
+            "a".repeat(64),
+            "a".repeat(39),
+        ] {
+            let invalid = BranchTip { oid, ..tip.clone() };
+            rejects(&Scope {
+                landed: Some(Landing::Sync(vec![invalid])),
+                ..scope.clone()
+            });
+        }
+        for tips in [vec![], vec![tip.clone(), tip]] {
+            rejects(&Scope {
+                landed: Some(Landing::Sync(tips)),
+                ..scope.clone()
+            });
+        }
+        for roots in [
+            vec![],
+            vec!["refs/heads/web".into()],
+            vec!["refs/heads/api".into(); 2],
+        ] {
+            rejects(&Scope {
+                roots,
+                ..scope.clone()
+            });
+        }
+        rejects(&Scope {
+            branch: "refs/heads/mobile",
+            ..scope.clone()
+        });
+        rejects(&Scope {
+            reparent: Some(Reparent::Move),
+            ..scope
+        });
     }
 
     #[test]
