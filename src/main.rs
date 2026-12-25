@@ -36,6 +36,7 @@ fn dispatch(args: &[String], invocation: &mut Invocation) -> CliResult<()> {
             Ok(())
         }
         [command, rest @ ..] if command == "completion" => completion::run(rest, invocation),
+        [command, rest @ ..] if command == "guide" => guide::run(rest, invocation),
         [command, rest @ ..] if command == "upgrade" => upgrade::run(rest, invocation),
         [command, rest @ ..] if command == "uninstall" => uninstall::run(rest, invocation),
         [command, rest @ ..] if command == "switch" => switch::run(rest, invocation),
@@ -131,6 +132,7 @@ mod create;
 mod data;
 mod diagnostic;
 mod git;
+mod guide;
 mod help;
 mod init;
 mod invocation;

@@ -106,7 +106,7 @@ fn count_reflog_entries(branch: &str) -> CliResult<u64> {
         .map_err(|_| failure("cannot verify branch reflog"))
 }
 
-const INHERITED_SELECTORS: [&str; 16] = [
+pub(super) const INHERITED_SELECTORS: [&str; 16] = [
     "GIT_DIR",
     "GIT_WORK_TREE",
     "GIT_COMMON_DIR",
@@ -322,9 +322,13 @@ fn create_preview_dir(parent: &Path) -> GitResult<PathBuf> {
 }
 
 pub(super) fn require_supported_version() -> CliResult<()> {
-    let output = run_git_output(&["--version"]).map_err(|error| {
+    check_supported_version(git_command(None, &["--version"]))
+}
+
+pub(super) fn check_supported_version(mut command: Command) -> CliResult<()> {
+    let output = command.output().map_err(|error| {
         warning("Git 2.39 or newer is required").text(format!(
-            "; {error}. Install Git 2.39+ and ensure it is on PATH"
+            "; could not run Git: {error}. Install Git 2.39+ and ensure it is on PATH"
         ))
     })?;
     if !output.status.success() {

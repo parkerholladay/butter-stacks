@@ -31,6 +31,8 @@ mod fold;
 mod forks;
 #[path = "cli/global_options.rs"]
 mod global_options;
+#[path = "cli/guide.rs"]
+mod guide;
 #[path = "cli/harness.rs"]
 mod harness;
 #[path = "cli/help.rs"]

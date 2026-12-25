@@ -66,8 +66,8 @@ its value or put flags after `--`. Command options follow the command.
 | `--no-color` | Disable `bs` colors and bold text, including selection prompt colors, without disabling clickable PR links | Style help headings, listings, previews, PR results and diagnostics on supported terminals; use the prompt library's default colors |
 
 Quiet mode still shows prompts, warnings, recovery steps, help, version,
-listings, query results, completion scripts and all previews. Failures and
-confirmed progress go to stderr on error. Quiet `create` and `modify` use
+guide lessons, listings, query results, completion scripts and all previews.
+Failures and confirmed progress go to stderr on error. Quiet `create` and `modify` use
 `git commit --quiet` without skipping hooks. Global flags don't control
 arbitrary external programs' prompts, colors or output.
 
@@ -158,6 +158,42 @@ completion. Branch names and option values stay literal.
 | `upgrade` | `update` |
 
 ## Set up and build a stack
+
+### `guide`
+
+`bs guide [--next] [--dry-run]`
+
+Build `main → api → web` and amend `api` twice. `bs modify` restacks `web`
+for you. After `git commit --amend`, you'll preview and run `bs restack`
+yourself. The guide explains [publishing](#submit) without contacting GitHub.
+
+Run `bs guide` anywhere with Git 2.39+ to create a separate practice
+repository. Change to the printed directory and run the commands shown.
+Use `bs guide --next` there after each step. Run `bs guide` again from
+anywhere to find the directory, or at its root to review your goal.
+
+Use each option once in either order:
+
+| Option | Purpose | Default |
+| --- | --- | --- |
+| `--next` | Check progress at the practice root and prepare one unstaged edit when ready. Repeat to see instructions for a pending edit, even if staged. | Set up or revisit the lesson without preparing an edit |
+| `--dry-run` | Preview setup or the requested step without writing | Create the repository if needed or carry out the requested step |
+
+The directory is `butter-stacks/hello-bs` under:
+
+- Linux: absolute `$XDG_DATA_HOME`, default `$HOME/.local/share`
+- macOS: `$HOME/Library/Application Support`
+- Windows: `%LOCALAPPDATA%`
+
+Setup creates a starter commit on `main`, sets a fictional local identity,
+points Git at an empty hooks directory and disables commit signing and
+global ignore and attributes files in this repository.
+
+Use a clean shell without Git repository, index or injected config overrides.
+Your commands use ordinary Git settings. The guide won't adopt an occupied
+folder, nest inside a checkout or replace unexpected edits. If it stops,
+inspect the files, history and tracking before continuing. To start over,
+leave the directory, save any work, then move or remove it manually.
 
 ### `init`
 
