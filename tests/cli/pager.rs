@@ -1,4 +1,5 @@
 use super::harness::{Fixture, add_chain, git, install_executable, setup, strip_color};
+use super::logo::{LOGO, check_index, check_rgb_index};
 use std::{fs, process::Command};
 
 fn prepare_terminal(f: &Fixture, args: &[&str]) -> Command {
@@ -192,10 +193,12 @@ fn skips_lookup_and_paging_unless_interactive_and_overflowing() {
 
         let out = cmd.output().unwrap();
 
-        assert!(
-            out.status.success() && out.stdout.starts_with(b"Usage:"),
-            "{key} {value}: {out:?}"
-        );
+        assert!(out.status.success(), "{key} {value}: {out:?}");
+        if (key, value) == ("REDIRECT", "1") {
+            assert!(out.stdout.starts_with(b"Usage:"));
+        } else {
+            check_index(&out.stdout);
+        }
         assert!(!f.home.join("git-log").exists());
         assert!(!f.home.join("args").exists());
     }
@@ -285,7 +288,7 @@ fn honors_user_precedence_and_never_consults_local_config() {
             .ends_with("first\n")
     );
     for disabled in ["", "  ", " cat "] {
-        assert!(run(Some(disabled)).starts_with(b"Usage:"));
+        check_index(&run(Some(disabled)));
     }
     assert_eq!(
         fs::read_to_string(f.home.join("git-log")).unwrap(),
@@ -335,6 +338,7 @@ fn prefers_less_then_plain_more_then_direct_without_git_or_checkout_tools() {
     let run = || {
         let out = prepare_terminal(&f, &[])
             .env_remove("GIT_PAGER")
+            .env("COLORTERM", "truecolor")
             .env("TEST_PATH", &path)
             .output()
             .unwrap();
@@ -347,17 +351,16 @@ fn prefers_less_then_plain_more_then_direct_without_git_or_checkout_tools() {
 
     assert!(run().is_empty());
     let colored = fs::read_to_string(f.home.join("report")).unwrap();
-    assert!(colored.contains('\x1b'));
+    let body = check_rgb_index(&colored);
+    assert!(body.contains('\x1b'));
     assert_eq!(
         fs::read_to_string(f.home.join("args")).unwrap(),
         format!("{}/less\nFRX\n-c\n", f.root.display())
     );
     fs::remove_file(f.root.join("less")).unwrap();
     assert!(run().is_empty());
-    assert_eq!(
-        fs::read_to_string(f.home.join("report")).unwrap(),
-        strip_color(&colored)
-    );
+    let plain = fs::read_to_string(f.home.join("report")).unwrap();
+    assert_eq!(plain.strip_prefix(LOGO).unwrap(), strip_color(body));
     fs::remove_file(f.root.join("more")).unwrap();
     assert_eq!(run(), colored);
 }
@@ -374,11 +377,7 @@ fn honors_an_explicit_absolute_pager_inside_the_checkout() {
         .unwrap();
 
     assert!(out.status.success() && out.stdout.is_empty(), "{out:?}");
-    assert!(
-        fs::read(f.home.join("report"))
-            .unwrap()
-            .starts_with(b"Usage:")
-    );
+    check_index(&fs::read(f.home.join("report")).unwrap());
 }
 
 #[test]
@@ -405,11 +404,7 @@ fn skips_checkout_aliases_for_global_git_and_pager_lookup() {
     let calls = fs::read_to_string(f.home.join("checkout-tools")).unwrap_or_default();
     assert!(calls.is_empty(), "ran checkout tools: {calls}");
     assert!(out.status.success() && out.stdout.is_empty(), "{out:?}");
-    assert!(
-        fs::read(f.home.join("report"))
-            .unwrap()
-            .starts_with(b"Usage:")
-    );
+    check_index(&fs::read(f.home.join("report")).unwrap());
 }
 
 fn check_non_executable_shadow(preference: Option<&str>) {
@@ -473,7 +468,7 @@ fn replays_only_on_start_failure_and_preserves_exit_status() {
     let failed = run();
 
     assert!(missing.stderr.starts_with(b"bs: could not start pager"));
-    assert!(missing.stdout.starts_with(b"Usage:"));
+    check_index(&missing.stdout);
     assert_eq!(failed.stdout, b"partial\n");
     assert!(failed.stderr.starts_with(b"bs: pager failed"));
     assert!(

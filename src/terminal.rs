@@ -3,6 +3,8 @@ use std::io::IsTerminal;
 use crate::{CliResult, Diagnostic};
 use inquire::ui::{Attributes, RenderConfig, Styled};
 
+pub(crate) mod logo;
+
 pub(crate) fn handle_prompt<T>(
     result: Result<T, inquire::InquireError>,
     action: &str,
