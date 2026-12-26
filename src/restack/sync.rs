@@ -3,6 +3,7 @@ use crate::{failure, warning};
 use std::{collections::BTreeSet, process::Command};
 
 mod cleanup;
+pub(super) use cleanup::Outcome;
 
 use super::{
     Edge, History, ReplayPlan, Result, Scope, StackState, checkout, current, execute_replay, git,
@@ -12,7 +13,7 @@ use super::{
 #[derive(Clone, Copy)]
 enum LandingCheckout<'a> {
     Unchanged,
-    SwitchToTrunk,
+    Vacate,
     KeepOccupied(&'a str),
 }
 
@@ -131,25 +132,23 @@ pub(super) fn run(
             roots.push(edge.child.clone());
         }
     }
-    let scope = Scope {
+    let landed_tips: Vec<_> = chain
+        .iter()
+        .filter(|edge| landed.contains(edge.child.as_str()) && edge.child != state.trunk)
+        .map(|edge| inspection.tips[&edge.child].clone())
+        .collect();
+    let mut scope = Scope {
         branch: original,
         reparent: None,
         descendants_only: false,
-        landed: landed
-            .contains(original)
-            .then(|| inspection.tips[original].oid.as_str()),
+        landed: None,
         roots,
     };
     stack::validate_graph(&updated)?;
     let remaining = scope.edges(&updated);
     let plan = plan_replay(&updated, &remaining, &inspection, history, None)?;
     let (dir, path) = stack::get_state_paths()?;
-    let landed_tips: Vec<_> = chain
-        .iter()
-        .filter(|edge| landed.contains(edge.child.as_str()) && edge.child != state.trunk)
-        .map(|edge| &inspection.tips[&edge.child])
-        .collect();
-    let destination = if survivors.is_empty() {
+    let mut destination = if survivors.is_empty() {
         finish_checkout(
             &inspection.tips[&state.trunk],
             original,
@@ -182,15 +181,54 @@ pub(super) fn run(
             );
         }
         if !survivors.is_empty() {
-            plan.preview(
-                &remaining,
-                &inspection,
-                history,
-                &crate::create::CheckoutPreview::current(invocation.stderr())?,
-                invocation.stdout(),
+            let view = crate::create::CheckoutPreview::current(invocation.stderr())?;
+            plan.preview(&remaining, &inspection, history, &view, invocation.stdout())?;
+            let last = remaining
+                .iter()
+                .rev()
+                .find(|edge| plan.rewrites.contains_key(&edge.child))
+                .map_or(original, |edge| edge.child.as_str());
+            let target = partial_target(
+                &inspection.tips[&state.trunk],
+                original,
+                last,
+                &landed_tips,
+                &dir,
+                true,
+                invocation,
             )?;
+            if target != last {
+                nav::check_switch_name(target)?;
+                if target == original && is_occupied_elsewhere(target, original)? {
+                    return Err(describe_occupancy(target).text("; cannot return after replay"));
+                }
+                checkout::protect_destination(
+                    Some(&view),
+                    history,
+                    &inspection.tips[target].oid,
+                    None,
+                )?;
+                println!(
+                    "{} to {}",
+                    invocation.stdout().bold("Would switch"),
+                    nav::escape_ref_name(target)
+                );
+            }
+            if landed.contains(original) {
+                destination = if target == state.trunk {
+                    LandingCheckout::Vacate
+                } else {
+                    LandingCheckout::KeepOccupied(original)
+                };
+            }
         }
-        return cleanup::offer(&landed_tips, &dir, destination, true, invocation);
+        return cleanup::offer(
+            &landed_tips,
+            &dir,
+            destination,
+            Outcome::Preview,
+            invocation,
+        );
     }
     store::transact(
         &dir,
@@ -206,10 +244,131 @@ pub(super) fn run(
         invocation.completed(format_args!("Untracked landed {}", short(&tip.reference)));
     }
     if !survivors.is_empty() {
-        replay(updated.clone(), &remaining, 0, &scope, None, invocation)?;
+        scope.landed = Some(super::Landing::Sync(landed_tips));
+        return replay(
+            updated.clone(),
+            &remaining,
+            0,
+            &scope,
+            Some(inspection),
+            invocation,
+        );
     }
-    cleanup::offer(&landed_tips, &dir, destination, false, invocation)
-        .map_err(|error| error.context("Sync completed; local cleanup stopped: "))
+    cleanup::offer(&landed_tips, &dir, destination, Outcome::Sync, invocation)
+}
+
+fn partial_target<'a>(
+    trunk: &'a git::BranchTip,
+    original: &'a str,
+    current: &'a str,
+    tips: &[git::BranchTip],
+    common: &std::path::Path,
+    preview: bool,
+    invocation: &crate::Invocation,
+) -> Result<&'a str> {
+    let Some(start) = tips.iter().find(|tip| tip.reference == original) else {
+        return Ok(original);
+    };
+    if !is_occupied_elsewhere(&trunk.reference, current)? {
+        return Ok(&trunk.reference);
+    }
+    let mut reason = describe_occupancy(&trunk.reference);
+    let target = if current == original {
+        cleanup::check_start(start, common, preview, true)?;
+        original
+    } else {
+        let available = cleanup::check_start(start, common, preview, false)
+            .and_then(|()| nav::check_switch_name(original))
+            .and_then(|()| {
+                if preview {
+                    Ok(())
+                } else {
+                    checkout::protect_files(&start.oid, None)
+                }
+            });
+        match available {
+            Ok(()) => original,
+            Err(error) => {
+                reason = reason
+                    .text(format!("; cannot return to {}: ", short(original)))
+                    .append(error);
+                current
+            }
+        }
+    };
+    if preview {
+        println!(
+            "{} on {}: {}",
+            invocation.stdout().bold("Would finish"),
+            short(target),
+            reason.render(invocation.stdout())
+        );
+    } else {
+        eprintln!(
+            "{}",
+            reason
+                .context(format!("Finishing on {}: ", short(target)))
+                .report(invocation.stderr())
+        );
+    }
+    Ok(target)
+}
+
+pub(super) fn finish_partial(
+    scope: &Scope<'_>,
+    tips: &[git::BranchTip],
+    state: &StackState,
+    expected: &stack::Inspection,
+    attached: &str,
+    outcome: Outcome,
+    invocation: &mut crate::Invocation,
+) -> Result<()> {
+    let mut finish = || -> Result<_> {
+        let (common, _) = stack::get_state_paths()?;
+        verify_checkout(attached)?;
+        checkout::require_clean()?;
+        let selected = scope.edges(state);
+        let target = partial_target(
+            &expected.tips[&state.trunk],
+            scope.branch,
+            attached,
+            tips,
+            &common,
+            false,
+            invocation,
+        )?;
+        let landed = tips.iter().find(|tip| tip.reference == target);
+        if landed.is_none() {
+            super::verify_tip(expected, &super::direct_tips(&[target])?, target)?;
+        }
+        restore(target, true, invocation)?;
+        verify_checkout(target)?;
+        checkout::require_clean()?;
+        let live = super::load()?;
+        stack::validate_graph(&live)?;
+        if live.trunk != state.trunk || scope.edges(&live) != selected {
+            return Err(failure("tracking changed during sync").inspect("bs ls --long"));
+        }
+        scope.verify_selected(expected, state)?;
+        if let Some(tip) = landed {
+            cleanup::check_start(tip, &common, false, target == attached)?;
+        }
+        let destination = if target == state.trunk {
+            LandingCheckout::Unchanged
+        } else {
+            LandingCheckout::KeepOccupied(scope.branch)
+        };
+        Ok((common, destination))
+    };
+    let (common, destination) = finish().map_err(|error| {
+        let progress = if matches!(outcome, Outcome::Aborted) {
+            "Rebase aborted"
+        } else {
+            "Sync replay completed"
+        };
+        error.context(format!("{progress}; final checkout failed: "))
+    })?;
+    cleanup::offer(tips, &common, destination, outcome, invocation)
 }
 
 fn is_occupied_elsewhere(reference: &str, original: &str) -> Result<bool> {
@@ -302,7 +461,7 @@ fn finish_checkout<'a>(
         }
         checkout::require_clean()?;
     }
-    Ok(LandingCheckout::SwitchToTrunk)
+    Ok(LandingCheckout::Vacate)
 }
 
 fn validate_saved_ranges(
@@ -374,6 +533,11 @@ fn fast_forward(
         return Err(describe_occupancy(&trunk.reference).text("; free it before fast-forwarding"));
     }
     if dry_run {
+        if original != trunk.reference && is_occupied_elsewhere(original, original)? {
+            return Err(
+                describe_occupancy(original).text("; cannot restore it after fast-forwarding")
+            );
+        }
         return Ok(());
     }
     if original != trunk.reference {

@@ -489,12 +489,13 @@ If a rebase stops, resolve and stage conflicts, then run bs continue.",
 and restack surviving layers, including sibling branches.
 Sync saves verified rebase cutoff repairs even when no replay is needed.
 
-When the entire stack lands, switch to trunk unless another worktree
-already has an up-to-date trunk checked out.
+If the starting branch landed, switch to trunk. If another worktree
+holds an up-to-date trunk, return to the starting branch if unchanged
+and safe; otherwise stay on the current branch.
 
-After a successful sync, review eligible local branches for deletion
-(default: No). Non-interactive runs keep them. Remote branches are
-never deleted.
+Review eligible local branches for deletion (default: keep) after sync,
+the final bs continue or a successful bs abort. Non-interactive runs
+keep them. Remote branches are never deleted.
 
 From trunk only, --stack is required to select a stack root.
 
@@ -509,7 +510,10 @@ From trunk only, --stack is required to select a stack root.
                 arguments: &[],
                 purpose: "Resume a paused rebase after resolving conflicts.",
                 details: "For modify, delete, fold, squash, move, reorder, restack or sync,
-stage the resolutions with git add first.",
+stage the resolutions with git add first.
+
+For a partially landed sync, the final bs continue automatically
+completes checkout and offers local branch cleanup (default: keep).",
                 examples: "git add api.rs\n  bs continue",
             },
             Command {
@@ -518,7 +522,12 @@ stage the resolutions with git add first.",
                 arguments: &[],
                 purpose: "Cancel only the current restack rebase.",
                 details: "This does not undo a deletion, a fold, a modify or squash commit,
-saved parent links or completed replays.",
+saved parent links or completed replays.
+
+For a partially landed sync, bs abort automatically completes checkout
+and offers local branch cleanup (default: keep).
+Aborting does not undo confirmed landings. Retry unfinished arms
+from trunk with the printed bs restack --stack commands.",
                 examples: "bs abort",
             },
         ],
@@ -830,10 +839,35 @@ mod tests {
 
         for text in [
             "switch to trunk",
+            "up-to-date trunk",
             "eligible local branches",
-            "default: No",
+            "default: keep",
             "Non-interactive",
             "cleanup candidates",
+            "final bs continue",
+            "successful bs abort",
+        ] {
+            assert!(page.contains(text), "{page}");
+        }
+        for command in ["continue", "abort"] {
+            let page = get_help(command);
+
+            for text in [
+                "partially landed sync",
+                &format!("bs {command} automatically"),
+                "checkout",
+                "local branch cleanup",
+                "default: keep",
+            ] {
+                assert!(page.contains(text), "{page}");
+            }
+        }
+        let page = get_help("abort");
+
+        for text in [
+            "does not undo confirmed landings",
+            "from trunk",
+            "bs restack --stack",
         ] {
             assert!(page.contains(text), "{page}");
         }

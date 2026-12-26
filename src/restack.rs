@@ -25,7 +25,7 @@ pub(crate) mod squash;
 mod sync;
 use history::History;
 pub(crate) use modify::{direct_tips, plan_modify, verify_tip};
-use scope::{Reparent, Scope};
+use scope::{Landing, Reparent, Scope};
 
 fn short(reference: &str) -> &str {
     reference.strip_prefix("refs/heads/").unwrap_or(reference)
@@ -437,8 +437,13 @@ fn replay(
     } else {
         0
     };
+    let mut checkout = if start == 0 {
+        scope.branch
+    } else {
+        &edges[start - 1].child
+    };
     for (index, edge) in edges.iter().enumerate().skip(start) {
-        replay_one(
+        let did_rebase = replay_one(
             &mut state,
             edge,
             scope,
@@ -452,6 +457,9 @@ fn replay(
                 .text("\n")
                 .append(scope.rerun(&state, &edges[index..]))
         })?;
+        if did_rebase {
+            checkout = &edge.child;
+        }
     }
     if scope.roots.is_empty() && !scope.descendants_only {
         for edge in &state.edges {
@@ -468,6 +476,22 @@ fn replay(
             }
         }
     }
+    if let Some(Landing::Sync(tips)) = &scope.landed {
+        let outcome = if start == 0 {
+            sync::Outcome::Sync
+        } else {
+            sync::Outcome::Continued
+        };
+        return sync::finish_partial(
+            scope,
+            tips,
+            &state,
+            expected.as_ref().expect("sync pins replay tips"),
+            checkout,
+            outcome,
+            invocation,
+        );
+    }
     restore(scope.branch, expected.is_some(), invocation)?;
     if let Some(expected) = &expected {
         scope.verify_selected(expected, &state)?;
@@ -483,7 +507,7 @@ fn replay_one(
     invocation: &mut crate::Invocation,
     checkpoint: usize,
     expected: Option<&mut stack::Inspection>,
-) -> Result<()> {
+) -> Result<bool> {
     let (parent, tip) = if let Some(expected) = &expected {
         modify::verify_edge(expected, edge)?;
         (
@@ -499,10 +523,12 @@ fn replay_one(
     let child = short(&edge.child);
     if parent == edge.cutoff {
         invocation.status(format_args!("{child} is up to date"));
-        return Ok(());
+        return Ok(false);
     }
     let mut transition = None;
-    if scope.reparent.is_some() || !is_inherited(History::Local, edge, &parent, &tip)? {
+    let needs_rebase =
+        scope.reparent.is_some() || !is_inherited(History::Local, edge, &parent, &tip)?;
+    if needs_rebase {
         if current()? != edge.child {
             checkout::protect_files(&tip, None)?;
             nav::switch_for_update(&edge.child, scope.branch, invocation)?;
@@ -575,7 +601,7 @@ fn replay_one(
     if let Some(expected) = expected {
         expected.tips.get_mut(&edge.child).unwrap().oid = updated;
     }
-    Ok(())
+    Ok(needs_rebase)
 }
 
 fn recovery_checks(reason: Diagnostic) -> Diagnostic {
@@ -769,11 +795,12 @@ pub(super) fn resume(command: &str, invocation: &mut crate::Invocation) -> Resul
         || !matches_rebase(&dir, edge, tip, parent)
         || fs::read_to_string(dir.join("butter-head")).map_err(|_| invalid())?
             != run_git(&["rev-parse", "--verify", "HEAD"])?
-        || match scope.landed {
-            Some(oid) => {
+        || match &scope.landed {
+            Some(Landing::Sync(_)) => !scope.valid_sync(&state, &inspection),
+            Some(Landing::LegacyReturn(oid)) => {
                 inspection.tips.contains_key(branch)
                     || nav::is_symbolic_branch(branch)?
-                    || git::resolve_reference(branch)?.oid != oid
+                    || git::resolve_reference(branch)?.oid != *oid
             }
             None if scope.descendants_only => !state.edges.iter().any(|e| e.child == branch),
             None if scope.pins_return() => false,
@@ -800,6 +827,17 @@ pub(super) fn resume(command: &str, invocation: &mut crate::Invocation) -> Resul
                 .rerun(&state, &edges[index..])
                 .render(invocation.stdout())
         );
+        if let Some(Landing::Sync(tips)) = &scope.landed {
+            return sync::finish_partial(
+                &scope,
+                tips,
+                &state,
+                &inspection,
+                child,
+                sync::Outcome::Aborted,
+                invocation,
+            );
+        }
         return restore(return_branch, verify, invocation);
     }
     // A newly assigned parent cannot prove inheritance. Keep the pinned ranges.
