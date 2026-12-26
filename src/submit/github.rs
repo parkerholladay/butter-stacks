@@ -101,10 +101,27 @@ fn id(value: &Value) -> Result<u64> {
         .ok_or_else(|| "invalid GitHub ID or PR number".into())
 }
 
+pub(super) fn pr_url(repo: &str, number: u64) -> String {
+    format!("https://github.com/{repo}/pull/{number}")
+}
+
 impl<'a> Github<'a> {
     pub fn connect(repo: &'a str) -> Result<Self> {
         let viewer = id(&object("GET", "user", &[])?["id"])?;
         Ok(Self { repo, viewer })
+    }
+
+    pub fn open_pr(&self, number: u64) -> Result<()> {
+        let url = pr_url(self.repo, number);
+        let has_opened = Command::new("gh")
+            .args(["pr", "view", &url, "--web"])
+            .env("GH_PROMPT_DISABLED", "1")
+            .output()
+            .is_ok_and(|output| output.status.success());
+        if !has_opened {
+            return Err(warning("could not open the browser").text(format!("; visit {url}")));
+        }
+        Ok(())
     }
 
     fn list(&self, route: &str, fields: &[(&str, &str)]) -> Result<Vec<Value>> {

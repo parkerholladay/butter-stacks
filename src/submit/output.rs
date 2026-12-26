@@ -72,7 +72,7 @@ impl Output {
             Some(number) => {
                 let label = format!("#{number}");
                 budget = budget.saturating_sub(1 + label.width());
-                let url = || format!("https://github.com/{repo}/pull/{number}");
+                let url = || super::github::pr_url(repo, number);
                 match self.label {
                     Label::Url => format!(" {}", url()),
                     Label::Number => format!(" {label}"),
