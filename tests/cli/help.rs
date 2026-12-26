@@ -1,6 +1,7 @@
 use super::*;
 
-pub(super) const COMMANDS: [&str; 32] = [
+pub(super) const COMMANDS: [&str; 33] = [
+    "guide",
     "init",
     "create",
     "track",
@@ -262,6 +263,7 @@ fn distinguishes_the_quick_reference_from_the_full_index() {
     assert!(quick.contains("bs help <command>"));
     assert!(!full.contains("bs help <command>"));
     for (topic, option) in [
+        ("guide", "--next"),
         ("track", "--refresh"),
         ("rename", "--force"),
         ("info", "--branch"),
@@ -357,7 +359,7 @@ fn shows_the_same_topic_in_both_orders_without_setup() {
             assert!(topic.starts_with("Usage: bs create [<branch>]"));
             assert!(topic.contains("Non-interactive use requires a name"));
         }
-        if matches!(command, "create" | "help") {
+        if matches!(command, "guide" | "create" | "help") {
             for alias in ALIASES {
                 assert_eq!(get_help(&f, &[alias, command]), topic);
                 assert_eq!(get_help(&f, &[command, alias]), topic);

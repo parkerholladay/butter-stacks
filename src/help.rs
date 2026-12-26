@@ -65,6 +65,24 @@ const GROUPS: &[(&str, &[Command])] = &[
         "Start a stack",
         &[
             Command {
+                name: "guide",
+                summary: "Practice stacking in a separate local repository",
+                arguments: &["[--next] [--dry-run]"],
+                purpose: "Practice stacking in a separate local repository. No GitHub needed.",
+                details: "Build a two-layer stack. When you amend the parent with bs modify,
+the child restacks automatically. After git commit --amend,
+you'll preview and run bs restack yourself.
+
+Run bs guide anywhere to create the practice repository. Change to the
+printed directory and follow the instructions. Run bs guide again to
+find the repository or review your goal at its root.
+
+  --next     Check progress at the practice root and prepare the next
+             edit when ready.
+  --dry-run  Preview setup or the next step without making changes.",
+                examples: "bs guide\n  bs guide --next --dry-run\n  bs guide --next",
+            },
+            Command {
                 name: "init",
                 summary: "Set the local trunk",
                 arguments: &["[<local-trunk>]", "-- <local-trunk>"],
@@ -779,7 +797,8 @@ mod tests {
         super::render(args, super::Color(false))
     }
 
-    const TOPICS: [&str; 32] = [
+    const TOPICS: [&str; 33] = [
+        "guide",
         "init",
         "create",
         "track",
@@ -971,7 +990,8 @@ mod tests {
             let page = render(&["help".into(), command.into()]).unwrap().unwrap();
             let supports_preview = matches!(
                 command,
-                "create"
+                "guide"
+                    | "create"
                     | "track"
                     | "untrack"
                     | "modify"

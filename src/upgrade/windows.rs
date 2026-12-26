@@ -24,7 +24,7 @@ pub(super) fn is_reparse(metadata: &fs::Metadata) -> bool {
     metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
 }
 
-pub(super) fn has_single_link(path: &Path) -> io::Result<bool> {
+pub(crate) fn has_single_link(path: &Path) -> io::Result<bool> {
     let file = File::open(path)?;
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: the handle stays open and info is writable for the call.

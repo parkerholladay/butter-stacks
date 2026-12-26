@@ -31,6 +31,12 @@ copy, run [`bs uninstall`](CLI.md#uninstall).
 
 ## Quick start
 
+Run [`bs guide`](CLI.md#guide) anywhere to create a separate practice
+repository. You'll build a two-layer stack and compare `bs modify` with
+`git commit --amend`. No GitHub needed.
+
+### Use an existing checkout
+
 From a Git checkout where `trunk` and `feature` are existing local branches,
 check out `trunk`, then initialize and track `feature`:
 

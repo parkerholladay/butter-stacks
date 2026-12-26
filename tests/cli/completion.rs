@@ -571,6 +571,13 @@ fn completes_maintenance_commands_offline_without_versions_or_used_options() {
         (&["uninstall", "--yes", "--q"], "--quiet\n"),
         (&["uninstall", "--yes", "--yes", "--q"], ""),
         (&["uninstall", "extra", "--y"], ""),
+        (&["gui"], "guide\n"),
+        (&["help", "gui"], "guide\n"),
+        (&["guide", "--dry-run", "--ne"], "--next\n"),
+        (&["guide", "--next", "--d"], "--dry-run\n"),
+        (&["guide", "--next", "--ne"], ""),
+        (&["guide", "--next", "--dry-run", "--q"], "--quiet\n"),
+        (&["guide", "--next", "--next", ""], ""),
         (&["upg"][..], "upgrade\n"),
         (&["help", "upg"], "upgrade\n"),
         (&["upgrade", "--c"], "--check\n"),
@@ -754,6 +761,7 @@ fn completes_help_and_aliases_once_and_distinguishes_literal_branch_positions() 
         assert_eq!(candidates(&[command, "--", "-"]), "");
     }
     assert!(f.run_butter(&repo, &["init", "trunk"]).status.success());
+    assert_eq!(candidates(&["guide", "tr"]), "");
     assert_eq!(candidates(&["track", "help", "--parent", ""]), "trunk\n");
     assert_eq!(candidates(&["track", "--dry-run", "--", "he"]), "help\n");
     for words in [
