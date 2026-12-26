@@ -227,7 +227,9 @@ impl Pager {
     fn send_report(mut self, report: &str) -> bool {
         let stripped;
         let text = if self.is_plain {
-            stripped = visible_text(report).collect::<String>();
+            let (mut plain, body) = terminal::logo::split_plain_header(report);
+            plain.extend(visible_text(body));
+            stripped = plain;
             &stripped
         } else {
             report

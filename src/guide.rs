@@ -300,6 +300,7 @@ pub(super) fn run(args: &[String], invocation: &Invocation) -> CliResult<()> {
     let goal = if new {
         if !preview {
             start(&root).map_err(|e| e.text(format!("; inspect {path} before retrying")))?;
+            print!("{}", color.stdout_logo());
         }
         Goal::Init
     } else {

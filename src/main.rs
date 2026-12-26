@@ -105,6 +105,9 @@ fn dispatch(args: &[String], invocation: &mut Invocation) -> CliResult<()> {
                 }
             };
             git::require_supported_version()?;
+            if !invocation.quiet {
+                print!("{}", invocation.stdout().stdout_logo());
+            }
             init::initialize(trunk, invocation)
         }
         [command, rest @ ..]
