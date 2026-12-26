@@ -319,6 +319,12 @@ fn options_for_command(previous: &[String], is_noninteractive: bool) -> Option<V
         return Some(topics);
     }
     let mut flags = match command.as_str() {
+        "guide" => match crate::guide::parse_args(args).ok()? {
+            (false, false) => vec!["--next", "--dry-run"],
+            (true, false) => vec!["--dry-run"],
+            (false, true) => vec!["--next"],
+            (true, true) => vec![],
+        },
         "uninstall" if args.is_empty() => vec!["--yes"],
         "uninstall" if args == ["--yes"] => vec![],
         "upgrade" => {
@@ -985,7 +991,7 @@ mod tests {
 
     #[test]
     fn distinguishes_command_and_help_topic_choices() {
-        let topics = "init create track untrack ls trunk parent children info switch up down top bottom modify absorb pop delete fold squash rename move reorder restack sync continue abort submit upgrade uninstall completion help";
+        let topics = "guide init create track untrack ls trunk parent children info switch up down top bottom modify absorb pop delete fold squash rename move reorder restack sync continue abort submit upgrade uninstall completion help";
         let aliases = "c tr ut l sw co u d t b m ab dl f sq rn mv ro r y cn s update";
         for (input, suffix) in [
             ("", "--help -h --version -V"),

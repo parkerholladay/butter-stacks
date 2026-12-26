@@ -1,0 +1,500 @@
+use super::*;
+use std::collections::BTreeMap;
+
+fn command(f: &Fixture, cwd: &Path) -> Command {
+    let mut cmd = f.command(env!("CARGO_BIN_EXE_bs"), cwd);
+    cmd.env("GIT_TERMINAL_PROMPT", "0")
+        .env("LOCALAPPDATA", f.home.join(".local/share"));
+    cmd
+}
+
+fn root(f: &Fixture) -> PathBuf {
+    let base = if cfg!(target_os = "macos") {
+        "Library/Application Support"
+    } else {
+        ".local/share"
+    };
+    f.home.join(base).join("butter-stacks/hello-bs")
+}
+
+fn snapshot(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut files = BTreeMap::new();
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_symlink() {
+            files.insert(
+                path.clone(),
+                fs::read_link(path)
+                    .unwrap()
+                    .into_os_string()
+                    .into_encoded_bytes(),
+            );
+        } else if path.is_dir() {
+            files.insert(path.clone(), vec![]);
+            files.extend(snapshot(&path));
+        } else {
+            files.insert(path.clone(), fs::read(path).unwrap());
+        }
+    }
+    files
+}
+
+fn check_overrides(f: &Fixture, cwd: &Path, args: &[&str]) {
+    let repo = f.root.join("repo");
+    let before = snapshot(&f.root);
+    for key in ["GIT_DIR", "GIT_INDEX_FILE"] {
+        for preview in [true, false] {
+            let mut cmd = command(f, cwd);
+            cmd.args(args);
+            if preview {
+                cmd.arg("--dry-run");
+            }
+            if key == "GIT_DIR" {
+                cmd.env(key, repo.join(".git")).env("GIT_WORK_TREE", &repo);
+            } else {
+                cmd.env(key, repo.join(".git/index"));
+            }
+
+            let out = f.run_command(&mut cmd);
+
+            assert!(!out.status.success() && out.stdout.is_empty());
+            let msg = String::from_utf8(out.stderr).unwrap();
+            assert!(msg.contains(key) && msg.contains("clean shell"));
+            assert!(
+                !msg.contains("git ")
+                    && !msg.contains("bs create")
+                    && !msg.contains(repo.to_str().unwrap())
+            );
+            assert_eq!(before, snapshot(&f.root));
+        }
+    }
+}
+
+fn run(f: &Fixture, cwd: &Path, args: &[&str]) -> String {
+    let out = f.run_command(command(f, cwd).args(args));
+    assert!(
+        out.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.stderr.is_empty());
+    String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn practices_automatic_and_manual_replay_offline() {
+    let mut f = harness::setup();
+    #[cfg(unix)]
+    {
+        f.wrap_git("case \" $* \" in *' push '*|*' fetch '*) touch \"$HOME/trap\"; exit 1;; esac");
+        install_executable(
+            &f.root.join("git-bin/gh"),
+            "#!/bin/sh\ntouch \"$HOME/trap\"; exit 1",
+            0o700,
+        );
+    }
+    let caller = f.root.join("repo");
+    fs::write(caller.join("dirty"), "keep").unwrap();
+    let repo = root(&f);
+    let bs = |args: &[&str]| run(&f, &repo, args);
+    let git = |args: &[&str]| {
+        String::from_utf8(f.run_git(&repo, args).stdout)
+            .unwrap()
+            .trim()
+            .to_string()
+    };
+    let next = &["guide", "--next"];
+    let check_review = |lesson: &str, change: &str| {
+        let diff = |text: &str| {
+            let cmd = text
+                .lines()
+                .map(str::trim)
+                .find(|s| s.starts_with("git diff"))
+                .unwrap();
+            git(&cmd.split_whitespace().skip(1).collect::<Vec<_>>())
+        };
+        let unstaged = diff(lesson);
+        assert!(
+            unstaged
+                .lines()
+                .any(|line| line.starts_with('+') && line.contains(change))
+        );
+
+        git(&["add", "api.js"]);
+
+        assert_eq!(diff(&bs(next)), unstaged);
+    };
+    check_overrides(&f, &caller, &["guide"]);
+    let original = snapshot(&caller);
+
+    let welcome = run(&f, &caller, &["guide", "--quiet", "--no-interactive"]);
+
+    assert!(welcome.contains("Hello, world! Welcome to Butter Stacks."));
+    assert!(welcome.contains("bs init main"));
+    assert_eq!(original, snapshot(&caller));
+    check_overrides(&f, &caller, &["guide"]);
+    let returned = run(&f, &caller, &["guide"]);
+    assert!(returned.contains("bs guide --next") && !returned.contains("bs init"));
+    let path = repo.to_str().unwrap();
+    let is_cd = |line: &str| line.starts_with("cd ") || line.starts_with("Set-Location ");
+    let suffix = Path::new("butter-stacks").join("hello-bs");
+    let suffix = suffix.to_str().unwrap();
+    for output in [&welcome, &returned] {
+        assert_eq!(output.matches(suffix).count(), 1);
+        assert!(
+            output
+                .lines()
+                .any(|line| is_cd(line) && line.contains(suffix))
+        );
+    }
+    let inside = bs(next);
+    assert!(inside.contains("bs init main"));
+    assert_eq!(inside.matches(path).count(), 1);
+    assert!(inside.lines().any(|line| line == path));
+    assert!(!inside.lines().any(is_cd));
+    bs(&["init", "main"]);
+    assert!(bs(next).contains("bs create api"));
+    git(&["add", "api.js"]);
+    let staged = snapshot(&repo);
+    assert!(bs(next).contains("bs create api"));
+    assert_eq!(staged, snapshot(&repo));
+    bs(&["create", "api", "-am", "Search the catalog"]);
+    assert!(bs(next).contains("bs create web"));
+    bs(&["create", "web", "-am", "Show search results"]);
+    let web = git(&["rev-parse", "web"]);
+    assert!(bs(next).contains("bs down"));
+    bs(&["down"]);
+    let sort = bs(next);
+    assert!(sort.contains("bs modify -u -n"));
+    check_review(&sort, ".sort()");
+    git(&["restore", "--staged", "--", "api.js"]);
+    bs(&["modify", "-u", "-n"]);
+    assert_eq!(git(&["branch", "--show-current"]), "api");
+    let sorted = git(&["rev-parse", "api"]);
+    assert_eq!(git(&["rev-parse", "web^"]), sorted);
+    let replayed = git(&["rev-parse", "web"]);
+    assert_ne!(web, replayed);
+    check_overrides(&f, &repo, next);
+    let before = snapshot(&f.root);
+    assert!(bs(&["guide", "--dry-run", "--next"]).contains("Would prepare api.js"));
+    assert_eq!(snapshot(&f.root), before);
+    let empty = bs(next);
+    assert!(empty.contains("git commit --amend --no-edit"));
+    check_overrides(&f, &repo, next);
+    check_review(&empty, "q ?");
+    git(&["commit", "--amend", "--no-edit"]);
+    assert!(bs(next).contains("bs restack --dry-run"));
+    let state = || fs::read_to_string(repo.join(".git/butter-stacks")).unwrap();
+    assert!(state().contains(&format!("refs/heads/web\trefs/heads/api\t{sorted}")));
+    assert_eq!(git(&["rev-parse", "web"]), replayed);
+    let saved = state();
+    let tracking = repo.join(".git/butter-stacks");
+    fs::write(
+        &tracking,
+        saved.replace(&sorted, &git(&["rev-parse", "api"])),
+    )
+    .unwrap();
+    reject(&f, &repo, next);
+    fs::write(&tracking, saved).unwrap();
+    let before = snapshot(&repo);
+    bs(&["restack", "--dry-run"]);
+    assert_eq!(before, snapshot(&repo));
+    bs(&["restack"]);
+    bs(&["up"]);
+    let api = git(&["rev-parse", "api"]);
+    assert_eq!(git(&["rev-parse", "web^"]), api);
+    assert!(state().contains(&format!("refs/heads/web\trefs/heads/api\t{api}")));
+    assert_eq!(git(&["rev-list", "--count", "main..web"]), "2");
+    assert!(git(&["show", "web:api.js"]).contains(".sort() : []"));
+    assert_eq!(git(&["remote"]), "");
+    let before = snapshot(&repo);
+    let done = bs(next);
+    assert!(done.contains("api → main, then web → api") && done.contains("bs help submit"));
+    assert_eq!(bs(next), done);
+    assert_eq!(before, snapshot(&repo));
+    assert_eq!(original, snapshot(&caller));
+    assert!(!f.home.join("trap").exists());
+}
+
+fn reject(f: &Fixture, cwd: &Path, args: &[&str]) {
+    let before = snapshot(&f.root);
+
+    let out = f.run_command(command(f, cwd).args(args));
+
+    assert!(!out.status.success(), "{args:?}");
+    assert!(out.stdout.is_empty() && !out.stderr.is_empty());
+    assert_eq!(before, snapshot(&f.root));
+}
+
+#[test]
+fn rejects_shared_reflogs_before_handoff_or_preparation() {
+    let f = Fixture::new();
+    let repo = root(&f);
+    run(&f, &f.root, &["guide"]);
+    run(&f, &repo, &["init", "main"]);
+    let outside = f.root.join("keep");
+    fs::write(&outside, "unrelated").unwrap();
+
+    for name in [
+        "HEAD",
+        "refs/heads/main",
+        "refs/heads/api",
+        "refs/heads/web",
+    ] {
+        let log = repo.join(".git/logs").join(name);
+        if log.exists() {
+            fs::remove_file(&log).unwrap();
+        }
+        fs::hard_link(&outside, &log).unwrap();
+
+        reject(&f, &f.root, &["guide"]);
+        reject(&f, &repo, &["guide", "--next"]);
+        fs::remove_file(log).unwrap();
+    }
+    assert!(run(&f, &repo, &["guide", "--next"]).contains("bs create api"));
+}
+
+#[test]
+fn previews_do_not_write_git_traces() {
+    let f = Fixture::new();
+    let trace = f.home.join("trace");
+    let preview = |cwd: &Path, args: &[&str]| {
+        let out = f.run_command(command(&f, cwd).env("GIT_TRACE", &trace).args(args));
+        assert!(out.status.success() && !trace.exists(), "{out:?}");
+    };
+
+    preview(&f.root, &["guide", "--dry-run"]);
+    run(&f, &f.root, &["guide"]);
+    preview(&root(&f), &["guide", "--next", "--dry-run"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn rejects_redirected_branch_storage_before_handoff() {
+    let f = Fixture::new();
+    let repo = root(&f);
+    run(&f, &f.root, &["guide"]);
+    run(&f, &repo, &["init", "main"]);
+    f.run_git(
+        &f.root,
+        &["clone", "--no-hardlinks", repo.to_str().unwrap(), "other"],
+    );
+    let heads = repo.join(".git/refs/heads");
+    fs::rename(&heads, repo.join(".git/original-heads")).unwrap();
+    std::os::unix::fs::symlink(f.root.join("other/.git/refs/heads"), heads).unwrap();
+
+    reject(&f, &repo, &["guide", "--next"]);
+    reject(&f, &f.root, &["guide"]);
+}
+
+#[test]
+fn global_ignore_cannot_hide_lesson_files() {
+    let f = Fixture::new();
+    let config = f.home.join(".config/git");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(config.join("ignore"), ".gitattributes\n*.js\n").unwrap();
+
+    run(&f, &f.root, &["guide"]);
+    let repo = root(&f);
+    run(&f, &repo, &["init", "main"]);
+    run(&f, &repo, &["guide", "--next"]);
+
+    assert_eq!(
+        f.run_git(&repo, &["status", "--short"]).stdout,
+        b"?? api.js\n"
+    );
+}
+
+#[test]
+fn global_attributes_cannot_reencode_the_starter() {
+    let f = Fixture::new();
+    let config = f.home.join("xdg");
+    fs::create_dir_all(config.join("git")).unwrap();
+    fs::write(
+        config.join("git/attributes"),
+        ".gitattributes working-tree-encoding=UTF-16LE\n",
+    )
+    .unwrap();
+    let mut cmd = command(&f, &f.root);
+    cmd.env("XDG_CONFIG_HOME", config).arg("guide");
+
+    assert!(f.run_command(&mut cmd).status.success());
+    let out = f.run_command(cmd.current_dir(root(&f)).arg("--next"));
+
+    assert!(out.status.success(), "{out:?}");
+}
+
+#[test]
+fn previews_and_stops_leave_both_directories_alone() {
+    let f = Fixture::new();
+    let repo = root(&f);
+    let next = &["guide", "--next"];
+    let preview = &["guide", "--dry-run"];
+    for flag in ["--dry-run", "--next", "demo"] {
+        reject(&f, &f.root, &["guide", flag, flag]);
+    }
+    reject(&f, &f.root, next);
+    let before = snapshot(&f.root);
+    let setup = run(&f, &f.root, preview);
+
+    let path = repo.to_str().unwrap();
+    assert_eq!(setup.matches(path).count(), 1);
+    assert!(setup.lines().any(|line| line == path));
+    assert!(setup.contains("Would create") && setup.contains("cannot verify"));
+    for instruction in ["cd ", "Set-Location", "bs init", "bs guide --next"] {
+        assert!(!setup.contains(instruction), "{setup}");
+    }
+    assert_eq!(before, snapshot(&f.root));
+    run(&f, &f.root, &["guide"]);
+    let before = snapshot(&f.root);
+    assert!(run(&f, &f.root, preview).contains("bs guide --next"));
+    assert_eq!(before, snapshot(&f.root));
+    reject(&f, &f.root, next);
+    run(&f, &repo, &["init", "main"]);
+    for name in [".git/MERGE_HEAD", "other", "api.js"] {
+        let path = repo.join(name);
+        fs::write(&path, "mine").unwrap();
+        reject(&f, &repo, next);
+        reject(&f, &repo, &["guide", "--next", "--dry-run"]);
+        fs::remove_file(path).unwrap();
+    }
+    let external = f.root.join("keep");
+    fs::write(&external, "mine").unwrap();
+    let path = repo.join("api.js");
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&external, &path).unwrap();
+        reject(&f, &repo, next);
+        fs::remove_file(&path).unwrap();
+    }
+    run(&f, &repo, next);
+    f.run_git(&repo, &["add", "api.js"]);
+    fs::write(&path, "mine").unwrap();
+    reject(&f, &repo, next);
+    f.run_git(&repo, &["restore", "api.js"]);
+    run(&f, &repo, &["create", "api", "-am", "Alternative message"]);
+    fs::hard_link(path, f.root.join("link")).unwrap();
+    reject(&f, &repo, next);
+    fs::remove_file(f.root.join("link")).unwrap();
+    f.run_git(&repo, &["branch", "extra"]);
+    reject(&f, &repo, next);
+    fs::write(repo.join(".git/hello-bs"), "bad").unwrap();
+    reject(&f, &f.root, &["guide"]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn guards_the_destination_and_ignores_global_setup() {
+    let f = harness::setup();
+    let caller = f.root.join("repo");
+    let data = f.root.join("my 'data $HOME");
+    let mut cmd = f.command(env!("CARGO_BIN_EXE_bs"), &caller);
+    cmd.arg("guide");
+    let linked = f.root.join("linked");
+    f.run_git(
+        &caller,
+        &["worktree", "add", "--detach", linked.to_str().unwrap()],
+    );
+    for path in [
+        &caller,
+        &linked,
+        &caller.join(".git/objects"),
+        &f.root.join("relative/../data"),
+    ] {
+        assert!(
+            !f.run_command(cmd.env("XDG_DATA_HOME", path))
+                .status
+                .success()
+        );
+        assert!(!path.join("butter-stacks").exists());
+    }
+    fs::create_dir(&data).unwrap();
+    let app = data.join("butter-stacks");
+    std::os::unix::fs::symlink(&caller, &app).unwrap();
+    assert!(
+        !f.run_command(cmd.env("XDG_DATA_HOME", &data))
+            .status
+            .success()
+    );
+    fs::remove_file(&app).unwrap();
+    fs::create_dir(&app).unwrap();
+    let repo = app.join("hello-bs");
+    fs::create_dir(&repo).unwrap();
+    assert!(!f.run_command(&mut cmd).status.success());
+    fs::remove_dir(&repo).unwrap();
+    let config = f.home.join(".gitconfig");
+    fs::write(
+        &config,
+        "[commit]\n gpgSign = true\n[core]\n hooksPath = ~/hooks\n",
+    )
+    .unwrap();
+    let hooks = f.home.join("hooks");
+    fs::create_dir(&hooks).unwrap();
+    install_executable(
+        &hooks.join("pre-commit"),
+        "#!/bin/sh\ntouch \"$HOME/trap\"; exit 1",
+        0o700,
+    );
+    let home = snapshot(&f.home);
+
+    let out = f.run_command(
+        cmd.env("GIT_CONFIG_GLOBAL", config)
+            .env("GIT_TEMPLATE_DIR", hooks),
+    );
+
+    assert!(out.status.success(), "{out:?}");
+    let text = String::from_utf8(out.stdout).unwrap();
+    let cd = text.lines().find(|s| s.starts_with("cd ")).unwrap();
+    let entered = f.run_command(
+        f.command("bash", &caller)
+            .args(["-c", &format!("{cd} && pwd")]),
+    );
+    assert_eq!(
+        String::from_utf8(entered.stdout).unwrap().trim_end(),
+        repo.to_str().unwrap()
+    );
+    assert_eq!(home, snapshot(&f.home));
+    assert!(!repo.join(".git/pre-commit").exists());
+    f.run_git(
+        &repo,
+        &["config", "core.worktree", caller.to_str().unwrap()],
+    );
+    assert!(
+        !f.run_command(cmd.current_dir(repo).arg("--next"))
+            .status
+            .success()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn keeps_partial_setup_and_styles_only_the_receiving_terminal() {
+    let mut f = harness::setup();
+    let args = ["guide", "--dry-run"];
+    let (styled, plain) = f.assert_color_parity(Terminal::Stdout(100), &args, true);
+    assert!(styled.contains("\x1b[1mDry run:"));
+    let practice = harness::setup();
+    let welcome = practice.terminal(Terminal::Stdout(100), &["guide"], true);
+    assert!(welcome.contains("\x1b[36mbs init main"));
+    let out = f.run_command(
+        f.terminal_command(Some(Terminal::Stdout(100)))
+            .env("NO_COLOR", "1")
+            .env("TERM", "xterm")
+            .args(args),
+    );
+    assert_eq!(out.stdout, plain.as_bytes());
+    assert!(f.terminal_error(&["guide", "--next"]).contains("\x1b[33m"));
+    f.wrap_git("case \" $* \" in *' --version '*) if [ ! -f \"$HOME/new\" ]; then echo 'git version 2.38.1'; exit; fi;; *' commit '*) exit 1;; esac");
+    reject(&f, &f.root, &["guide"]);
+    assert!(!root(&f).exists());
+    fs::write(f.home.join("new"), "").unwrap();
+    let partial = f.run_butter(&f.root, &["guide"]);
+    assert!(!partial.status.success());
+    assert!(
+        String::from_utf8(partial.stderr)
+            .unwrap()
+            .contains("hello-bs")
+    );
+    assert!(root(&f).join(".git").is_dir());
+    reject(&f, &f.root, &["guide"]);
+}
