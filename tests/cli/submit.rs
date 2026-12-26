@@ -363,6 +363,108 @@ fn setup_fork() -> Fixture {
     f
 }
 
+fn run_interactive(f: &Fixture, args: &[&str], success: bool) -> std::process::Output {
+    let out = f
+        .terminal_env("python3")
+        .args([
+            "-c",
+            r#"
+import os, select, subprocess, sys, tty
+master, slave = os.openpty()
+tty.setraw(slave)
+child = subprocess.run(sys.argv[1:], stdin=slave, stderr=slave, timeout=15)
+while select.select([master], [], [], 0)[0]:
+    sys.stderr.buffer.write(os.read(master, 4096))
+sys.exit(child.returncode)
+"#,
+            env!("CARGO_BIN_EXE_bs"),
+            "--no-color",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.success(), success, "{out:?}");
+    out
+}
+
+#[test]
+fn opens_only_the_last_published_pr_after_navigation_even_on_forks() {
+    let f = setup_fork();
+    run(&f, &["submit"], true);
+    let mut data = state(&f);
+    data["prs"][0]["number"] = json!(9);
+    data["comments"] = json!([]);
+    save(&f, &data);
+    assert!(!calls(&f).contains("WEB "));
+
+    let out = run_interactive(&f, &["s", "--stack", "-q"], true);
+    let log = calls(&f);
+
+    assert!(out.stdout.is_empty() && out.stderr.is_empty(), "{out:?}");
+    assert_eq!(log.matches("WEB ").count(), 1);
+    assert!(log.ends_with("WEB https://github.com/team/example/pull/4 {}\n"));
+    assert!(log.contains("POST repos/team/example/issues/4/comments"));
+
+    git(&f, &["switch", "b"]);
+    let out = run_interactive(&f, &["submit"], true);
+    let log = calls(&f);
+
+    assert!(String::from_utf8_lossy(&out.stdout).contains("pull/3 (up to date)"));
+    assert_eq!(log.matches("WEB ").count(), 1);
+    assert!(log.ends_with("WEB https://github.com/team/example/pull/3 {}\n"));
+}
+
+#[test]
+fn skips_browser_on_preview_comment_failure_and_opt_out() {
+    let f = setup();
+    let mut data = state(&f);
+    data["fail"] = json!("POST repos/team/example/issues/2/comments");
+    save(&f, &data);
+
+    run_interactive(&f, &["submit", "--dry-run"], true);
+    let out = run_interactive(&f, &["submit"], false);
+
+    assert!(String::from_utf8_lossy(&out.stderr).contains("writing comment for #2"));
+    assert!(!calls(&f).contains("WEB "));
+
+    let mut data = state(&f);
+    data["fail"] = Value::Null;
+    save(&f, &data);
+
+    run_interactive(&f, &["submit", "--no-interactive"], true);
+    run_interactive(&f, &["submit", "--no-web", "--stack", "--no-verify"], true);
+
+    assert!(!calls(&f).contains("WEB "));
+}
+
+#[test]
+fn warns_with_a_manual_link_without_failing_quiet_submit() {
+    let f = setup();
+    let mut data = state(&f);
+    data["fail"] = json!("WEB");
+    save(&f, &data);
+
+    let out = run_interactive(&f, &["submit", "-q"], true);
+    let error = String::from_utf8(out.stderr).unwrap();
+
+    assert!(out.stdout.is_empty());
+    assert!(error.contains("bs:") && error.contains("https://github.com/team/example/pull/2"));
+    assert!(!error.contains("rerun") && !error.contains("browser stderr"));
+}
+
+#[test]
+fn rejects_duplicate_or_valued_no_web_with_submit_usage() {
+    let f = Fixture::new();
+    fs::create_dir_all(f.root.join("repo")).unwrap();
+    for args in ["--no-web --no-web", "--no-web=true", "--no-web false"] {
+        let args = format!("submit {args}");
+
+        let error = run(&f, &args.split_whitespace().collect::<Vec<_>>(), false);
+
+        assert!(error.contains("[--no-web]"), "{error}");
+    }
+}
+
 fn run_submit(f: &Fixture, width: Option<u16>, term: &str, args: &[&str]) -> std::process::Output {
     let mut cmd = f.terminal_command(width.map(super::Terminal::Stdout));
     cmd.env("TERM", term);

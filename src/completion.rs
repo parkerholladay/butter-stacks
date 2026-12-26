@@ -407,6 +407,9 @@ fn options_for_command(previous: &[String], is_noninteractive: bool) -> Option<V
             if !parsed.no_verify {
                 flags.push("--no-verify");
             }
+            if !parsed.no_web {
+                flags.push("--no-web");
+            }
             flags
         }
         "untrack" => match crate::untrack::parse_args(args).ok()? {
@@ -854,7 +857,7 @@ mod tests {
             "sync --stack api --dry-run",
             "restack --dry-run --stack api",
             "top --stack api",
-            "submit --stack --dry-run --no-verify",
+            "submit --stack --dry-run --no-verify --no-web",
             "untrack --missing --dry-run",
             "track --refresh --dry-run",
             "help help",
@@ -902,8 +905,9 @@ mod tests {
             ("delete api -f --upstack", "--dry-run"),
             ("restack --stack api", "--dry-run"),
             ("sync --dry-run", "--stack"),
-            ("submit --stack", "--dry-run --no-verify"),
-            ("submit --no-verify", "--stack --dry-run"),
+            ("submit --stack", "--dry-run --no-verify --no-web"),
+            ("submit --no-verify", "--stack --dry-run --no-web"),
+            ("submit --no-web", "--stack --dry-run --no-verify"),
             ("upgrade --check", "--version"),
             ("completion fish", "--print"),
             (

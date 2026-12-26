@@ -280,6 +280,19 @@ fn run_completion(fixture: &Fixture, cwd: &Path, script: &str) -> String {
 }
 
 #[test]
+fn offers_no_web_once_only_for_submit() {
+    let f = Fixture::new();
+
+    let replies = run_completion(
+        &f,
+        &f.root,
+        "tab submit --no-w; tab s --stack --no-w; tab submit --no-web --no-w; tab sync --no-w",
+    );
+
+    assert_eq!(replies, "[--no-web]\n[--no-web]\n[]\n[]\n");
+}
+
+#[test]
 fn completes_global_options_without_consuming_prefixes_values_or_literals() {
     let f = Fixture::new();
 

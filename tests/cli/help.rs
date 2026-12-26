@@ -327,6 +327,7 @@ fn shows_the_same_topic_in_both_orders_without_setup() {
     let f = Fixture::new();
     for command in COMMANDS {
         let topic = get_help(&f, &["help", command]);
+        assert_eq!(topic.contains("--no-web"), command == "submit", "{topic}");
         assert_eq!(
             topic.contains("--no-verify"),
             matches!(command, "create" | "modify" | "squash" | "submit"),
