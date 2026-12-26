@@ -111,9 +111,8 @@ Run it from `api` to include both arms.
 Once `api` lands, syncing from `web` restacks both `web` and `mobile` onto
 trunk, then `ui` onto `web`.
 
-Landed branches are untracked but kept locally by default. When the entire
-stack lands, `bs sync` normally switches to trunk. See [sync](CLI.md#sync)
-for cleanup options and exceptions.
+Landed branches are untracked but kept locally by default. If your starting
+branch landed, [`bs sync`](CLI.md#sync) normally switches to trunk.
 
 Butter Stacks also works with Git's native fixup and autosquash workflow.
 After `git rebase -i --autosquash --update-refs`, `bs restack` can

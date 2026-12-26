@@ -659,21 +659,28 @@ and preview repairs with `bs track --refresh --dry-run`.
 Resume a rebase paused by `modify`, `delete`, `fold`, `squash`, `move`, `reorder`,
 `restack` or `sync`. Resolve conflicts and stage the resolutions first.
 Repeat for any further conflicts as `bs continue` works through the
-remaining layers.
+remaining layers. If `bs continue` can't resume a rebase, inspect `git status`
+and handle any outstanding Git operation first. Refreshing tracking cannot
+resume an interrupted replay.
+
+For a partially landed [sync](#sync), the final `bs continue` automatically
+completes checkout and offers local branch cleanup (default: keep).
 
 ### `abort`
 
 `bs abort`
 
-Cancel **only the current rebase** and return to the starting branch
-(the target's parent if `delete` removed it). Completed layers stay
-restacked. This does not undo a deletion or reparenting, a fold, a commit made
-by `modify` or `squash`, links saved by `move` or `reorder`, or trunk updates
-or tracking changes made by `sync`. Save unrelated edits before aborting.
+Cancel **only the current rebase** and normally return to the starting branch
+(the target's parent if `delete` removed it). Save unrelated edits before aborting.
+Completed layers stay restacked. This does not undo a deletion or reparenting,
+a fold, a commit made by `modify` or `squash`, links saved by `move` or
+`reorder`, or trunk updates or tracking changes made by `sync`.
 
-To finish later, restack the unfinished branches. If `bs continue` can't
-resume a rebase, inspect `git status` and handle any outstanding Git
-operation first. Refreshing tracking cannot resume an interrupted replay.
+For a partially landed [sync](#sync), `bs abort` does **not** undo confirmed
+landings. It automatically completes checkout and offers local branch cleanup
+(default: keep).
+
+To finish later, follow the printed retry instructions.
 
 ## Sync and submit
 
@@ -716,19 +723,28 @@ saves surviving repairs together with the tracking changes below.
   If another worktree holds an up-to-date trunk, remain on the current branch
   instead. A blocked switch stops sync before untracking.
 - **Some landed:** Untrack landed layers, attach the first survivors to trunk
-  and restack them and their descendants. Return to the starting branch, even
-  if it landed.
+  and restack them and their descendants. Return to the starting branch if it
+  survived; otherwise switch to trunk. If another worktree holds an up-to-date
+  trunk, return to the unchanged starting branch if safe, or stay on the
+  checked-out survivor.
 - **None landed:** Restack the whole stack only if the root lacks current trunk.
 
-**Local cleanup (default: keep).** Only an uninterrupted successful sync
-offers deletion, never a later `bs continue`. Unattended runs keep branches.
-Review the count and names on stderr even with `--quiet`; `y` or `yes`
-deletes the batch. Cancellation or deletion failures don't undo sync.
+**Local cleanup (default: keep).** After checkout, interactive runs show the
+count and names of eligible branches on stderr even with `--quiet`. Answer
+`y` or `yes` to delete the batch. Unattended runs keep all branches.
 
 Only newly confirmed landings in this stack qualify, including verified
-squash merges. `bs` skips branches in use by any worktree, rechecks tips
-and force-deletes locally to accommodate squash merges. It never deletes
-trunk or remote branches. Individual failures are reported and cleanup continues.
+squash merges. `bs` skips missing, changed, symbolic or newly tracked refs
+and branches checked out in any worktree. It rechecks tips before force-deleting
+local branches to accommodate squash merges. It never deletes trunk or remote
+branches. `bs` reports cancellations and individual deletion failures without
+undoing sync. If a deletion fails, cleanup continues with the rest of the batch.
+
+**Recovery.** After a conflict in a partially landed sync, the final `bs continue`
+or a successful `bs abort` automatically completes checkout and offers cleanup
+once, using the original confirmed tips without fetching or querying GitHub again.
+After abort, retry unfinished arms **from trunk** with the printed
+`bs restack --stack` commands, even if you deleted the landed branches.
 
 ### `submit`
 

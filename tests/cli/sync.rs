@@ -24,7 +24,13 @@ fn preview(f: &Fixture, args: &[&str], should_succeed: bool) -> String {
     let output = if should_succeed {
         bs(f, args)
     } else {
-        reject(f, args)
+        let output = f.run_butter(&f.root.join("repo"), args);
+        assert!(!output.status.success(), "{output:?}");
+        assert!(
+            !String::from_utf8_lossy(&output.stdout).contains("Would offer local cleanup"),
+            "{output:?}"
+        );
+        String::from_utf8(output.stderr).unwrap()
     };
 
     assert_eq!(snapshot(), before);
@@ -752,8 +758,7 @@ fn untracks_multiple_or_all_landed_layers_without_deletion() {
 
         bs(&f, &["sync"]);
 
-        let expected = if branch == "c" { "trunk" } else { "b" };
-        assert_eq!(git(&f, &["branch", "--show-current"]), expected);
+        assert_eq!(git(&f, &["branch", "--show-current"]), "trunk");
         assert_eq!(oid(&f, branch), landed);
         assert!(!rows(&f).contains("refs/heads/a\t"));
         assert!(!rows(&f).contains("refs/heads/b\t"));
@@ -863,6 +868,17 @@ mod cleanup {
     const QUESTION: &str = "Delete these local branches? [y/N]";
 
     fn terminal(f: &Fixture, args: &[&str], answer: &str, change: &str, success: bool) -> String {
+        run_terminal(f, "sync", args, answer, change, success)
+    }
+
+    fn run_terminal(
+        f: &Fixture,
+        command: &str,
+        args: &[&str],
+        answer: &str,
+        change: &str,
+        success: bool,
+    ) -> String {
         let output = f
             .terminal_env("python3")
             .args([
@@ -906,14 +922,18 @@ sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
                 answer,
                 change,
                 env!("CARGO_BIN_EXE_bs"),
-                "sync",
+                command,
             ])
             .args(args)
             .output()
             .unwrap();
         let cancel = answer.ends_with(['\x1b', '\x03', '\x04']);
         if cancel {
-            assert!(output.stdout.is_empty(), "{output:?}");
+            if command == "abort" {
+                assert!(String::from_utf8_lossy(&output.stdout).contains("Retry from trunk"));
+            } else {
+                assert!(output.stdout.is_empty(), "{output:?}");
+            }
         } else {
             assert!(output.stderr.is_empty(), "{output:?}");
         }
@@ -930,6 +950,440 @@ sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
             "{text}"
         );
         text
+    }
+
+    fn pause_fork(is_squash: bool) -> Fixture {
+        let f = if is_squash { squash() } else { setup() };
+        fork_mobile(&f);
+        git(&f, &["branch", "alias", "c"]);
+        if is_squash {
+            let answers = [
+                squash_layer(&f, "a", "trunk"),
+                squash_layer(&f, "b", "a"),
+                squash_layer(&f, "c", "b"),
+            ];
+            fs::write(f.root.join("answer"), answers.concat()).unwrap();
+        } else {
+            land(&f, "c");
+        }
+        fs::write(f.root.join("upstream/mobile"), "incoming").unwrap();
+        remote(&f, &["add", "mobile"]);
+        remote(&f, &["commit", "-m", "conflict"]);
+        let stop = terminal(&f, &[], "y\n", "", false);
+        assert!(
+            stop.contains("Stopped restacking mobile") && !stop.contains(QUESTION),
+            "{stop}"
+        );
+        f
+    }
+
+    fn resolve(f: &Fixture, path: &str) {
+        fs::write(f.root.join("repo").join(path), "resolution").unwrap();
+        git(f, &["add", path]);
+    }
+
+    #[test]
+    fn reviews_the_confirmed_fork_once_and_keeps_aborted_work_retryable() {
+        for action in ["continue", "abort"] {
+            let f = pause_fork(true);
+            let queries = fs::read(f.root.join("queries")).unwrap();
+            fs::write(
+                f.root.join("bin/gh"),
+                "#!/bin/sh\necho unexpected >> ../queries\nexit 1\n",
+            )
+            .unwrap();
+            let protected = || {
+                [
+                    oid(&f, "alias"),
+                    oid(&f, "other"),
+                    oid(&f, "trunk"),
+                    remote(&f, &["show-ref"]),
+                ]
+            };
+            let before = protected();
+            let mobile = oid(&f, "mobile");
+            let cutoff = oid(&f, "a");
+            if action == "continue" {
+                resolve(&f, "mobile");
+            }
+
+            let output = run_terminal(&f, action, &["-q"], "yes\n", "", true);
+
+            assert_eq!(
+                output
+                    .matches("3 local branches eligible for deletion:\n  a\n  b\n  c\n")
+                    .count(),
+                1,
+                "{output}"
+            );
+            assert!(output.contains(QUESTION));
+            assert_eq!(fs::read(f.root.join("queries")).unwrap(), queries);
+            assert_eq!(protected(), before);
+            assert_eq!(git(&f, &["branch", "--show-current"]), "trunk");
+            assert_eq!(git(&f, &["branch", "--list", "a", "b", "c"]), "");
+            assert!(!run_terminal(&f, action, &[], "y\n", "", false).contains(QUESTION));
+            if action == "abort" {
+                assert_eq!(oid(&f, "mobile"), mobile);
+                assert!(
+                    rows(&f).contains(&format!("refs/heads/mobile\trefs/heads/trunk\t{cutoff}"))
+                );
+                assert!(reject(&f, &["restack", "--stack", "mobile"]).contains("bs continue"));
+                resolve(&f, "mobile");
+                assert!(!run_terminal(&f, "continue", &[], "y\n", "", true).contains(QUESTION));
+            }
+            assert_eq!(oid(&f, "mobile^"), oid(&f, "trunk"));
+            assert_eq!(git(&f, &["show", "mobile:mobile"]), "resolution");
+            assert!(rows(&f).contains(&format!(
+                "refs/heads/mobile\trefs/heads/trunk\t{}",
+                oid(&f, "trunk")
+            )));
+        }
+    }
+
+    #[test]
+    fn carries_the_batch_across_two_conflicts_and_a_later_root() {
+        let f = setup();
+        fork_mobile(&f);
+        git(&f, &["switch", "mobile"]);
+        commit(&f, "second", "second");
+        git(&f, &["switch", "a"]);
+        bs(&f, &["create", "tablet", "--no-interactive"]);
+        commit(&f, "tablet", "tablet");
+        land(&f, "c");
+        for name in ["mobile", "second", "tablet"] {
+            fs::write(f.root.join("upstream").join(name), "incoming").unwrap();
+            remote(&f, &["add", name]);
+        }
+        remote(&f, &["commit", "-m", "conflicts"]);
+        git(&f, &["switch", "mobile"]);
+        for (action, path) in [
+            ("sync", "mobile"),
+            ("continue", "second"),
+            ("continue", "tablet"),
+        ] {
+            let stop = run_terminal(&f, action, &[], "y\n", "", false);
+
+            assert!(
+                stop.contains("Stopped restacking") && !stop.contains(QUESTION),
+                "{stop}"
+            );
+            resolve(&f, path);
+        }
+        let completed = oid(&f, "mobile");
+
+        let output = run_terminal(&f, "abort", &[], "y\n", "", true);
+
+        assert!(
+            output.contains("3 local branches eligible for deletion:\n  a\n  b\n  c\n"),
+            "{output}"
+        );
+        assert_eq!(git(&f, &["branch", "--show-current"]), "mobile");
+        assert_eq!(git(&f, &["branch", "--list", "a", "b", "c"]), "");
+        git(&f, &["switch", "trunk"]);
+        assert!(reject(&f, &["restack", "--stack", "tablet"]).contains("bs continue"));
+        resolve(&f, "tablet");
+        bs(&f, &["continue"]);
+        assert_eq!(oid(&f, "mobile"), completed);
+        assert_eq!(oid(&f, "tablet^"), oid(&f, "trunk"));
+    }
+
+    #[test]
+    fn refuses_failed_recovery_and_substituted_names_and_never_upgrades_legacy_markers() {
+        let f = pause_fork(false);
+        let path = f.root.join("repo/.git/rebase-merge/butter");
+        let saved = fs::read_to_string(&path).unwrap();
+        let unchanged = oid(&f, "c");
+        let failed = run_terminal(&f, "continue", &[], "y\n", "", false);
+        assert!(!failed.contains(QUESTION));
+        fs::write(f.root.join("repo/a"), "mine").unwrap();
+        let failed = run_terminal(&f, "abort", &[], "y\n", "", false);
+        assert!(
+            failed.contains("could discard") && !failed.contains(QUESTION),
+            "{failed}"
+        );
+        git(&f, &["restore", "a"]);
+        fs::write(&path, saved.replace("refs/heads/c\t", "refs/heads/alias\t")).unwrap();
+        for action in ["continue", "abort"] {
+            let failed = run_terminal(&f, action, &[], "y\n", "", false);
+            assert!(
+                failed.contains("no matching") && !failed.contains(QUESTION),
+                "{failed}"
+            );
+        }
+        let snapshot = saved
+            .lines()
+            .find(|line| line.starts_with("refs/heads/mobile\t"))
+            .unwrap();
+        fs::write(
+            &path,
+            format!("refs/heads/c\n{unchanged}\n0\nrefs/heads/mobile\n{snapshot}\n"),
+        )
+        .unwrap();
+        git(&f, &["branch", "-f", "c", "other"]);
+        assert!(!run_terminal(&f, "abort", &[], "y\n", "", false).contains(QUESTION));
+        git(&f, &["branch", "-f", "c", &unchanged]);
+
+        let output = run_terminal(&f, "abort", &[], "y\n", "", true);
+
+        assert!(!output.contains(QUESTION));
+        assert_eq!(git(&f, &["branch", "--show-current"]), "c");
+    }
+
+    #[test]
+    fn respects_recovery_confirmation_and_cancellation_without_reverting_checkout() {
+        for (action, answer) in [
+            ("continue", "\n"),
+            ("abort", "n\n"),
+            ("abort", "\x03"),
+            ("continue", ""),
+        ] {
+            let f = pause_fork(false);
+            let tip = oid(&f, "c");
+            if action == "continue" {
+                resolve(&f, "mobile");
+            }
+            let args = if answer.is_empty() {
+                &["--no-interactive"][..]
+            } else {
+                &["-q"]
+            };
+
+            let output = run_terminal(&f, action, args, answer, "", answer != "\x03");
+
+            assert_eq!(output.contains(QUESTION), !answer.is_empty(), "{output}");
+            if answer == "\x03" {
+                assert!(
+                    output.contains("Rebase aborted") && output.contains("Cleanup cancelled"),
+                    "{output}"
+                );
+                assert!(!output.contains("Sync completed"));
+            }
+            assert_eq!(oid(&f, "c"), tip);
+            assert_eq!(git(&f, &["branch", "--show-current"]), "trunk");
+        }
+    }
+
+    #[test]
+    fn skips_unavailable_landings_and_falls_back_only_when_trunk_is_occupied() {
+        for (occupied, change, target) in [
+            (false, "move", "trunk"),
+            (true, "keep", "c"),
+            (true, "remove", "mobile"),
+            (true, "occupied", "mobile"),
+        ] {
+            let f = pause_fork(false);
+            if occupied {
+                git(&f, &["worktree", "add", "../linked", "trunk"]);
+            }
+            match change {
+                "remove" => {
+                    git(&f, &["branch", "-D", "c"]);
+                }
+                "move" => {
+                    git(&f, &["branch", "-f", "c", "other"]);
+                }
+                "occupied" => {
+                    git(&f, &["worktree", "add", "../second", "c"]);
+                }
+                _ => {}
+            }
+            git(&f, &["symbolic-ref", "refs/heads/b", "refs/heads/alias"]);
+
+            let output = run_terminal(&f, "abort", &[], "y\n", "", true);
+
+            assert_eq!(git(&f, &["branch", "--show-current"]), target, "{output}");
+            assert!(
+                output.contains("1 local branch eligible for deletion:\n  a\n"),
+                "{output}"
+            );
+            assert_eq!(output.contains("trunk is checked out"), occupied);
+            assert_eq!(git(&f, &["branch", "--list", "a"]), "");
+            assert_eq!(
+                git(&f, &["symbolic-ref", "refs/heads/b"]),
+                "refs/heads/alias"
+            );
+        }
+    }
+
+    #[test]
+    fn checks_tracking_again_after_consent_and_each_deletion() {
+        let f = pause_fork(false);
+        let mut state = rows(&f);
+        for name in ["b", "c"] {
+            let position = state.find("refs/heads/mobile\t").unwrap();
+            state.insert_str(
+                position,
+                &format!(
+                    "refs/heads/{name}\trefs/heads/trunk\t{}\n",
+                    oid(&f, "trunk")
+                ),
+            );
+            fs::write(f.root.join(name), &state).unwrap();
+        }
+        let change = r#"cp ../b .git/butter-stacks
+cat > .git/hooks/reference-transaction <<'EOF'
+#!/bin/sh
+if test "$1" = committed && grep -q ' refs/heads/a$'; then
+    cp ../c .git/butter-stacks
+fi
+EOF
+chmod +x .git/hooks/reference-transaction"#;
+
+        let output = run_terminal(&f, "abort", &[], "y\n", change, true);
+
+        for name in ["b", "c"] {
+            assert!(
+                output.contains(&format!(
+                    "Rebase aborted. Skipped {name}: branch is now tracked"
+                )),
+                "{output}"
+            );
+        }
+        assert_eq!(
+            git(
+                &f,
+                &[
+                    "branch",
+                    "--format=%(refname:short)",
+                    "--list",
+                    "a",
+                    "b",
+                    "c"
+                ]
+            ),
+            "b\nc"
+        );
+    }
+
+    #[test]
+    fn stops_without_review_if_a_final_switch_hook_changes_the_survivor() {
+        let f = pause_fork(false);
+        super::super::install_executable(
+            &f.root.join("repo/.git/hooks/post-checkout"),
+            "#!/bin/sh\nif test \"$(git branch --show-current)\" = trunk; then git branch -f mobile other; fi\n",
+            0o755,
+        );
+
+        let output = run_terminal(&f, "abort", &[], "y\n", "", false);
+
+        assert!(
+            output.contains("branch changed: mobile") && !output.contains(QUESTION),
+            "{output}"
+        );
+        assert_eq!(oid(&f, "alias"), oid(&f, "c"));
+    }
+
+    #[test]
+    fn previews_return_to_a_landed_start_only_when_trunk_is_occupied() {
+        let f = setup();
+        fork_mobile(&f);
+        land(&f, "c");
+        git(&f, &["fetch", "origin", "trunk:trunk"]);
+        git(&f, &["worktree", "add", "../linked", "trunk"]);
+
+        let plan = preview(&f, &["sync", "--dry-run"], true);
+        let output = terminal(&f, &[], "\n", "", true);
+
+        for text in [plan, output] {
+            assert!(
+                text.contains("trunk is checked out")
+                    && text.contains("2 local branches eligible for deletion:\n  a\n  b\n"),
+                "{text}"
+            );
+        }
+        assert_eq!(git(&f, &["branch", "--show-current"]), "c");
+    }
+
+    #[test]
+    fn never_reviews_unconfirmed_branches_after_sync_recovery() {
+        let f = setup_single_child();
+        fs::write(f.root.join("upstream/c"), "incoming").unwrap();
+        remote(&f, &["add", "c"]);
+        remote(&f, &["commit", "-m", "conflict"]);
+        assert!(reject(&f, &["sync"]).contains("bs continue"));
+
+        let output = run_terminal(&f, "abort", &[], "y\n", "", true);
+
+        assert!(!output.contains(QUESTION));
+        assert_eq!(git(&f, &["branch", "--show-current"]), "c");
+        assert!(rows(&f).contains("refs/heads/c\trefs/heads/trunk"));
+    }
+
+    #[test]
+    fn duplicate_checkout_keeps_the_attached_landing_when_no_replay_is_needed() {
+        let f = setup();
+        remote(&f, &["merge", "--ff-only", "origin/b"]);
+        git(&f, &["fetch", "origin", "trunk:trunk"]);
+        git(&f, &["switch", "b"]);
+        git(&f, &["worktree", "add", "../linked", "trunk"]);
+        git(&f, &["worktree", "add", "--force", "../duplicate", "b"]);
+        let before = [oid(&f, "b"), oid(&f, "c")];
+
+        let plan = preview(&f, &["sync", "--dry-run"], true);
+        let output = terminal(&f, &[], "yes\n", "", true);
+
+        assert!(!plan.contains("Would switch") && !plan.contains("Would replay"));
+        for text in [plan, output] {
+            assert!(
+                text.contains("1 local branch eligible for deletion:\n  a\n"),
+                "{text}"
+            );
+            assert!(!text.contains("cannot return"), "{text}");
+        }
+        assert_eq!(git(&f, &["branch", "--list", "a"]), "");
+        assert_eq!(git(&f, &["branch", "--show-current"]), "b");
+        assert_eq!([oid(&f, "b"), oid(&f, "c")], before);
+        assert!(rows(&f).contains(&format!("refs/heads/c\trefs/heads/trunk\t{}", before[0])));
+    }
+
+    #[test]
+    fn duplicate_checkout_blocks_a_planned_return_to_trunk_after_replay() {
+        let f = setup();
+        land(&f, "a");
+        git(&f, &["fetch", "origin", "trunk:trunk"]);
+        git(&f, &["switch", "trunk"]);
+        git(&f, &["worktree", "add", "--force", "../linked", "trunk"]);
+        let tip = oid(&f, "a");
+
+        let blocked = preview(&f, &["sync", "--stack", "a", "--dry-run"], false);
+        let output = terminal(&f, &["--stack", "a"], "yes\n", "", false);
+
+        assert!(blocked.contains("trunk is checked out"), "{blocked}");
+        assert!(
+            output.contains("Git switch failed") && !output.contains(QUESTION),
+            "{output}"
+        );
+        assert_eq!(git(&f, &["branch", "--show-current"]), "c");
+        assert_eq!(oid(&f, "a"), tip);
+    }
+
+    #[test]
+    fn partial_preview_discounts_only_the_checkout_that_will_move() {
+        let f = setup();
+        fork_mobile(&f);
+        land(&f, "c");
+        git(&f, &["worktree", "add", "--force", "../linked", "c"]);
+        let blocked = preview(&f, &["sync", "--dry-run"], false);
+        assert!(blocked.contains("cannot restore"), "{blocked}");
+        git(&f, &["fetch", "origin", "trunk:trunk"]);
+
+        let plan = preview(&f, &["sync", "--dry-run"], true);
+        let output = terminal(&f, &[], "y\n", "", true);
+
+        assert!(
+            plan.split_once("Would replay mobile")
+                .unwrap()
+                .1
+                .contains("Would switch to trunk"),
+            "{plan}"
+        );
+        for text in [plan, output] {
+            assert!(
+                text.contains("2 local branches eligible for deletion:\n  a\n  b\n"),
+                "{text}"
+            );
+        }
+        assert_eq!(git(&f, &["branch", "--show-current"]), "trunk");
     }
 
     #[test]
@@ -1118,14 +1572,16 @@ sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
         let output = terminal(&f, &[], "y\n", "", true);
         let failed = terminal(&setup_occupied_fork(), &[], "y\n", "", false);
 
-        for text in [plan, output, failed] {
+        for text in [plan, output] {
             assert!(
-                !text.contains(QUESTION) && !text.contains("eligible for deletion"),
+                text.contains("1 local branch eligible for deletion:\n  b\n"),
                 "{text}"
             );
         }
-        assert_eq!(git(&f, &["branch", "--show-current"]), "b");
-        assert_eq!(oid(&f, "a"), oid(&f, "b^"));
+        assert!(!failed.contains(QUESTION) && !failed.contains("eligible for deletion"));
+        assert_eq!(git(&f, &["branch", "--show-current"]), "trunk");
+        assert_eq!(git(&f, &["branch", "--list", "b"]), "");
+        assert_eq!(oid(&f, "a"), remote(&f, &["rev-parse", "origin/a"]));
     }
 
     #[test]
@@ -1384,7 +1840,8 @@ fn keeps_an_empty_sibling_of_squashed_layers_tracked_on_trunk() {
         assert!(!plan.contains(&format!("Would replay {head}")));
     }
     bs(&f, &["sync"]);
-    assert_eq!(git(&f, &["branch", "--show-current"]), "c");
+    assert!(plan.contains("Would switch to trunk"), "{plan}");
+    assert_eq!(git(&f, &["branch", "--show-current"]), "trunk");
     assert_eq!(oid(&f, "empty"), oid(&f, "trunk"));
     assert!(rows(&f).contains(&format!(
         "refs/heads/empty\trefs/heads/trunk\t{}",
@@ -1685,7 +2142,7 @@ fn fork_c_split_conflict_resumes_or_prints_each_unfinished_root() {
 
         let output = bs(&f, &[action]);
 
-        assert_eq!(git(&f, &["branch", "--show-current"]), "a");
+        assert_eq!(git(&f, &["branch", "--show-current"]), "trunk");
         if action == "continue" {
             assert_survivors(&f);
             assert_eq!(oid(&f, "mobile^"), oid(&f, "trunk"));
@@ -1979,7 +2436,7 @@ fn resumes_from_saved_cutoff_after_checkout_is_blocked() {
 }
 
 #[test]
-fn continues_or_aborts_conflict_and_restores_untracked_landed_checkout() {
+fn continues_or_aborts_conflict_and_returns_to_trunk_after_landing() {
     for action in ["continue", "abort"] {
         let f = setup();
         land(&f, "a");
@@ -1996,7 +2453,7 @@ fn continues_or_aborts_conflict_and_restores_untracked_landed_checkout() {
 
         bs(&f, &[action]);
 
-        assert_eq!(git(&f, &["branch", "--show-current"]), "a");
+        assert_eq!(git(&f, &["branch", "--show-current"]), "trunk");
         if action == "continue" {
             assert_survivors(&f);
             assert_eq!(git(&f, &["show", "c:b"]), "resolution");

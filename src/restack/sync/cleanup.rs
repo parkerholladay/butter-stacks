@@ -1,6 +1,6 @@
 use std::{collections::HashMap, fs, io, path::Path};
 
-use super::{LandingCheckout, Result, git, short};
+use super::{LandingCheckout, Result, git, short, stack};
 use crate::{Invocation, failure, git::BranchTip, untrack::occupied_branches, warning};
 
 enum LocalRef {
@@ -8,7 +8,7 @@ enum LocalRef {
     Symbolic,
 }
 
-fn inspect_refs(tips: &[&BranchTip]) -> Result<HashMap<String, LocalRef>> {
+fn inspect_refs(tips: &[BranchTip]) -> Result<HashMap<String, LocalRef>> {
     let mut args = vec![
         "for-each-ref",
         "--format=%(refname)%09%(objectname)%09%(symref)",
@@ -39,7 +39,13 @@ fn check_candidate(
     common: &Path,
     occupied: &[Vec<u8>],
     refs: &HashMap<String, LocalRef>,
+    state: Option<&stack::StackState>,
 ) -> Result<()> {
+    if let Some(state) = state
+        && (state.trunk == tip.reference || state.edges.iter().any(|e| e.child == tip.reference))
+    {
+        return Err(warning("branch is now tracked or trunk"));
+    }
     if occupied.iter().any(|name| name == tip.reference.as_bytes()) {
         return Err(warning("in use by a worktree"));
     }
@@ -58,9 +64,43 @@ fn check_candidate(
     }
 }
 
+fn read_tracking(common: &Path) -> Result<stack::StackState> {
+    let bytes = fs::read(common.join("butter-stacks")).map_err(stack::read_error)?;
+    let state = stack::parse_state(&bytes)?;
+    stack::validate_graph(&state)?;
+    Ok(state)
+}
+
+pub(super) fn check_start(
+    tip: &BranchTip,
+    common: &Path,
+    preview: bool,
+    is_staying: bool,
+) -> Result<()> {
+    let state = (!preview).then(|| read_tracking(common)).transpose()?;
+    let occupied = if is_staying {
+        Vec::new()
+    } else {
+        occupied_branches(true)?
+    };
+    check_candidate(
+        tip,
+        common,
+        &occupied,
+        &inspect_refs(std::slice::from_ref(tip))?,
+        state.as_ref(),
+    )
+}
+
 fn delete(tip: &BranchTip, common: &Path, occupied: &[Vec<u8>]) -> Result<()> {
     // An earlier deletion hook may have moved a later branch.
-    check_candidate(tip, common, occupied, &inspect_refs(&[tip])?)?;
+    check_candidate(
+        tip,
+        common,
+        occupied,
+        &inspect_refs(std::slice::from_ref(tip))?,
+        Some(&read_tracking(common)?),
+    )?;
     let output = git::run_git_output(&["branch", "-D", "--", short(&tip.reference)])?;
     if !output.status.success() {
         return Err(warning("Git refused deletion").stderr(&output.stderr));
@@ -72,21 +112,21 @@ fn delete(tip: &BranchTip, common: &Path, occupied: &[Vec<u8>]) -> Result<()> {
 }
 
 fn candidates<'a>(
-    tips: &[&'a BranchTip],
+    tips: &'a [BranchTip],
     common: &Path,
     destination: LandingCheckout<'_>,
     dry_run: bool,
     invocation: &Invocation,
 ) -> Result<Vec<&'a BranchTip>> {
-    let occupied =
-        occupied_branches(dry_run && matches!(destination, LandingCheckout::SwitchToTrunk))?;
+    let occupied = occupied_branches(dry_run && matches!(destination, LandingCheckout::Vacate))?;
     let refs = inspect_refs(tips)?;
+    let state = (!dry_run).then(|| read_tracking(common)).transpose()?;
     let mut eligible = Vec::new();
-    for &tip in tips {
+    for tip in tips {
         if matches!(destination, LandingCheckout::KeepOccupied(name) if name == tip.reference) {
             continue;
         }
-        match check_candidate(tip, common, &occupied, &refs) {
+        match check_candidate(tip, common, &occupied, &refs, state.as_ref()) {
             Ok(()) => eligible.push(tip),
             Err(error) => {
                 let name = short(&tip.reference);
@@ -115,13 +155,46 @@ fn confirms_deletion(answer: &str) -> bool {
     answer.eq_ignore_ascii_case("y") || answer.eq_ignore_ascii_case("yes")
 }
 
+#[derive(Clone, Copy)]
+pub(in crate::restack) enum Outcome {
+    Preview,
+    Sync,
+    Continued,
+    Aborted,
+}
+
+impl Outcome {
+    pub(super) fn description(self) -> &'static str {
+        match self {
+            Self::Preview => "Sync preview",
+            Self::Sync => "Sync completed",
+            Self::Continued => "Sync replay completed",
+            Self::Aborted => "Rebase aborted",
+        }
+    }
+}
+
 pub(super) fn offer(
-    tips: &[&BranchTip],
+    tips: &[BranchTip],
     common: &Path,
     destination: LandingCheckout<'_>,
-    dry_run: bool,
+    outcome: Outcome,
     invocation: &Invocation,
 ) -> Result<()> {
+    let context = outcome.description();
+    offer_inner(tips, common, destination, outcome, invocation)
+        .map_err(|error| error.context(format!("{context}; local cleanup stopped: ")))
+}
+
+fn offer_inner(
+    tips: &[BranchTip],
+    common: &Path,
+    destination: LandingCheckout<'_>,
+    outcome: Outcome,
+    invocation: &Invocation,
+) -> Result<()> {
+    let dry_run = matches!(outcome, Outcome::Preview);
+    let context = outcome.description();
     let interactive = !dry_run && invocation.is_interactive();
     if !interactive && !dry_run && invocation.quiet {
         return Ok(());
@@ -144,7 +217,12 @@ pub(super) fn offer(
         return Ok(());
     }
     if !interactive {
-        println!("{review}Kept local branches: non-interactive sync.");
+        let action = if matches!(outcome, Outcome::Sync) {
+            "sync"
+        } else {
+            "recovery"
+        };
+        println!("{review}Kept local branches: non-interactive {action}.");
         return Ok(());
     }
     eprint!("{review}");
@@ -159,14 +237,18 @@ pub(super) fn offer(
         return Ok(());
     }
     let occupied = occupied_branches(false)?;
+    let tracking = read_tracking(common)?;
+    let refs = inspect_refs(tips)?;
     for tip in eligible {
         let name = short(&tip.reference);
-        match delete(tip, common, &occupied) {
+        match check_candidate(tip, common, &occupied, &refs, Some(&tracking))
+            .and_then(|()| delete(tip, common, &occupied))
+        {
             Ok(()) => invocation.status(format_args!("Deleted local branch {name}")),
             Err(error) => eprintln!(
                 "{}",
                 error
-                    .context(format!("Sync completed. Skipped {name}: "))
+                    .context(format!("{context}. Skipped {name}: "))
                     .report(invocation.stderr())
             ),
         }
