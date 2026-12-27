@@ -37,6 +37,9 @@ mod guide;
 mod harness;
 #[path = "cli/help.rs"]
 mod help;
+#[cfg(unix)]
+#[path = "cli/logo.rs"]
+mod logo;
 #[path = "cli/modify.rs"]
 mod modify;
 #[path = "cli/move.rs"]

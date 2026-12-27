@@ -774,7 +774,9 @@ pub(super) fn render(args: &[String], color: Color) -> CliResult<Option<String>>
             .then(crate::terminal::stdout_size)
             .flatten()
             .map(|(columns, _)| columns);
-        render_index(show_all, color, columns)
+        let mut page = color.stdout_logo();
+        page.push_str(&render_index(show_all, color, columns));
+        page
     };
     let page = match args {
         [] => index(false),

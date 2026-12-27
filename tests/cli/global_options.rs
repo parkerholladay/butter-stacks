@@ -279,6 +279,7 @@ fn quiet_commit_preserves_hook_output_and_message() {
 #[cfg(unix)]
 mod tty {
     use super::*;
+    use crate::logo::{LOGO, colored_logo};
 
     #[test]
     fn fold_and_squash_previews_style_only_the_receiving_terminal() {
@@ -511,7 +512,11 @@ mod tty {
             }
 
             assert!(!plain.contains('\x1b'));
-            assert_eq!(f.terminal(Terminal::Stdout(80), args, true), expected);
+            assert_eq!(
+                f.terminal(Terminal::Stdout(80), args, true),
+                format!("{}{expected}", colored_logo())
+            );
+            let plain = format!("{LOGO}{plain}");
             assert_eq!(run(&f, args, "", "dumb", None, true), plain);
             assert_eq!(run(&f, args, "", "xterm", Some("1"), true), plain);
             let disabled = [args, &["--no-color"]].concat();
@@ -778,18 +783,12 @@ sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
             &["-q", "--no-pager", "init"],
             "Select local trunk"
         )));
-        assert!(!has_color(&run(
-            &f,
-            &["init"],
-            "Select local trunk",
-            "xterm",
-            Some(""),
-            true
-        )));
-        assert!(!has_color(&select(
-            &["--no-color", "init"],
-            "Select local trunk"
-        )));
+        let prompt = "Select local trunk";
+        let init = run(&f, &["init"], prompt, "xterm", Some(""), true);
+        let picker = init.strip_prefix(&colored_logo()).unwrap();
+        assert!(picker.contains(prompt) && !has_color(picker));
+        let plain = select(&["--no-color", "init"], prompt);
+        assert!(plain.starts_with(LOGO) && !has_color(&plain));
         f.run_git(&repo, &["branch", "api"]);
         assert!(!has_color(&select(
             &["track", "api", "--no-color"],
