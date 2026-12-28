@@ -511,6 +511,9 @@ fn options_for_command(previous: &[String], is_noninteractive: bool) -> Option<V
             if !parsed.no_verify {
                 flags.push("--no-verify");
             }
+            if parsed.explanation.is_none() {
+                flags.extend(["--explain", "--explain=deep", "--no-explain"]);
+            }
             if parsed.accepts_separator() {
                 flags.push("--");
             }
@@ -868,7 +871,7 @@ mod tests {
             "upgrade --check --version v1.2.3",
             "reorder --dry-run",
             "move api -s web --dry-run",
-            "create api -am message --dry-run --no-verify",
+            "create api -am message --dry-run --no-verify --explain",
             "modify -ucm message --dry-run --no-verify",
             "fold --dry-run -k",
             "squash --message help --dry-run --no-verify",
@@ -893,10 +896,19 @@ mod tests {
     #[test]
     fn offers_only_compatible_unused_options_after_clusters_and_previews() {
         for (input, expected) in [
-            ("create api -am message", "--dry-run --no-verify"),
-            ("create -um help api --no-verify", "--dry-run"),
-            ("create --dry-run", "-m -a --all -u --update --no-verify --"),
-            ("create --no-verify --dry-run", "-m -a --all -u --update --"),
+            (
+                "create api -am message",
+                "--dry-run --no-verify --explain --explain=deep --no-explain",
+            ),
+            ("create -um help api --no-verify --no-explain", "--dry-run"),
+            (
+                "create --dry-run --explain=deep",
+                "-m -a --all -u --update --no-verify --",
+            ),
+            (
+                "create --no-verify --dry-run --explain",
+                "-m -a --all -u --update --",
+            ),
             ("modify -ucm help", "--dry-run --no-verify"),
             ("modify -an --no-verify", "--dry-run"),
             ("fold --dry-run", "-k --keep"),
@@ -981,7 +993,10 @@ mod tests {
     #[test]
     fn allows_branch_options_after_bare_help_but_not_explicit_help_flags() {
         for (command, expected) in [
-            ("create", "-m --dry-run -a --all -u --update --no-verify"),
+            (
+                "create",
+                "-m --dry-run -a --all -u --update --no-verify --explain --explain=deep --no-explain",
+            ),
             ("move", "-s --source --dry-run"),
             ("rename", "-f --force --dry-run"),
             ("track", "--dry-run --parent --refresh"),

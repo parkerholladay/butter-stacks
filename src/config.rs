@@ -58,7 +58,7 @@ fn is_missing(result: &Output, code: i32) -> bool {
     result.status.code() == Some(code) && result.stdout.is_empty() && result.stderr.is_empty()
 }
 
-fn read_preference() -> CliResult<&'static str> {
+pub(super) fn read_preference() -> CliResult<&'static str> {
     let result = run_global_config(&["--null", "--get", GIT_KEY])?;
     if is_missing(&result, 1) {
         return Ok("off");

@@ -27,6 +27,9 @@ mod data;
 mod delete;
 #[path = "cli/dry_run.rs"]
 mod dry_run;
+#[cfg(unix)]
+#[path = "cli/explain.rs"]
+mod explain;
 #[path = "cli/fold.rs"]
 mod fold;
 #[path = "cli/forks.rs"]
@@ -6588,7 +6591,7 @@ exit 0
 
 #[cfg(unix)]
 #[test]
-fn create_observed_movement_during_publication_preserves_child_and_reflog() {
+fn create_explain_observed_movement_during_publication_preserves_child_and_reflog() {
     let f = setup_staged_create();
     let parent = harness::oid(&f, "trunk");
     let metadata = f.root.join("repo/.git/butter-stacks");
@@ -6609,8 +6612,13 @@ touch ../restored
         0o755,
     );
 
-    let error = harness::reject(&f, &["create", "api", "-m", "reject"]);
+    let output = explain::capture(&f, &f.root.join("repo"), &["create", "api", "-m", "reject"]);
 
+    assert_eq!(output.status.code(), Some(1));
+    let error = String::from_utf8_lossy(&output.stderr);
+    let facts = explain::read_facts(&f);
+    assert_eq!(facts["outcome"], "switch_failed");
+    assert!(facts.get("branch_oid").is_none() && facts.get("cleanup").is_none());
     let moved = fs::read_to_string(f.root.join("moved")).unwrap();
     assert!(f.root.join("restored").exists());
     assert_ne!(moved.trim(), parent);
@@ -8725,7 +8733,7 @@ fn create_no_message_all_uses_exact_staged_result_when_worktree_matches_head() {
 
 #[cfg(unix)]
 #[test]
-fn create_preserves_child_ref_won_during_staging_without_committing() {
+fn create_explain_preserves_child_ref_won_during_staging_without_committing() {
     let fixture = Fixture::new();
     let checkout = fixture.root.join("create-late-ref-winner");
     fixture.create_checkout(&checkout);
@@ -8758,9 +8766,17 @@ fn create_preserves_child_ref_won_during_staging_without_committing() {
         &["config", "core.hooksPath", hooks.to_str().unwrap()],
     );
 
-    let output = fixture.run_butter(&checkout, &["create", "feature", "-am", "feature"]);
+    let output = explain::capture(
+        &fixture,
+        &checkout,
+        &["create", "feature", "-am", "feature"],
+    );
 
-    assert!(!output.status.success());
+    assert_eq!(output.status.code(), Some(1));
+    let facts = explain::read_facts(&fixture);
+    assert_eq!(facts["outcome"], "publish_failed");
+    assert_eq!(facts["staging_result"], "live");
+    assert!(facts.get("branch_oid").is_none());
     let error = String::from_utf8_lossy(&output.stderr);
     assert!(
         error.contains("HEAD attached to refs/heads/trunk"),

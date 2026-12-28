@@ -2,6 +2,7 @@ use std::fmt::Display;
 
 #[derive(Default)]
 pub(crate) struct Invocation {
+    pub lesson: Option<crate::education::CreateLesson>,
     pub quiet: bool,
     pub no_color: bool,
     pub no_interactive: bool,

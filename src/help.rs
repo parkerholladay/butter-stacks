@@ -95,8 +95,10 @@ Use -- before a branch named help. An existing trunk cannot be replaced.",
                 name: "create",
                 summary: "Add a branch above the current one",
                 arguments: &[
-                    "[<branch>] [-m <message>] [-a|--all | -u|--update] [--no-verify] [--dry-run]",
-                    "[--no-verify] [--dry-run] -- <branch>",
+                    "[<branch>] [-m <message>] [-a|--all | -u|--update]
+                 [--no-verify] [--dry-run] [--explain[=deep] | --no-explain]",
+                    "[--no-verify] [--dry-run]
+                 [--explain[=deep] | --no-explain] -- <branch>",
                 ],
                 purpose: "Create and switch to a child of trunk or a tracked branch.",
                 details: "Omit the branch name to enter it at a prompt, even with --dry-run.
@@ -112,10 +114,20 @@ With nothing staged, the child stays at the parent's tip.
   --dry-run         Preview the branch, staging and commit files without
                     saving setup or changes. No -m, editor or hooks needed.
 
-Without a staging flag, choose in a terminal or keep the current index
-when non-interactive. Supply -m to commit with --no-interactive.
-Use at most one staging flag.
-Combine -a or -u with -m as -am or -um. Put the message in a separate argument.",
+Use at most one staging flag. Without one, choose in a terminal if there
+are unstaged changes; otherwise keep the current index. Supply -m to commit
+with --no-interactive. Combine -a or -u with -m as -am or -um. Put the
+message in a separate argument.
+
+Git explanations:
+  --explain         Show equivalent Git commands, branch tips and tracking.
+  --explain=deep    Add Git internals and commands to inspect the repository.
+  --no-explain      Skip the explanation for this invocation.
+
+Explanations require bs-education beside bs. Choose at most one option
+to override education.explain (default: off).
+Creation still runs unless you pass --dry-run to explain the plan instead.
+Explanations appear on stderr after normal output, even with --quiet.",
                 examples: "bs create api --dry-run\n  bs create api -am \"Add API\"\n  bs create web -um \"Update web\"\n  bs create -- help",
             },
             Command {
@@ -585,10 +597,18 @@ even when up to date. Pushes and tracking changes survive later failures.
                     "--unset education.explain",
                     "--list",
                 ],
-                purpose: "Read or save the explanation depth for future use.",
-                details: "Without a value, print the current depth (default: off).
-Other commands don't use this preference yet. No repository is needed.
-Only the global Git setting butter-stacks.explain is used.
+                purpose: "Read or save the default Git explanation depth for bs create.",
+                details: "Omit the value to print the current depth. Only the global Git setting
+butter-stacks.explain is used. No repository is needed.
+
+  off       Skip explanations (default).
+  standard  Show equivalent Git commands, branch tips and tracking.
+  deep      Add Git internals and commands to inspect the repository.
+
+Explanations require bs-education beside bs. Override this preference per
+invocation with --explain, --explain=deep or --no-explain on bs create.
+If the setting is invalid or unreadable, queries fail but bs create treats
+it as off.
 
   --unset  Remove the setting if present, restoring the default.
   --list   Print the effective preference as education.explain=<value>.",
@@ -913,6 +933,22 @@ mod tests {
     }
 
     #[test]
+    fn wraps_both_create_usage_forms_within_80_columns() {
+        let page = get_help("create");
+
+        let usage = page.split_once("\n\n").unwrap().0;
+
+        assert_eq!(
+            usage,
+            "Usage: bs create [<branch>] [-m <message>] [-a|--all | -u|--update]
+                 [--no-verify] [--dry-run] [--explain[=deep] | --no-explain]
+       bs create [--no-verify] [--dry-run]
+                 [--explain[=deep] | --no-explain] -- <branch>"
+        );
+        assert!(usage.lines().all(|line| line.len() <= 80));
+    }
+
+    #[test]
     fn create_help_explains_short_cluster_messages() {
         let help = get_help("create");
 
@@ -1027,10 +1063,11 @@ mod tests {
                     | "sync"
                     | "submit"
             );
-            for usage in page.lines().take_while(|line| !line.is_empty()) {
-                let usage = usage.trim().trim_start_matches("Usage: ");
+            let usage_block = page.split_once("\n\n").unwrap().0;
+            let forms = usage_block.strip_prefix("Usage: bs ").unwrap();
+            for usage in forms.split("\n       bs ") {
                 assert_eq!(usage.contains("[--dry-run]"), supports_preview, "{usage}");
-                assert!(usage.starts_with(&format!("bs {command}")), "{usage}");
+                assert_eq!(usage.split_whitespace().next(), Some(command), "{usage}");
             }
             if supports_preview {
                 assert!(page.contains("\n  --dry-run "), "{page}");

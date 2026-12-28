@@ -86,6 +86,33 @@ export PATH="$PWD/target/debug:$PATH"
 source <(bs completion bash --print)
 ```
 
+### Education companion
+
+For lesson changes, start with the [companion tests](education/CONTRIBUTING.md#testing).
+To check `bs` and `bs-education` together, use Python 3.11+ and the pinned
+Rust toolchain. From the repo root, fetch both crates' dependencies:
+
+```sh
+cargo fetch --locked
+cargo fetch --locked --manifest-path education/Cargo.toml
+```
+
+On Unix, run the focused CLI explanation tests:
+
+```sh
+cargo test --locked --offline --test cli explain
+```
+
+On all platforms, keep the default target directories. The Python suite
+copies both binaries from `target/debug` and `education/target/debug`
+into a temporary directory.
+
+```sh
+cargo build --locked --offline
+cargo build --locked --offline --manifest-path education/Cargo.toml
+python3 -B -m unittest discover -s tests -p test_education.py -v
+```
+
 ### Installer, upgrade, uninstall and release tests
 
 From the repo root with Python 3.11+ and the pinned Rust toolchain, run:
