@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0](https://github.com/parkerholladay/butter-stacks/compare/v0.2.0...v0.3.0) - 2026-12-28
+
+### Added
+
+- *(cli)* add Butter Stacks logo to help and onboarding ([#117](https://github.com/parkerholladay/butter-stacks/pull/117))
+- *(guide)* add offline hands-on stacking tutorial ([#116](https://github.com/parkerholladay/butter-stacks/pull/116))
+- *(sync)* enable post-sync cleanup after conflict stops ([#115](https://github.com/parkerholladay/butter-stacks/pull/115))
+- *(submit)* open tip PR in browser on submit ([#114](https://github.com/parkerholladay/butter-stacks/pull/114))
+- *(cli)* add built-in command aliases ([#112](https://github.com/parkerholladay/butter-stacks/pull/112))
+- *(help)* adapt command lists to terminal width ([#111](https://github.com/parkerholladay/butter-stacks/pull/111))
+- *(completion)* add interactive shell selector ([#110](https://github.com/parkerholladay/butter-stacks/pull/110))
+- *(create)* interactively prompt for branch name ([#109](https://github.com/parkerholladay/butter-stacks/pull/109))
+- *(restack)* update tracking metadata to improve stack repair ([#108](https://github.com/parkerholladay/butter-stacks/pull/108))
+- *(cli)* page long help, stack listings and branch info automatically ([#107](https://github.com/parkerholladay/butter-stacks/pull/107))
+- *(absorb)* amend upstack changes with staged files ([#105](https://github.com/parkerholladay/butter-stacks/pull/105))
+- *(delete)* remove a layer and restack its children ([#104](https://github.com/parkerholladay/butter-stacks/pull/104))
+- *(cli)* handle `Esc` and `Ctrl+C` consistently on interactive commands ([#102](https://github.com/parkerholladay/butter-stacks/pull/102))
+
+### Fixed
+
+- *(sync)* clean up whole stack when all has merged ([#106](https://github.com/parkerholladay/butter-stacks/pull/106))
+- *(help)* fix `help` command and docs ([#103](https://github.com/parkerholladay/butter-stacks/pull/103))
+
 ## [0.2.0](https://github.com/parkerholladay/butter-stacks/compare/v0.1.0...v0.2.0) - 2026-12-22
 
 ### Added
