@@ -578,6 +578,23 @@ even when up to date. Pushes and tracking changes survive later failures.
         "Maintenance, shell and help",
         &[
             Command {
+                name: "config",
+                summary: "Read or save global Butter Stacks preferences",
+                arguments: &[
+                    "education.explain [off|standard|deep]",
+                    "--unset education.explain",
+                    "--list",
+                ],
+                purpose: "Read or save the explanation depth for future use.",
+                details: "Without a value, print the current depth (default: off).
+Other commands don't use this preference yet. No repository is needed.
+Only the global Git setting butter-stacks.explain is used.
+
+  --unset  Remove the setting if present, restoring the default.
+  --list   Print the effective preference as education.explain=<value>.",
+                examples: "bs config education.explain standard\n  bs config education.explain",
+            },
+            Command {
                 name: "upgrade",
                 summary: "Update Butter Stacks to the latest stable release",
                 arguments: &["[--check] [--version <version>]"],
@@ -799,7 +816,7 @@ mod tests {
         super::render(args, super::Color(false))
     }
 
-    const TOPICS: [&str; 33] = [
+    const TOPICS: [&str; 34] = [
         "guide",
         "init",
         "create",
@@ -829,6 +846,7 @@ mod tests {
         "continue",
         "abort",
         "submit",
+        "config",
         "upgrade",
         "uninstall",
         "completion",

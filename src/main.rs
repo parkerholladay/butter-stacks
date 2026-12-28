@@ -4,7 +4,7 @@ use std::{env, process::ExitCode};
 
 fn main() -> ExitCode {
     let mut invocation = Invocation::default();
-    match run(env::args().skip(1).collect(), &mut invocation) {
+    match run(&mut invocation) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             invocation.report_failure();
@@ -14,7 +14,12 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(args: Vec<String>, invocation: &mut Invocation) -> CliResult<()> {
+fn run(invocation: &mut Invocation) -> CliResult<()> {
+    let args = env::args_os()
+        .skip(1)
+        .map(|arg| arg.into_string())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| warning("command arguments must be valid UTF-8"))?;
     if let [command, words @ ..] = args.as_slice()
         && command == "__complete"
     {
@@ -36,6 +41,7 @@ fn dispatch(args: &[String], invocation: &mut Invocation) -> CliResult<()> {
             Ok(())
         }
         [command, rest @ ..] if command == "completion" => completion::run(rest, invocation),
+        [command, rest @ ..] if command == "config" => config::run(rest, invocation),
         [command, rest @ ..] if command == "guide" => guide::run(rest, invocation),
         [command, rest @ ..] if command == "upgrade" => upgrade::run(rest, invocation),
         [command, rest @ ..] if command == "uninstall" => uninstall::run(rest, invocation),
@@ -131,6 +137,7 @@ fn dispatch(args: &[String], invocation: &mut Invocation) -> CliResult<()> {
 
 mod absorb;
 mod completion;
+mod config;
 mod create;
 mod data;
 mod diagnostic;
