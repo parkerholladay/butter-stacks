@@ -16,6 +16,8 @@ mod absorb;
 #[cfg(unix)]
 #[path = "cli/completion.rs"]
 mod completion;
+#[path = "cli/config.rs"]
+mod config;
 #[cfg(unix)]
 #[path = "cli/create.rs"]
 mod create;

@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) const COMMANDS: [&str; 33] = [
+pub(super) const COMMANDS: [&str; 34] = [
     "guide",
     "init",
     "create",
@@ -30,6 +30,7 @@ pub(super) const COMMANDS: [&str; 33] = [
     "continue",
     "abort",
     "submit",
+    "config",
     "upgrade",
     "uninstall",
     "completion",
@@ -272,6 +273,9 @@ fn distinguishes_the_quick_reference_from_the_full_index() {
         ("create", "--dry-run"),
         ("modify", "--no-verify"),
         ("completion", "--print"),
+        ("config", "--unset education.explain"),
+        ("config", "--list"),
+        ("config", "education.explain [off|standard|deep]"),
         ("upgrade", "--check"),
         ("uninstall", "--yes"),
         ("ls", "--long"),

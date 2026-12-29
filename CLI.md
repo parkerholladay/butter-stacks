@@ -5,6 +5,7 @@
 
 - [Global options](#global-options)
 - [Help and version](#help-and-version)
+- [Preferences](#preferences)
 - [Upgrade](#upgrade)
 - [Uninstall](#uninstall)
 - [Set up and build a stack](#set-up-and-build-a-stack)
@@ -841,6 +842,28 @@ and numbers in previews.
 `--quiet`, stderr reports completed PR steps with full names and URLs and
 confirmed comment writes. Inspect remote changes, fix the issue and rerun
 the same command.
+
+## Preferences
+
+### `config`
+
+```text
+bs config education.explain [off|standard|deep]
+bs config --unset education.explain
+bs config --list
+```
+
+Save a Git explanation depth for future use. Other commands don't use this
+preference yet. `bs config` works outside a repository and uses only
+`butter-stacks.explain` in `git config --global`, never repository settings.
+
+- Omit the value to print the effective depth (default: `off`).
+- Pass `off`, `standard` or `deep` to replace the saved value.
+- `--unset` restores the default and succeeds if the setting is absent.
+- `--list` prints `education.explain=<value>` including the default.
+
+`--quiet` hides confirmations, not query results. If the saved value is
+invalid, queries fail until you replace or unset it.
 
 ## Shell completion
 

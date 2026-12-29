@@ -565,6 +565,17 @@ fn completes_maintenance_commands_offline_without_versions_or_used_options() {
 
     for (words, expected) in [
         (&["uni"][..], "uninstall\n"),
+        (&["conf"], "config\n"),
+        (&["config", "edu"], "education.explain\n"),
+        (&["config", "--l"], "--list\n"),
+        (&["config", "--u"], "--unset\n"),
+        (&["config", "--unset", "e"], "education.explain\n"),
+        (&["config", "--list", "e"], ""),
+        (&["config", "--unset", "education.explain", "d"], ""),
+        (&["config", "education.explain", "o"], "off\n"),
+        (&["config", "education.explain", "s"], "standard\n"),
+        (&["config", "-q", "education.explain", "d"], "deep\n"),
+        (&["config", "education.explain", "deep", "s"], ""),
         (&["help", "uni"], "uninstall\n"),
         (&["-q", "uninstall", "--no-interactive", "--y"], "--yes\n"),
         (&["uninstall", "--yes", "--y"], ""),
