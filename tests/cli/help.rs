@@ -227,6 +227,22 @@ fn uninstall_help_explains_consent_and_cleanup_scope() {
 }
 
 #[test]
+fn separates_learning_from_setup_before_each_index_footer() {
+    let f = Fixture::new();
+    let learning = "Learn Git with Butter Stacks\n  bs guide           Practice stacking in a separate repository\n  bs guide --list    Browse available guides\n\n  Add --explain to supported commands to learn the Git behind them.";
+
+    let quick = get_help(&f, &["help"]);
+    let full = get_help(&f, &["help", "--all"]);
+
+    for (page, footer) in [(quick, "Help"), (full, "Global options")] {
+        assert!(page.contains(&format!("\n\n{learning}\n\n{footer}\n")));
+        assert_eq!(page.matches("Learn Git with Butter Stacks").count(), 1);
+        assert_eq!(page.matches("bs guide").count(), 2);
+        assert_eq!(page.matches("--explain").count(), 1);
+    }
+}
+
+#[test]
 fn distinguishes_the_quick_reference_from_the_full_index() {
     let f = Fixture::new();
 
@@ -247,6 +263,10 @@ fn distinguishes_the_quick_reference_from_the_full_index() {
         assert!(page.lines().all(|line| line.len() <= 80));
         assert!(!page.contains("\n\n\n"));
         for section in page.split("\n\n").skip(2) {
+            if section.starts_with("  Add --explain ") {
+                assert!(!section.contains('\n'));
+                continue;
+            }
             let (heading, rows) = section.split_once('\n').unwrap();
             assert!(!heading.starts_with(' '));
             assert!(
@@ -305,15 +325,18 @@ fn distinguishes_the_quick_reference_from_the_full_index() {
     let commands = |page: &str| {
         page.lines()
             .filter_map(|line| line.strip_prefix("  bs "))
+            .filter(|row| !row.starts_with("guide --list "))
             .map(|row| row.split_whitespace().next().unwrap().to_owned())
             .collect::<Vec<_>>()
     };
-    assert_eq!(commands(&full), COMMANDS);
+    let mut full_order = COMMANDS;
+    full_order.rotate_left(1);
+    assert_eq!(commands(&full), full_order);
     assert_eq!(
         commands(&quick),
         [
             "init", "create", "track", "ls", "switch", "up", "down", "modify", "restack", "sync",
-            "submit", "help", "help"
+            "submit", "guide", "help", "help"
         ]
     );
     for flag in [
@@ -336,6 +359,19 @@ fn shows_the_same_topic_in_both_orders_without_setup() {
     let f = Fixture::new();
     for command in COMMANDS {
         let topic = get_help(&f, &["help", command]);
+        let teaches = matches!(command, "create" | "modify" | "restack");
+        assert_eq!(topic.contains("Practice:"), teaches, "{topic}");
+        if teaches {
+            assert!(
+                topic.contains(
+                    "Practice:\n  bs guide intro  Build a stack and revise an earlier layer."
+                ),
+                "{topic}"
+            );
+        }
+        if command == "guide" {
+            assert!(topic.contains("bs guide --list") && topic.contains("bs guide intro"));
+        }
         assert_eq!(topic.contains("--no-web"), command == "submit", "{topic}");
         assert_eq!(
             topic.contains("--no-verify"),

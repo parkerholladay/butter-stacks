@@ -86,9 +86,15 @@ export PATH="$PWD/target/debug:$PATH"
 source <(bs completion bash --print)
 ```
 
+### Bundled guides
+
+See [Writing guides](education/CONTRIBUTING.md#writing-guides) for the
+lesson format and how to rebuild and test `bs` from the repo root.
+
 ### Education companion
 
-For lesson changes, start with the [companion tests](education/CONTRIBUTING.md#testing).
+For `--explain` changes, start with [Writing explanations](education/CONTRIBUTING.md#writing-explanations)
+and the [companion tests](education/CONTRIBUTING.md#testing).
 To check `bs` and `bs-education` together, use Python 3.11+ and the pinned
 Rust toolchain. From the repo root, fetch both crates' dependencies:
 

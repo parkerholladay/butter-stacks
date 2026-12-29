@@ -1,6 +1,8 @@
 use super::*;
 use crate::{stack, terminal::Color};
-use std::{collections::HashMap, process::Stdio};
+use catalog::{Block, intro};
+use std::{collections::HashMap, io::IsTerminal, process::Stdio, sync::LazyLock};
+use unicode_width::UnicodeWidthStr;
 
 const SEARCH: &str =
     "export const search = (items, q) => items.filter(item => item.includes(q));\n";
@@ -26,6 +28,85 @@ pub(super) enum Goal {
     Complete,
 }
 
+pub(super) fn display(groups: &[&[Block]], color: Color) {
+    let mut previous_command = None;
+    for block in groups.iter().copied().flatten() {
+        let is_command = matches!(block, Block::Command(_));
+        if previous_command.is_some_and(|was_command| was_command != is_command) {
+            println!();
+        }
+        previous_command = Some(is_command);
+        match block {
+            Block::Command(cmd) => println!("  {}", color.paint("36", cmd)),
+            Block::Text(text) => display_text(text, color),
+        }
+    }
+}
+
+pub(super) fn display_text(text: &str, color: Color) {
+    display_prose(text, color, "1");
+}
+
+pub(super) fn display_prose(text: &str, color: Color, style: &str) {
+    static WIDTH: LazyLock<Option<u16>> = LazyLock::new(|| {
+        io::stdout()
+            .is_terminal()
+            .then(crate::terminal::stdout_size)
+            .flatten()
+            .map(|(columns, _)| columns)
+    });
+    println!("{}", render_prose(text, color, style, *WIDTH));
+}
+
+fn render_prose(text: &str, color: Color, style: &str, width: Option<u16>) -> String {
+    let mut visible = String::new();
+    let mut spans = Vec::new();
+    for (index, part) in text.split('`').enumerate() {
+        if index % 2 == 1 {
+            spans.push((visible.len()..visible.len() + part.len(), style));
+            visible.push_str(part);
+            continue;
+        }
+        for (index, span) in part.split("**").enumerate() {
+            if index % 2 == 1 {
+                spans.push((visible.len()..visible.len() + span.len(), "33"));
+            }
+            visible.push_str(span);
+        }
+    }
+
+    // Replacing spaces with newlines preserves the byte ranges of styled spans.
+    let mut wrapped = String::new();
+    let width = width
+        .filter(|&w| w > 0)
+        .map(usize::from)
+        .unwrap_or(usize::MAX);
+    let mut column = 0;
+    for (index, word) in visible.split(' ').enumerate() {
+        let cells = word.width();
+        if index > 0 {
+            if column + 1 + cells > width {
+                wrapped.push('\n');
+                column = 0;
+            } else {
+                wrapped.push(' ');
+                column += 1;
+            }
+        }
+        wrapped.push_str(word);
+        column += cells;
+    }
+    let mut result = String::new();
+    let mut start = 0;
+    for (range, code) in spans {
+        result.push_str(&wrapped[start..range.start]);
+        start = range.end;
+        result.push_str(&color.paint(code, &wrapped[range]));
+    }
+    result.push_str(&wrapped[start..]);
+    result
+}
+
 impl Goal {
     pub(super) fn teach(
         self,
@@ -34,88 +115,62 @@ impl Goal {
         preview: bool,
         color: Color,
     ) -> CliResult<()> {
-        let (why, commands): (_, &[&str]) = match self {
-            Self::Return => ("Continue inside this folder.", &[]),
-            Self::Init => (
-                "Build catalog search in two layers. Set main as the trunk first.",
-                &["bs init main"],
-            ),
-            Self::Down => (
-                "Find ◉ web above its parent api above main. Go down to review api.",
-                &["bs ls", "bs down"],
-            ),
-            Self::Up => (
-                "The child is aligned. Go up to see both fixes on web.",
-                &["bs up"],
-            ),
-            Self::Switch(cmd) => ("Return to the lesson branch.", &[cmd]),
+        let step = match self {
+            Self::Return => intro::RETURN,
+            Self::Init => intro::INIT,
+            Self::Down => intro::DOWN,
+            Self::Up => intro::UP,
+            Self::Switch(cmd) => {
+                display(&[intro::SWITCH, &[Block::Command(cmd)], intro::NEXT], color);
+                return Ok(());
+            }
             Self::Edit(content, pending) => {
                 let file = if content == WEB { "web.js" } else { "api.js" };
-                let (goal, cmds): (_, &[&str]) = match content {
-                    SEARCH => (
-                        "Add search on api above main. -a stages everything, so check for just api.js.",
-                        &["git status", "bs create api -am \"Search the catalog\""],
-                    ),
-                    WEB => (
-                        "Add the display as a child of api. Expect ◉ (current) web above api above main.",
-                        &[
-                            "git status",
-                            "bs create web -am \"Show search results\"",
-                            "bs ls",
-                            "bs down",
-                        ],
-                    ),
-                    SORT => (
-                        "Review 1: sort the results. -u stages tracked changes; -n keeps the message.\nbs modify amends api and restacks web for you. You'll return to api.",
-                        &["git diff HEAD -- api.js", "bs modify -u -n", "bs ls --long"],
-                    ),
-                    _ => (
-                        "Review 2: ignore empty queries. This time, amend api with Git alone.\nweb still builds on the previous api commit.",
-                        &[
-                            "git diff HEAD -- api.js",
-                            "git add api.js",
-                            "git commit --amend --no-edit",
-                        ],
-                    ),
+                let step = match content {
+                    SEARCH => intro::SEARCH,
+                    WEB => intro::WEB,
+                    SORT => intro::SORT,
+                    EMPTY => intro::EMPTY,
+                    _ => unreachable!(),
                 };
-                if !pending && !next {
-                    println!("{goal}\nPrepare {file} first:");
-                    ("", &[])
-                } else {
-                    if !pending && preview {
-                        println!("{} {file} (unstaged).", color.bold("Would prepare"));
-                    } else if !pending {
-                        prepare(root, file, content)?;
-                        println!("Prepared {file} (unstaged).");
+                if !pending && (!next || preview) {
+                    let prose = step
+                        .iter()
+                        .take_while(|b| matches!(b, Block::Text(_)))
+                        .count();
+                    if next {
+                        display_text(&format!("`Would prepare` {file} (unstaged)."), color);
+                        println!();
                     }
-                    (goal, cmds)
+                    display(&[&step[..prose]], color);
+                    println!();
+                    if preview {
+                        display_prose(
+                            &format!("Run `bs guide --next` to prepare {file}."),
+                            color,
+                            "36",
+                        );
+                        return Ok(());
+                    }
+                    display_text(&format!("Prepare {file} first:"), color);
+                    println!();
+                    display(&[intro::NEXT], color);
+                    return Ok(());
                 }
+                if !pending {
+                    prepare(root, file, content)?;
+                    display_text(&format!("Prepared {file} (unstaged)."), color);
+                    println!();
+                }
+                step
             }
-            Self::Restack => (
-                "Preview the restack first. The saved cutoff is the previous api commit.\nOnly the work after it belongs to web. Here, bs restack replays just the\ndisplay commit onto the updated api.",
-                &["bs ls", "bs restack --dry-run", "bs restack", "bs up"],
-            ),
-            Self::Complete => (
-                "Both fixes reached web with one display commit. Inspect the stack:",
-                &["bs ls --long"],
-            ),
+            Self::Restack => intro::RESTACK,
+            Self::Complete => {
+                display(&[intro::COMPLETE], color);
+                return Ok(());
+            }
         };
-        if !why.is_empty() {
-            println!("{why}");
-        }
-        for cmd in commands {
-            println!("  {}", color.paint("36", cmd));
-        }
-        if self == Self::Complete {
-            println!(
-                "In a configured GitHub project, {} from web would publish two PRs:\napi → main, then web → api. From api it excludes web unless you use --stack.\nEven {} needs authenticated gh and a remote.\n  {}\nLeave with cd .. and inspect before manually removing this folder.",
-                color.bold("bs submit"),
-                color.bold("bs submit --dry-run"),
-                color.paint("36", "bs help submit")
-            );
-        } else {
-            println!("  {}", color.paint("36", "bs guide --next"));
-        }
+        display(&[step, intro::NEXT], color);
         Ok(())
     }
 }
@@ -382,6 +437,42 @@ fn plan(
         (_, MAIN) if api.is_some() => Switch("git switch api"),
         _ => goal,
     })
+}
+
+#[test]
+fn wraps_visible_words_without_losing_inline_style_or_punctuation() {
+    let text = "看 `git status`, then e\u{301}.";
+
+    let styled = render_prose(text, Color(true), "1", Some(6));
+    let plain = render_prose(text, Color(false), "1", Some(6));
+
+    assert_eq!(styled, "看 \x1b[1mgit\nstatus\x1b[0m,\nthen\ne\u{301}.");
+    assert_eq!(plain, "看 git\nstatus,\nthen\ne\u{301}.");
+    assert_eq!(
+        render_prose(text, Color(false), "1", Some(5)),
+        "看\ngit\nstatus,\nthen\ne\u{301}."
+    );
+    assert_eq!(
+        render_prose(text, Color(false), "1", Some(7)),
+        "看 git\nstatus,\nthen e\u{301}."
+    );
+    for width in [None, Some(0)] {
+        assert_eq!(
+            render_prose(text, Color(false), "1", width),
+            "看 git status, then e\u{301}."
+        );
+    }
+}
+
+#[test]
+fn wraps_attention_without_styling_punctuation_or_parsing_code() {
+    let text = "看 **one two**, `**`.";
+
+    let styled = render_prose(text, Color(true), "1", Some(6));
+    let plain = render_prose(text, Color(false), "1", Some(6));
+
+    assert_eq!(styled, "看 \x1b[33mone\ntwo\x1b[0m,\n\x1b[1m**\x1b[0m.");
+    assert_eq!(plain, "看 one\ntwo,\n**.");
 }
 
 #[test]

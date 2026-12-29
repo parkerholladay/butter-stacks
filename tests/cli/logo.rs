@@ -105,6 +105,31 @@ fn prefixes_both_indexes_only_on_wide_enough_terminals() {
 }
 
 #[test]
+fn formats_available_guides_like_help_at_the_logo_threshold() {
+    let f = harness::setup();
+    let args = &["guide", "--list"];
+    let body = "Usage: bs guide <topic>\n\nAvailable guides\n  intro\n    Build a stack and revise an\n    earlier layer.\n";
+
+    let (colored, plain) = f.assert_color_parity(Terminal::Stdout(36), args, true);
+    let narrow = f.terminal(
+        Terminal::Stdout(35),
+        &["guide", "--list", "--no-color"],
+        true,
+    );
+
+    assert_eq!(plain, format!("{LOGO}{body}"));
+    assert_eq!(narrow, body);
+    assert_eq!(
+        colored,
+        format!(
+            "{}{}",
+            colored_logo(),
+            body.replace("Available guides", "\x1b[1mAvailable guides\x1b[0m")
+        )
+    );
+}
+
+#[test]
 fn uses_rgb_only_when_advertised_and_enabled() {
     let f = harness::setup();
     let run = |term: &str, color: &str, no_color: &str, args: &[&str]| {
@@ -140,16 +165,22 @@ fn uses_rgb_only_when_advertised_and_enabled() {
 }
 
 #[test]
-fn prefixes_only_first_practice_creation() {
-    let f = harness::setup();
-    let run = |args: &[&str]| f.terminal(Terminal::Stdout(80), args, true);
+fn prefixes_practice_launches_and_returns_on_wide_terminals() {
+    for args in [&["guide"][..], &["guide", "intro"]] {
+        let f = harness::setup();
+        let plain_args = [args, &["--no-color"]].concat();
 
-    let preview = run(&["guide", "--dry-run"]);
-    let created = run(&["guide", "--no-color"]);
-    let resumed = run(&["guide"]);
+        let created = f.terminal(Terminal::Stdout(80), &plain_args, true);
+        let (returned, plain) = f.assert_color_parity(Terminal::Stdout(80), args, true);
+        let narrow = f.terminal(Terminal::Stdout(35), args, true);
+        let redirected = f.terminal_output(Terminal::Stderr, args);
 
-    assert!(preview.starts_with("Hello, world!"));
-    assert!(created.starts_with(&format!("{LOGO}Hello, world!")));
-    assert_eq!(created.matches(LOGO).count(), 1);
-    assert!(resumed.starts_with("Hello, world!"));
+        for text in [created, plain] {
+            assert!(text.starts_with(&format!("{LOGO}Hello, world!")));
+            assert_eq!(text.matches(LOGO).count(), 1);
+        }
+        assert!(returned.starts_with(&colored_logo()));
+        assert!(narrow.starts_with("Hello, world!"));
+        assert!(redirected.stdout.starts_with(b"Hello, world!"));
+    }
 }

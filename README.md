@@ -1,5 +1,5 @@
 <h1 align="center">
-  <img alt="Butter Stack" height="300" src="./butter-stacks.svg" />
+  <img alt="Butter Stacks" height="300" src="./butter-stacks.svg" />
 </h1>
 
 Butter Stacks helps you manage local branch stacks with regular Git.
@@ -31,9 +31,9 @@ copy, run [`bs uninstall`](CLI.md#uninstall).
 
 ## Quick start
 
-Run [`bs guide`](CLI.md#guide) anywhere to create a separate practice
-repository. You'll build a two-layer stack and compare `bs modify` with
-`git commit --amend`. No GitHub needed.
+Run [`bs guide`](CLI.md#guide) to practice building a stack and revising
+an earlier layer in a separate repository. No GitHub needed. Browse available
+guides with `bs guide --list`.
 
 ### Use an existing checkout
 

@@ -4,6 +4,12 @@ version = "0.3.0"
 edition = "2024"
 license = "MPL-2.0"
 
+[build-dependencies]
+yaml-rust2 = { version = "0.11.1", default-features = false }
+
+[dev-dependencies]
+yaml-rust2 = { version = "0.11.1", default-features = false }
+
 [dependencies]
 flate2 = "1"
 sha2 = "0.11"

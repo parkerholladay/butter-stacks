@@ -60,28 +60,31 @@ struct Command {
 
 const STACK: &[&str] = &["[--stack <root-branch>]"];
 const BRANCH: &[&str] = &["[-b|--branch <branch>]"];
+const GUIDE: Command = Command {
+    name: "guide",
+    summary: "Practice stacking in a separate repository",
+    arguments: &["[intro] [--dry-run]", "--next [--dry-run]", "--list"],
+    purpose: "Practice stacking in a separate local repository. No GitHub needed.",
+    details: "Build a two-layer stack. When you amend the parent with bs modify,
+the child restacks automatically. After git commit --amend,
+you'll preview and run bs restack yourself.
+
+Run bs guide intro (or just bs guide) anywhere with Git 2.39+.
+Change to the printed directory and follow the instructions.
+Run bs guide again to find the directory or review your goal at its root.
+
+  --list     List bundled guides offline without Git. Use on its own.
+  --next     Check progress at the practice root and prepare the next
+             edit when ready. Omit the guide name.
+  --dry-run  Preview setup or the next step without making changes.
+             May come before or after intro or --next.",
+    examples: "bs guide --list\n  bs guide intro\n  bs guide --next --dry-run\n  bs guide --next",
+};
+
 const GROUPS: &[(&str, &[Command])] = &[
     (
         "Start a stack",
         &[
-            Command {
-                name: "guide",
-                summary: "Practice stacking in a separate local repository",
-                arguments: &["[--next] [--dry-run]"],
-                purpose: "Practice stacking in a separate local repository. No GitHub needed.",
-                details: "Build a two-layer stack. When you amend the parent with bs modify,
-the child restacks automatically. After git commit --amend,
-you'll preview and run bs restack yourself.
-
-Run bs guide anywhere to create the practice repository. Change to the
-printed directory and follow the instructions. Run bs guide again to
-find the repository or review your goal at its root.
-
-  --next     Check progress at the practice root and prepare the next
-             edit when ready.
-  --dry-run  Preview setup or the next step without making changes.",
-                examples: "bs guide\n  bs guide --next --dry-run\n  bs guide --next",
-            },
             Command {
                 name: "init",
                 summary: "Set the local trunk",
@@ -300,9 +303,9 @@ fork in a terminal or name it with --stack (trunk only).",
             Command {
                 name: "modify",
                 summary: "Amend this branch and restack its descendants",
-                arguments: &[
-                    "[-c|--commit] [-a|--all | -u|--update] [-m|--message <message> | -n|--no-edit | --edit] [--no-verify] [--dry-run]",
-                ],
+                arguments: &["[-c|--commit] [-a|--all | -u|--update]
+                 [-m|--message <message> | -n|--no-edit | --edit]
+                 [--no-verify] [--dry-run]"],
                 purpose: "Amend the current tracked branch and restack only its descendants.",
                 details: "Amend the last commit, even for a message-only change. On a branch
 with no commits of its own, use --commit. Trunk cannot be modified.
@@ -674,7 +677,7 @@ Long help pages open in your pager in an interactive terminal.",
 ];
 
 fn commands() -> impl Iterator<Item = &'static Command> {
-    GROUPS.iter().flat_map(|(_, group)| group.iter())
+    std::iter::once(&GUIDE).chain(GROUPS.iter().flat_map(|(_, group)| group.iter()))
 }
 
 pub(super) fn names() -> impl Iterator<Item = &'static str> {
@@ -722,8 +725,31 @@ fn write_row(out: &mut String, label: &str, description: &str, width: usize) {
     write_wrapped(out, description, indent, width);
 }
 
+fn stdout_columns() -> Option<u16> {
+    std::io::stdout()
+        .is_terminal()
+        .then(crate::terminal::stdout_size)
+        .flatten()
+        .map(|(columns, _)| columns)
+}
+
+fn layout_width(columns: Option<u16>) -> usize {
+    usize::from(columns.filter(|&n| n > 0).unwrap_or(u16::MAX))
+}
+
+pub(super) fn render_guides(color: Color) -> String {
+    let width = layout_width(stdout_columns());
+    let mut page = color.stdout_logo();
+    page.push_str("Usage: bs guide <topic>\n\n");
+    page.push_str(&color.bold("Available guides"));
+    for guide in crate::guide::catalog::GUIDES {
+        write_row(&mut page, guide.id, guide.description, width);
+    }
+    page
+}
+
 fn render_index(show_all: bool, color: Color, columns: Option<u16>) -> String {
-    let width = usize::from(columns.filter(|&n| n > 0).unwrap_or(u16::MAX));
+    let width = layout_width(columns);
     let mut index = String::from("Usage: bs <COMMAND>\n\n");
     write_wrapped(&mut index, INTRO, 0, width);
     for (heading, group) in GROUPS {
@@ -743,6 +769,22 @@ fn render_index(show_all: bool, color: Color, columns: Option<u16>) -> String {
             write_row(&mut index, &label, command.summary, width);
         }
     }
+    write!(index, "\n\n{}", color.bold("Learn Git with Butter Stacks")).unwrap();
+    write_row(&mut index, "bs guide", GUIDE.summary, width);
+    write_row(
+        &mut index,
+        "bs guide --list",
+        "Browse available guides",
+        width,
+    );
+    index.push_str("\n\n  ");
+    write_wrapped(
+        &mut index,
+        "Add --explain to supported commands to learn the Git behind them.",
+        2,
+        width,
+    );
+
     let footer: &[(&str, &str)] = if show_all {
         &[
             ("-q, --quiet", "Hide routine success output"),
@@ -800,19 +842,19 @@ fn render_topic(name: &str) -> CliResult<String> {
         command.purpose, command.details, command.examples
     )
     .unwrap();
+    for guide in crate::guide::catalog::GUIDES {
+        if guide.commands.contains(&name) {
+            write!(page, "\n\nPractice:\n  {}", guide.listing()).unwrap();
+        }
+    }
     Ok(page)
 }
 
 pub(super) fn render(args: &[String], color: Color) -> CliResult<Option<String>> {
     let is_help = |word: &String| ALIASES.contains(&word.as_str());
     let index = |show_all| {
-        let columns = std::io::stdout()
-            .is_terminal()
-            .then(crate::terminal::stdout_size)
-            .flatten()
-            .map(|(columns, _)| columns);
         let mut page = color.stdout_logo();
-        page.push_str(&render_index(show_all, color, columns));
+        page.push_str(&render_index(show_all, color, stdout_columns()));
         page
     };
     let page = match args {
@@ -836,42 +878,7 @@ mod tests {
         super::render(args, super::Color(false))
     }
 
-    const TOPICS: [&str; 34] = [
-        "guide",
-        "init",
-        "create",
-        "track",
-        "untrack",
-        "ls",
-        "trunk",
-        "parent",
-        "children",
-        "info",
-        "switch",
-        "up",
-        "down",
-        "top",
-        "bottom",
-        "modify",
-        "absorb",
-        "pop",
-        "delete",
-        "fold",
-        "squash",
-        "rename",
-        "move",
-        "reorder",
-        "restack",
-        "sync",
-        "continue",
-        "abort",
-        "submit",
-        "config",
-        "upgrade",
-        "uninstall",
-        "completion",
-        "help",
-    ];
+    include!("../scripts/build/commands.rs");
 
     fn get_help(topic: &str) -> String {
         render(&["help".into(), topic.into()]).unwrap().unwrap()
@@ -956,6 +963,21 @@ mod tests {
         assert!(help.contains("-am \"Add API\""));
         assert!(help.contains("-um"));
         assert!(help.contains("separate argument"));
+    }
+
+    #[test]
+    fn wraps_modify_usage_within_80_columns() {
+        let page = get_help("modify");
+
+        let usage = page.split_once("\n\n").unwrap().0;
+
+        assert_eq!(
+            usage,
+            "Usage: bs modify [-c|--commit] [-a|--all | -u|--update]
+                 [-m|--message <message> | -n|--no-edit | --edit]
+                 [--no-verify] [--dry-run]"
+        );
+        assert!(usage.lines().all(|line| line.len() <= 80));
     }
 
     #[test]
@@ -1066,7 +1088,11 @@ mod tests {
             let usage_block = page.split_once("\n\n").unwrap().0;
             let forms = usage_block.strip_prefix("Usage: bs ").unwrap();
             for usage in forms.split("\n       bs ") {
-                assert_eq!(usage.contains("[--dry-run]"), supports_preview, "{usage}");
+                assert_eq!(
+                    usage.contains("[--dry-run]"),
+                    supports_preview && usage != "guide --list",
+                    "{usage}"
+                );
                 assert_eq!(usage.split_whitespace().next(), Some(command), "{usage}");
             }
             if supports_preview {
