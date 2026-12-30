@@ -9,7 +9,9 @@ use std::{
 use std::ffi::OsString;
 
 use crate::{
-    CliResult, Diagnostic, failure,
+    CliResult, Diagnostic,
+    education::CreateLesson,
+    failure,
     stack::{Edge, StackState},
     warning,
 };
@@ -27,6 +29,7 @@ const MESSAGE_REQUIRED: &str = "staged changes require -m <message> in non-inter
 
 #[derive(Default)]
 pub(super) struct Options {
+    pub(super) explanation: Option<&'static str>,
     branch: Option<String>,
     pub(super) message: Option<String>,
     pub(super) stage_all: bool,
@@ -53,6 +56,7 @@ pub(super) struct IndexSnapshot {
 }
 
 struct CreateContext<'a> {
+    lesson: &'a mut CreateLesson,
     invocation: &'a crate::Invocation,
     target_ref: &'a str,
     parent_ref: &'a str,
@@ -118,6 +122,22 @@ pub(super) fn prepare(args: &[String], invocation: &crate::Invocation) -> CliRes
 }
 
 pub(super) fn create(options: Options, invocation: &mut crate::Invocation) -> CliResult<()> {
+    let depth = options
+        .explanation
+        .unwrap_or_else(|| crate::config::read_preference().unwrap_or("off"));
+    let mut lesson = CreateLesson::new(depth, &options);
+    let result = execute(options, invocation, &mut lesson);
+    if depth != "off" && !result.as_ref().is_err_and(Diagnostic::is_cancelled) {
+        invocation.lesson = Some(lesson);
+    }
+    result
+}
+
+fn execute(
+    options: Options,
+    invocation: &mut crate::Invocation,
+    lesson: &mut CreateLesson,
+) -> CliResult<()> {
     let branch = options.branch.as_deref().ok_or_else(usage)?;
     reject_existing_name(branch)?;
     if git(&["rev-parse", "--is-inside-work-tree"])?.trim() != "true" {
@@ -160,7 +180,9 @@ pub(super) fn create(options: Options, invocation: &mut crate::Invocation) -> Cl
     if target_ref == parent_ref {
         return Err(warning("new branch must differ from the current branch"));
     }
-    let context = CreateContext {
+    lesson.set_refs(&parent_ref, branch, &parent_oid);
+    let mut context = CreateContext {
+        lesson,
         invocation,
         target_ref: &target_ref,
         parent_ref: &parent_ref,
@@ -191,6 +213,7 @@ pub(super) fn create(options: Options, invocation: &mut crate::Invocation) -> Cl
         preview.as_ref(),
         invocation,
     )?;
+    context.lesson.staging = stage_selection;
 
     state.edges.push(context.proposed_edge());
     state
@@ -198,14 +221,15 @@ pub(super) fn create(options: Options, invocation: &mut crate::Invocation) -> Cl
         .sort_by(|left, right| left.child.cmp(&right.child));
     crate::stack::validate_graph(&state)?;
     if let Some(preview) = preview {
-        return preview.report(stage_selection, &context, message.is_none());
+        return preview.report(stage_selection, &mut context, message.is_none());
     }
     validate_operation_and_source(&parent_ref, &parent_oid)?;
     if let Some(selection) = stage_selection {
         if message.is_none() && !interactive {
-            return preview_exact_result(&snapshot, selection, &state, &context);
+            return preview_exact_result(&snapshot, selection, &state, &mut context);
         }
         run_add(selection, &parent_ref, &parent_oid)?;
+        context.lesson.staging_result = Some("live");
     }
     let action = if index_has_changes(&snapshot.path, &parent_oid, false)? {
         if message.is_none() && !interactive {
@@ -215,7 +239,7 @@ pub(super) fn create(options: Options, invocation: &mut crate::Invocation) -> Cl
     } else {
         CreateAction::UseParentTip
     };
-    create_child(&state, &context, action)
+    create_child(&state, &mut context, action)
 }
 
 #[derive(Clone, Copy)]
@@ -230,11 +254,8 @@ pub(super) fn select_staging(
     preview: Option<&CheckoutPreview>,
     invocation: &crate::Invocation,
 ) -> CliResult<Option<StageSelection>> {
-    if all {
-        return Ok(Some(StageSelection::All));
-    }
-    if update {
-        return Ok(Some(StageSelection::Update));
+    if let Some(selection) = StageSelection::from_flags(all, update) {
+        return Ok(Some(selection));
     }
     if !invocation.is_interactive() || !has_worktree_changes(preview)? {
         return Ok(None);
@@ -258,6 +279,16 @@ pub(super) fn select_staging(
 }
 
 impl StageSelection {
+    pub(super) fn from_flags(all: bool, update: bool) -> Option<Self> {
+        if all {
+            Some(Self::All)
+        } else if update {
+            Some(Self::Update)
+        } else {
+            None
+        }
+    }
+
     fn add_args(self) -> [&'static str; 2] {
         match self {
             Self::All => ["add", "-A"],
@@ -270,7 +301,7 @@ fn usage() -> Diagnostic {
     warning("usage:")
         .text(" ")
         .reference(
-            "bs create [<branch>] [-m <message>] [-a|--all | -u|--update] [--no-verify] [--dry-run]",
+            "bs create [<branch>] [-m <message>] [-a|--all | -u|--update] [--no-verify] [--dry-run] [--explain[=deep] | --no-explain]",
         )
         .text("; provide a branch name in non-interactive mode; see ")
         .command("bs help --all")
@@ -282,6 +313,19 @@ pub(super) fn parse_args(args: &[String]) -> Result<Options, String> {
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         let short = match arg.as_str() {
+            "--explain" | "--explain=deep" | "--no-explain" => {
+                if options.explanation.is_some() {
+                    return Err(
+                        "choose only one of --explain, --explain=deep or --no-explain".into(),
+                    );
+                }
+                options.explanation = Some(match arg.as_str() {
+                    "--explain" => "standard",
+                    "--explain=deep" => "deep",
+                    _ => "off",
+                });
+                continue;
+            }
             "--all" => "a",
             "--update" => "u",
             "--" if options.accepts_separator() => {
@@ -597,13 +641,13 @@ fn permission_key(metadata: &fs::Metadata) -> bool {
 }
 
 #[cfg(windows)]
-fn is_reparse_point(metadata: &fs::Metadata) -> bool {
+pub(super) fn is_reparse_point(metadata: &fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
     metadata.file_attributes() & 0x400 != 0
 }
 
 #[cfg(not(windows))]
-fn is_reparse_point(_: &fs::Metadata) -> bool {
+pub(super) fn is_reparse_point(_: &fs::Metadata) -> bool {
     false
 }
 
@@ -982,7 +1026,7 @@ impl CheckoutPreview {
     fn report(
         &self,
         selection: Option<StageSelection>,
-        context: &CreateContext<'_>,
+        context: &mut CreateContext<'_>,
         needs_message: bool,
     ) -> CliResult<()> {
         let color = context.invocation.stdout();
@@ -995,8 +1039,10 @@ impl CheckoutPreview {
         let child = context.target_ref.trim_start_matches("refs/heads/");
         println!("{} {child}", color.bold("Would create and switch to"));
         if changes.is_empty() {
+            context.lesson.outcome = "plan_branch";
             println!("No commit; would use the parent tip.");
         } else {
+            context.lesson.outcome = "plan_commit";
             println!("{}:", color.bold("Would commit"));
             for file in changes.lines() {
                 println!("  {file}");
@@ -1088,7 +1134,7 @@ fn preview_exact_result(
     snapshot: &IndexSnapshot,
     selection: StageSelection,
     state: &StackState,
-    context: &CreateContext<'_>,
+    context: &mut CreateContext<'_>,
 ) -> CliResult<()> {
     let index_dir = snapshot
         .path
@@ -1104,16 +1150,22 @@ fn preview_exact_result(
             context.parent_ref,
             context.parent_oid,
         )?;
+        context.lesson.staging_result = Some("alternate_only");
         let candidate_has_changes = index_has_changes(&candidate, context.parent_oid, true)?;
         if candidate_has_changes {
             return Err(warning(MESSAGE_REQUIRED));
         }
         install_empty_preview(snapshot, &candidate, &temp_dir, context)?;
+        context.lesson.staging_result = Some("alternate_ready");
         create_child(state, context, CreateAction::UseParentTip)
     })();
+    let cleanup = fs::remove_dir_all(&temp_dir);
+    if result.is_ok() && cleanup.is_err() {
+        context.lesson.outcome = "cleanup_failed";
+    }
     with_cleanup(
         result,
-        fs::remove_dir_all(&temp_dir),
+        cleanup,
         "create succeeded but ",
         "could not clean preview directory",
     )
@@ -1277,18 +1329,32 @@ fn install_empty_preview(
 
 fn create_child(
     state: &StackState,
-    context: &CreateContext<'_>,
+    context: &mut CreateContext<'_>,
     action: CreateAction<'_>,
 ) -> CliResult<()> {
-    let before_commit = |error| format_create_failure(context, context.parent_oid, error);
-    context.publish_and_switch().map_err(before_commit)?;
+    context.lesson.outcome = "publish_failed";
+    context
+        .publish_and_switch()
+        .map_err(|error| format_create_failure(context, context.parent_oid, error))?;
     let child_oid = match action {
         CreateAction::UseParentTip => context.parent_oid.to_owned(),
-        CreateAction::Commit(options) => context
-            .commit(options)
-            .map_err(|error| format_create_failure(context, "unavailable", error))?,
+        CreateAction::Commit(options) => {
+            context.lesson.outcome = "commit_failed";
+            context
+                .commit(options)
+                .map_err(|error| format_create_failure(context, "unavailable", error))?
+        }
     };
-    record_child(state, &child_oid, context)
+    let result = record_child(state, &child_oid, context);
+    context.lesson.outcome = if result.is_err() {
+        "tracking_failed"
+    } else if child_oid == context.parent_oid {
+        "branch_only"
+    } else {
+        "committed"
+    };
+    context.lesson.branch_oid = Some(child_oid);
+    result
 }
 
 impl CreateContext<'_> {
@@ -1345,7 +1411,7 @@ impl CreateContext<'_> {
         Ok(())
     }
 
-    fn publish_and_switch(&self) -> CliResult<()> {
+    fn publish_and_switch(&mut self) -> CliResult<()> {
         ensure_no_operation()?;
         self.check_publication()?;
         let create = format!("create {} {}", self.target_ref, self.parent_oid);
@@ -1353,6 +1419,7 @@ impl CreateContext<'_> {
             ensure_no_operation()?;
             self.check_publication()
         })?;
+        self.lesson.outcome = "switch_failed";
         ensure_no_operation()?;
         self.check_refs(self.parent_ref, self.parent_oid)?;
         self.check_creation_history()?;
@@ -1401,7 +1468,7 @@ impl CreateContext<'_> {
         Ok(())
     }
 
-    fn commit(&self, options: &Options) -> CliResult<String> {
+    fn commit(&mut self, options: &Options) -> CliResult<String> {
         let transition = crate::git::RefTransition::start(self.target_ref, self.parent_oid)?;
         let status = run_commit(options, self.invocation.quiet)?;
         if !status.success() {
@@ -1547,12 +1614,18 @@ fn choose_recovery(stop: Stop, head: &str, parent: &str, child: &str) -> Recover
 
 impl CreateContext<'_> {
     fn recover(
-        &self,
+        &mut self,
         stop: Stop,
         transition: crate::git::RefTransition<'_>,
         error: Diagnostic,
     ) -> Diagnostic {
-        match self.clean_up(stop, transition) {
+        let result = self.clean_up(stop, transition);
+        self.lesson.cleanup = Some(if result.is_ok() {
+            "removed"
+        } else {
+            "incomplete"
+        });
+        match result {
             Ok(()) => error.text("; removed unchanged child after confirming the source checkout"),
             Err(reason) => error
                 .text("; cleanup incomplete")

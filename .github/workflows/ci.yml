@@ -77,3 +77,13 @@ jobs:
       - name: Run education tests
         working-directory: education
         run: cargo test --locked --offline
+
+      - name: Build Butter Stacks
+        run: cargo build --locked --offline
+
+      - name: Build education companion
+        working-directory: education
+        run: cargo build --locked --offline
+
+      - name: Test create explanations with both binaries
+        run: python3 -B -m unittest discover -s tests -p test_education.py -v

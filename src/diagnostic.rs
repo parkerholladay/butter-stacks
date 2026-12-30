@@ -44,6 +44,10 @@ pub(crate) fn failure(reason: impl Into<String>) -> Diagnostic {
 }
 
 impl Diagnostic {
+    pub fn is_cancelled(&self) -> bool {
+        matches!(self.severity, Style::PromptCancellation)
+    }
+
     pub fn cancelled(action: &str) -> Self {
         Self::new(Style::PromptCancellation, format!("✖ {action} cancelled"))
     }
@@ -159,7 +163,7 @@ impl Diagnostic {
     }
 
     pub fn report(self, color: Color) -> String {
-        if matches!(self.severity, Style::PromptCancellation) {
+        if self.is_cancelled() {
             return self.render(crate::terminal::prompt_color(color));
         }
         let prefix = self.severity.render(color, "bs:".into());

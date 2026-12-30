@@ -4,14 +4,18 @@ use std::{env, process::ExitCode};
 
 fn main() -> ExitCode {
     let mut invocation = Invocation::default();
-    match run(&mut invocation) {
+    let status = match run(&mut invocation) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             invocation.report_failure();
             eprintln!("{}", message.report(invocation.stderr()));
             ExitCode::FAILURE
         }
+    };
+    if let Some(lesson) = &invocation.lesson {
+        lesson.report(invocation.stderr());
     }
+    status
 }
 
 fn run(invocation: &mut Invocation) -> CliResult<()> {
@@ -141,6 +145,7 @@ mod config;
 mod create;
 mod data;
 mod diagnostic;
+mod education;
 mod git;
 mod guide;
 mod help;

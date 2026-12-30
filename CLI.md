@@ -67,7 +67,7 @@ its value or put flags after `--`. Command options follow the command.
 | `--no-color` | Disable `bs` colors and bold text, including selection prompt colors, without disabling clickable PR links | Style help headings, listings, previews, PR results and diagnostics on supported terminals; use the prompt library's default colors |
 
 Quiet mode still shows prompts, warnings, recovery steps, help, version,
-guide lessons, listings, query results, completion scripts and all previews.
+guide lessons, create explanations, listings, query results, completion scripts and all previews.
 Failures and confirmed progress go to stderr on error. Quiet `create` and `modify` use
 `git commit --quiet` without skipping hooks. Global flags don't control
 arbitrary external programs' prompts, colors or output.
@@ -223,8 +223,10 @@ index and files unchanged.
 ### `create`
 
 ```text
-bs create [<branch>] [-m <message>] [-a|--all | -u|--update] [--no-verify] [--dry-run]
-bs create [--no-verify] [--dry-run] -- <branch>
+bs create [<branch>] [-m <message>] [-a|--all | -u|--update]
+          [--no-verify] [--dry-run] [--explain[=deep] | --no-explain]
+bs create [--no-verify] [--dry-run]
+          [--explain[=deep] | --no-explain] -- <branch>
 ```
 
 Start on trunk or a tracked branch. `bs create` stages your selection, creates
@@ -245,9 +247,26 @@ before retrying.
 | `-m <message>` | Supply the commit message | Git editor interactively; required for a commit otherwise |
 | `--no-verify` | Skip `pre-commit` and `commit-msg` if creating a commit | Off |
 | `--dry-run` | Preview the child, parent, files to stage and final files to commit | Create the branch and commit staged changes |
+| `--explain` | Show the equivalent Git commands, how branch tips change and what Butter Stacks tracks | [Global preference](#config), otherwise off |
+| `--explain=deep` | Add Git internals and commands to inspect the repository | Same |
+| `--no-explain` | Skip the explanation for this invocation | Same |
 
 Interactive creation can prompt for initialization. Previews stop rather
 than run an external clean filter needed for staging.
+
+**Git explanations.** Choose at most one explanation option to override the
+saved preference. `bs create api --explain` creates the branch and explains
+the result. `bs create api --dry-run --explain=deep` explains the plan
+without making changes. Explanations appear on stderr after normal output
+and recovery advice, even with `--quiet`.
+
+**Requirements.** Explanations require the separately installed
+[education companion](education/README.md#using-the-companion) beside the
+`bs` executable. Butter Stacks neither searches `PATH` nor downloads it.
+
+Explanations don't support some valid Git branch names, including non-ASCII
+names such as `café`. If a requested explanation is unavailable, `bs` warns
+without changing the result or exit status.
 
 ### `track`
 
@@ -853,8 +872,8 @@ bs config --unset education.explain
 bs config --list
 ```
 
-Save a Git explanation depth for future use. Other commands don't use this
-preference yet. `bs config` works outside a repository and uses only
+Set the default explanation depth for [`bs create`](#create).
+`bs config` works outside a repository and uses only
 `butter-stacks.explain` in `git config --global`, never repository settings.
 
 - Omit the value to print the effective depth (default: `off`).
@@ -863,7 +882,9 @@ preference yet. `bs config` works outside a repository and uses only
 - `--list` prints `education.explain=<value>` including the default.
 
 `--quiet` hides confirmations, not query results. If the saved value is
-invalid, queries fail until you replace or unset it.
+invalid, queries fail until you replace or unset it. `bs create` treats an
+invalid or unreadable preference as `off`. An explicit explanation option
+skips the lookup and doesn't change the saved preference.
 
 ## Shell completion
 

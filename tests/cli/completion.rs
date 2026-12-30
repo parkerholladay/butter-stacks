@@ -323,7 +323,31 @@ fn completes_global_options_without_consuming_prefixes_values_or_literals() {
 
     assert_eq!(
         replies,
-        "[--quiet]\n[track]\n[submit]\n[--no-verify --no-interactive --no-pager]\n[]\n[-q]\n[--quiet]\n[]\n[]\n[]\n[]\n[]\n[]\n[--quiet]\n[]\n[]\n[]\n[--dry-run]\n"
+        "[--quiet]\n[track]\n[submit]\n[--no-verify --no-explain --no-interactive --no-pager]\n[]\n[-q]\n[--quiet]\n[]\n[]\n[]\n[]\n[]\n[]\n[--quiet]\n[]\n[]\n[]\n[--dry-run]\n"
+    );
+}
+
+#[test]
+fn completes_create_explain_across_bash_word_breaks() {
+    let f = Fixture::new();
+
+    let replies = run_completion(
+        &f,
+        &f.root,
+        "
+        tab create --ex
+        tab c --explain = d
+        tab create --explain =
+        tab create --explain = deep --dr
+        tab create --explain=deep --ex
+        tab create -m --explain = d
+        tab create --no-explain --ex
+    ",
+    );
+
+    assert_eq!(
+        replies,
+        "[--explain --explain=deep]\n[deep]\n[deep]\n[--dry-run]\n[]\n[]\n[]\n"
     );
 }
 
@@ -343,7 +367,7 @@ fn completes_create_short_cluster_only_after_the_message() {
         ",
     );
 
-    let remaining = "[--dry-run --no-verify -q --quiet --no-interactive --no-color --no-pager]\n";
+    let remaining = "[--dry-run --no-verify --explain --explain=deep --no-explain -q --quiet --no-interactive --no-color --no-pager]\n";
     assert_eq!(replies, format!("[]\n{}[]\n", remaining.repeat(3)));
 }
 
@@ -715,7 +739,7 @@ fn completes_previews_only_in_valid_option_positions() {
             "[--dry-run]\n[]\n[--dry-run]\n[]\n[--dry-run]\n[]\n[--dry-run]\n[]\n",
             "[--dry-run]\n[]\n",
             "[]\n[]\n[]\n[]\n[]\n[]\n",
-            "[--all --update --no-verify -- --quiet --no-interactive --no-color --no-pager]\n[]\n[]\n[--parent --refresh -- --quiet --no-interactive --no-color --no-pager]\n[]\n[]\n",
+            "[--all --update --no-verify --explain --explain=deep --no-explain -- --quiet --no-interactive --no-color --no-pager]\n[]\n[]\n[--parent --refresh -- --quiet --no-interactive --no-color --no-pager]\n[]\n[]\n",
             "[]\n[--dry-run]\n[]\n[]\n[--dry-run]\n[--refresh]\n",
             "[]\n[--dry-run]\n[--stack]\n[-q --quiet --no-interactive --no-color --no-pager]\n[]\n[--dry-run]\n[--stack]\n[-q --quiet --no-interactive --no-color --no-pager]\n"
         )

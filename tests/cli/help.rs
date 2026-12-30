@@ -284,6 +284,9 @@ fn distinguishes_the_quick_reference_from_the_full_index() {
         ("create", "--all"),
         ("create", "-u"),
         ("create", "--update"),
+        ("create", "--explain"),
+        ("create", "--explain=deep"),
+        ("create", "--no-explain"),
     ] {
         assert!(get_help(&f, &["help", topic]).contains(option), "{option}");
     }
