@@ -7,10 +7,12 @@ use std::{
 };
 
 pub(crate) mod catalog;
+mod fixup;
 mod lesson;
 use lesson::{Goal, inspect};
 
-const MARKER: &str = ".git/hello-bs";
+const INTRO: &str = "hello-bs";
+const FIXUP: &str = "fixup";
 const ATTRIBUTES: &str = "* text eol=lf\n";
 const NULL_FILE: &str = if cfg!(windows) { "NUL" } else { "/dev/null" };
 
@@ -146,7 +148,7 @@ fn destination(data: &Path) -> CliResult<PathBuf> {
             ));
         }
     }
-    Ok(app.join("hello-bs"))
+    Ok(app)
 }
 
 fn write_new(path: &Path, bytes: &str) -> CliResult<()> {
@@ -155,12 +157,13 @@ fn write_new(path: &Path, bytes: &str) -> CliResult<()> {
         .map_err(io_error)
 }
 
-fn marker(root: &Path, oid: &str) -> CliResult<String> {
+fn marker(root: &Path, history: &str) -> CliResult<String> {
     let resolved = root.canonicalize().map_err(io_error)?;
-    Ok(format!("hello-bs-v1\n{}\n{oid}\n", resolved.display()))
+    let name = root.file_name().unwrap().to_string_lossy();
+    Ok(format!("{name}-v1\n{}\n{history}\n", resolved.display()))
 }
 
-fn start(root: &Path) -> CliResult<()> {
+fn start(root: &Path, name: &str) -> CliResult<()> {
     fs::create_dir_all(root.parent().unwrap()).map_err(io_error)?;
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
@@ -184,20 +187,27 @@ fn start(root: &Path) -> CliResult<()> {
     write_new(&root.join(".gitattributes"), ATTRIBUTES)?;
     git(root, &["add", ".gitattributes"])?;
     git(root, &["commit", "-q", "-m", "Start the catalog"])?;
-    let oid = git(root, &["rev-parse", "HEAD"])?;
-    write_new(&root.join(MARKER), &marker(root, oid.trim())?)
+    let history = if name == FIXUP {
+        fixup::setup(root)?
+    } else {
+        git(root, &["rev-parse", "HEAD"])?
+    };
+    write_new(
+        &root.join(".git").join(name),
+        &marker(root, history.trim())?,
+    )
 }
 
-fn resume(root: &Path, next: bool, cd: &str) -> CliResult<Goal> {
+fn verify(root: &Path, name: &str) -> CliResult<Vec<String>> {
     let dir = root.join(".git");
     let invalid = || {
         warning("not an independent practice repository")
             .text(format!("; inspect {}", root.display()))
     };
-    if !root.is_dir() || !exists(&dir)? || !dir.is_dir() {
+    if !exists(root)? || !root.is_dir() || !exists(&dir)? || !dir.is_dir() {
         return Err(invalid());
     }
-    for name in ["hello-bs", "config", "objects", "HEAD", "refs", "index"] {
+    for name in [name, "config", "objects", "HEAD", "refs", "index"] {
         if !exists(&dir.join(name))? {
             return Err(invalid());
         }
@@ -248,22 +258,52 @@ fn resume(root: &Path, next: bool, cd: &str) -> CliResult<Goal> {
         .trim_end()
         .strip_prefix("\ntrue\n")
         .ok_or_else(invalid)?;
-    if fs::read(root.join(MARKER)).map_err(io_error)? != marker(root, main)?.as_bytes() {
+    let saved = fs::read_to_string(dir.join(name)).map_err(io_error)?;
+    let original = saved
+        .strip_prefix(&marker(root, main)?)
+        .ok_or_else(invalid)?;
+    let history: Vec<_> = std::iter::once(main)
+        .chain(original.lines())
+        .map(str::to_owned)
+        .collect();
+    let expected = if name == FIXUP { 3 } else { 1 };
+    if history.len() != expected
+        || history
+            .iter()
+            .any(|id| crate::stack::validate_oid(id, main.len()).is_err())
+    {
         return Err(invalid());
     }
-    if Path::new(".").canonicalize().map_err(io_error)? != root.canonicalize().map_err(io_error)? {
+    Ok(history)
+}
+
+fn inside(root: &Path) -> CliResult<bool> {
+    Ok(
+        Path::new(".").canonicalize().map_err(io_error)?
+            == root.canonicalize().map_err(io_error)?,
+    )
+}
+
+fn resume(root: &Path, next: bool, cd: &str) -> CliResult<Goal> {
+    let history = verify(root, INTRO)?;
+    if !inside(root)? {
         if next {
             return Err(warning("return to the practice directory first").text(format!(": {cd}")));
         }
         return Ok(Goal::Return);
     }
-    inspect(root, main).map_err(|e| e.text("; inspect your practice files and history"))
+    inspect(root, &history[0])
 }
 
 enum Mode {
     List,
-    Start { named: bool, preview: bool },
-    Next { preview: bool },
+    Start {
+        topic: Option<&'static str>,
+        preview: bool,
+    },
+    Next {
+        preview: bool,
+    },
 }
 
 fn parse_args(args: &[String]) -> CliResult<Mode> {
@@ -274,16 +314,18 @@ fn parse_args(args: &[String]) -> CliResult<Mode> {
     };
     match args {
         [] => Ok(Mode::Start {
-            named: false,
+            topic: None,
             preview,
         }),
         [arg] if arg == "--next" => Ok(Mode::Next { preview }),
-        [arg] if catalog::GUIDES.iter().any(|guide| guide.id == arg) => Ok(Mode::Start {
-            named: true,
-            preview,
-        }),
+        [arg] if let Some(guide) = catalog::GUIDES.iter().find(|guide| guide.id == arg) => {
+            Ok(Mode::Start {
+                topic: Some(guide.id),
+                preview,
+            })
+        }
         _ => Err(Diagnostic::usage(
-            "bs guide [intro | --next] [--dry-run]\n       bs guide --list",
+            "bs guide [intro | fixup] [--dry-run]\n       bs guide --next [--dry-run]\n       bs guide --list",
         )),
     }
 }
@@ -292,7 +334,7 @@ pub(super) fn candidates(args: &[String]) -> Option<Vec<&'static str>> {
     let mode = parse_args(args).ok()?;
     let mut options = Vec::new();
     if let Mode::Start {
-        named: false,
+        topic: None,
         preview,
     } = mode
     {
@@ -312,13 +354,13 @@ pub(super) fn candidates(args: &[String]) -> Option<Vec<&'static str>> {
 }
 
 pub(super) fn run(args: &[String], invocation: &Invocation) -> CliResult<()> {
-    let (next, preview) = match parse_args(args)? {
+    let (topic, next, preview) = match parse_args(args)? {
         Mode::List => {
             println!("{}", crate::help::render_guides(invocation.stdout()));
             return Ok(());
         }
-        Mode::Start { preview, .. } => (false, preview),
-        Mode::Next { preview } => (true, preview),
+        Mode::Start { topic, preview } => (topic, false, preview),
+        Mode::Next { preview } => (None, true, preview),
     };
     let selectors = git::INHERITED_SELECTORS
         .into_iter()
@@ -327,11 +369,32 @@ pub(super) fn run(args: &[String], invocation: &Invocation) -> CliResult<()> {
     if !selectors.is_empty() {
         return Err(warning("Git overrides could redirect practice commands")
             .detail(selectors.join(", "))
-            .text("; open a clean shell and run ")
-            .command("bs guide"));
+            .text("; retry the same command in a clean shell"));
     }
     let data = data_root(env::consts::OS, |k| env::var_os(k).map(PathBuf::from))?;
-    let root = destination(&data)?;
+    let app = destination(&data)?;
+    let fixup = app.join(FIXUP);
+    let intro = app.join(INTRO);
+    let is_fixup = if next && fixup.is_dir() {
+        if inside(&fixup)? || !intro.is_dir() {
+            true
+        } else if inside(&intro)? {
+            false
+        } else {
+            let suffix = if preview { " --dry-run" } else { "" };
+            return Err(warning("outside both practice directories")
+                .text("; find the one you want with ")
+                .command(format!("bs guide intro{suffix}"))
+                .text(" or ")
+                .command(format!("bs guide fixup{suffix}"))
+                .text(", then run ")
+                .command(format!("bs guide --next{suffix}"))
+                .text(" there"));
+        }
+    } else {
+        topic == Some(FIXUP)
+    };
+    let root = if is_fixup { fixup } else { intro };
     let path = root.to_str().unwrap();
     let cd = if cfg!(windows) {
         format!("Set-Location -LiteralPath '{}'", path.replace('\'', "''"))
@@ -341,14 +404,24 @@ pub(super) fn run(args: &[String], invocation: &Invocation) -> CliResult<()> {
     let color = invocation.stdout();
     let new = !exists(&root)?;
     if next && new {
-        return Err(warning("no practice repository yet")
-            .text("; run ")
-            .command("bs guide"));
+        let problem = warning("no practice repository yet");
+        return Err(if preview {
+            problem
+                .text("; preview setup with ")
+                .command("bs guide --dry-run")
+                .text(" or browse guides with ")
+                .command("bs guide --list")
+        } else {
+            problem.text("; run ").command("bs guide")
+        });
     }
     git::check_supported_version(command(Path::new("."), &["--version"]))?;
+    if is_fixup {
+        return fixup::run(&root, new, next, preview, &cd, color);
+    }
     let goal = if new {
         if !preview {
-            start(&root).map_err(|e| e.text(format!("; inspect {path} before retrying")))?;
+            start(&root, INTRO).map_err(|e| e.text(format!("; inspect {path} before retrying")))?;
         }
         Goal::Init
     } else {

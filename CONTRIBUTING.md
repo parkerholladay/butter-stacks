@@ -86,10 +86,11 @@ export PATH="$PWD/target/debug:$PATH"
 source <(bs completion bash --print)
 ```
 
-### Bundled guides
+### Practice guides
 
 See [Writing guides](education/CONTRIBUTING.md#writing-guides) for the
-lesson format and how to rebuild and test `bs` from the repo root.
+lesson format and focused tests. For `fixup`, also test both binaries
+together as described below.
 
 ### Education companion
 

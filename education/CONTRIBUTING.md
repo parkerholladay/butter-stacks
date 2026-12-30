@@ -4,9 +4,11 @@ Use the [checkout-pinned Rust toolchain](../CONTRIBUTING.md#local-setup).
 
 ## Writing guides
 
-Edit [intro.md](guides/intro.md) for `bs guide`. The root build script
-embeds the catalog and lesson in `bs`. No companion or Markdown files
-are needed at runtime.
+The root build validates every guide and embeds the catalog in `bs`.
+It also embeds [intro.md](guides/intro.md) for `bs guide`. Only the
+companion embeds the [fixup lesson](guides/fixup.md). Both builds use
+the [same step compiler](../scripts/build/steps.rs). Neither binary
+reads Markdown at runtime.
 
 - Keep the YAML fields shown in the introduction. Match `id` to the
   filename stem and keep `description` to one nonempty line. Use lowercase,
@@ -15,13 +17,14 @@ are needed at runtime.
 - Map `commands` to canonical help names for core learning goals only.
   List only Git techniques actually taught under `techniques`. Use nonempty
   single-line names such as `commit --amend`. `related` links to other
-  implemented guides, so leave it empty for now.
+  implemented guides by ID.
 - Use each `## step-id` once. Write plain paragraphs with single backticks
   around command references. Put suggestions in fenced `sh` blocks, one
   command per line. Separate prose paragraphs with a blank line.
   Switching between prose and commands adds a gap automatically.
-  In edit steps put the goal before the commands: only
-  the goal appears before preparation.
+  For intro edits put the goal before the commands: only the
+  goal appears before preparation. For fixup, keep the `prepare` step
+  accurate for previews and reviews that leave the files untouched.
 - Use `**text**` to draw attention to a warning in prose.
   It appears in yellow when color is enabled, not in bold. Enclose only
   plain text on one line, without padding, nesting or italics.
@@ -29,13 +32,16 @@ are needed at runtime.
 Rust selects steps, prepares files and checks progress. Displayed commands
 never execute automatically. New guides require Rust support.
 
-Rebuild and test from the **repo root**:
+From the **repo root**, [fetch both crates' dependencies](../CONTRIBUTING.md#education-companion)
+before running the focused guide tests offline:
 
 ```sh
-cargo build --locked --offline
 cargo test --locked --offline --test guide_catalog
 cargo test --locked --offline --test cli guide::
+cargo test --locked --offline --manifest-path education/Cargo.toml --test guide
 ```
+
+For `fixup`, also [build and test both binaries together](../CONTRIBUTING.md#education-companion).
 
 ## Writing explanations
 
@@ -129,6 +135,13 @@ bytes including whitespace. No duplicate keys, nulls or unknown fields.
 Never send raw arguments, messages, filenames, URLs, credentials, Git
 output or diagnostics.
 
+**Guide (`--guide`):** Send only `{"guide":"fixup","state":"staged"}`,
+substituting the current state: `start`, `prepare`, `unstaged`, `staged`,
+`committed` or `complete`. The companion selects the corresponding
+step. It receives no repository data or paths.
+
+**Create (`--render` or no arguments):**
+
 | Required field | Accepted values |
 | --- | --- |
 | `command` | `create` |
@@ -189,14 +202,20 @@ Omission makes no rollback claim.
 ### Responses
 
 **Companion:** On success, exit 0 with empty stderr. Write plain text to
-stdout in standalone mode. With `--render`, write exactly one JSON object
+stdout in standalone mode. With `--render` or `--guide`, write one JSON object
 `{"lesson":"..."}` with no duplicate or extra fields, at most 32 KiB
 encoded. Reject invalid input, unsupported arguments or oversized JSON
 responses with a nonzero exit, a generic diagnostic on stderr and no lesson.
 
-**Caller:** `bs` runs `bs-education --render` with a cleared environment
+**Caller:** `bs` runs `bs-education` with a cleared environment
 in the executable directory. It discards companion stderr and allows two
 seconds for the exchange, including exit. It requires success and a valid
 response with nonblank UTF-8 lesson text, LF as the only control character
-and no bidirectional controls. It prints the lesson or a warning on its own
-stderr without changing the command result.
+and no bidirectional controls.
+
+- `--render`: print the explanation or a warning on stderr without changing
+  the command result.
+- `--guide`: require the lesson before creating the practice repository or
+  preparing an edit. Display it on stdout, treating backticks as references,
+  `**text**` as attention and two leading spaces as a suggested command.
+  Never run lesson text.

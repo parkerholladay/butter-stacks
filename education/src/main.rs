@@ -1,3 +1,5 @@
+mod guide;
+
 use std::{
     io::{self, Read, Write},
     process::ExitCode,
@@ -39,11 +41,18 @@ struct Response {
     lesson: String,
 }
 
+enum Mode {
+    Plain,
+    Render,
+    Guide,
+}
+
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
-    let is_render = match args.next() {
-        None => false,
-        Some(arg) if arg == "--render" && args.next().is_none() => true,
+    let mode = match (args.next(), args.next()) {
+        (None, None) => Mode::Plain,
+        (Some(arg), None) if arg == "--render" => Mode::Render,
+        (Some(arg), None) if arg == "--guide" => Mode::Guide,
         _ => return reject_input(),
     };
     let mut input = Vec::new();
@@ -53,13 +62,18 @@ fn main() -> ExitCode {
     {
         return reject_input();
     }
-    let Ok(facts) = serde_json::from_slice::<Create>(&input) else {
+    let lesson = match mode {
+        Mode::Guide => guide::render(&input),
+        Mode::Plain | Mode::Render => serde_json::from_slice::<Create>(&input)
+            .ok()
+            .and_then(|facts| facts.render(matches!(mode, Mode::Render))),
+    };
+    let Some(lesson) = lesson else {
         return reject_input();
     };
-    let Some(lesson) = facts.render(is_render) else {
-        return reject_input();
-    };
-    let output = if is_render {
+    let output = if matches!(mode, Mode::Plain) {
+        lesson.into_bytes()
+    } else {
         let Ok(bytes) = serde_json::to_vec(&Response { lesson }) else {
             return reject_input();
         };
@@ -67,8 +81,6 @@ fn main() -> ExitCode {
             return reject_input();
         }
         bytes
-    } else {
-        lesson.into_bytes()
     };
     if io::stdout().write_all(&output).is_err() {
         return ExitCode::FAILURE;
@@ -77,7 +89,7 @@ fn main() -> ExitCode {
 }
 
 fn reject_input() -> ExitCode {
-    eprintln!("bs-education: expected one valid create result (up to 4096 bytes)");
+    eprintln!("bs-education: expected one valid request (up to 4096 bytes)");
     ExitCode::FAILURE
 }
 

@@ -4,17 +4,17 @@ use catalog::{Block, intro};
 use std::{collections::HashMap, io::IsTerminal, process::Stdio, sync::LazyLock};
 use unicode_width::UnicodeWidthStr;
 
-const SEARCH: &str =
+pub(super) const SEARCH: &str =
     "export const search = (items, q) => items.filter(item => item.includes(q));\n";
-const SORT: &str =
+pub(super) const SORT: &str =
     "export const search = (items, q) => items.filter(item => item.includes(q)).sort();\n";
 const EMPTY: &str =
     "export const search = (items, q) => q ? items.filter(item => item.includes(q)).sort() : [];\n";
-const WEB: &str =
+pub(super) const WEB: &str =
     "import { search } from './api.js';\nconsole.table(search(['Tea', 'Bread'], 'e'));\n";
-const MAIN: &str = "refs/heads/main";
-const API: &str = "refs/heads/api";
-const UI: &str = "refs/heads/web";
+pub(super) const MAIN: &str = "refs/heads/main";
+pub(super) const API: &str = "refs/heads/api";
+pub(super) const UI: &str = "refs/heads/web";
 
 #[derive(PartialEq, Debug)]
 pub(super) enum Goal {
@@ -107,6 +107,15 @@ fn render_prose(text: &str, color: Color, style: &str, width: Option<u16>) -> St
     result
 }
 
+pub(super) fn display_continuation(preview: bool, color: Color) {
+    let command = if preview {
+        "bs guide --next --dry-run"
+    } else {
+        "bs guide --next"
+    };
+    println!("  {}", color.paint("36", command));
+}
+
 impl Goal {
     pub(super) fn teach(
         self,
@@ -116,7 +125,12 @@ impl Goal {
         color: Color,
     ) -> CliResult<()> {
         let step = match self {
-            Self::Return => intro::RETURN,
+            Self::Return => {
+                display(&[intro::RETURN], color);
+                println!();
+                display_continuation(preview, color);
+                return Ok(());
+            }
             Self::Init => intro::INIT,
             Self::Down => intro::DOWN,
             Self::Up => intro::UP,
@@ -175,7 +189,7 @@ impl Goal {
     }
 }
 
-fn prepare(root: &Path, file: &str, content: &str) -> CliResult<()> {
+pub(super) fn prepare(root: &Path, file: &str, content: &str) -> CliResult<()> {
     let path = root.join(file);
     if matches!(content, SEARCH | WEB) {
         return write_new(&path, content);
@@ -190,7 +204,7 @@ fn mismatch() -> Diagnostic {
     warning("unexpected practice history or tracking").inspect("bs ls --long")
 }
 
-// Every lesson commit adds exactly one file. Read those blobs and the index together.
+// Each lesson commit changes one file. Read those blobs and the index together.
 fn read_blobs<'a>(
     root: &Path,
     ids: impl Iterator<Item = &'a str>,
@@ -222,34 +236,44 @@ fn read_blobs<'a>(
     Ok(blobs)
 }
 
-pub(super) fn inspect(root: &Path, main: &str) -> CliResult<Goal> {
+pub(super) fn check_operations(root: &Path) -> CliResult<()> {
     let dir = root.join(".git");
     crate::create::ensure_no_other_operation(&dir)?;
-    for name in ["rebase-merge", "index.lock", "butter-stacks.lock"] {
+    if exists(&dir.join("rebase-merge"))? {
+        return Err(warning("practice rebase in progress")
+            .inspect("git status")
+            .text(" and finish or abort the rebase before continuing"));
+    }
+    for name in ["index.lock", "butter-stacks.lock"] {
         if exists(&dir.join(name))? {
             return Err(warning("practice operation in progress").inspect("git status"));
         }
     }
-    let state = dir.join("butter-stacks");
-    let tracking = if exists(&state)? {
-        Some(stack::parse_state(&fs::read(state).map_err(io_error)?)?)
-    } else {
-        None
-    };
-    let refs = git(
+    Ok(())
+}
+
+pub(super) fn read_refs(root: &Path) -> CliResult<String> {
+    git(
         root,
         &["for-each-ref", "--format=%(refname) %(objectname)%(symref)"],
-    )?;
-    let tips: HashMap<_, _> = refs.lines().filter_map(|l| l.split_once(' ')).collect();
-    let head = git(root, &["symbolic-ref", "--no-recurse", "HEAD"])?;
-    let head = head.trim();
-    if !tips.contains_key(head)
-        || tips.get(MAIN) != Some(&main)
-        || tips.keys().any(|k| !matches!(*k, MAIN | API | UI))
-    {
-        return Err(mismatch());
+    )
+}
+
+pub(super) fn parse_practice_tips(refs: &str) -> CliResult<HashMap<&str, &str>> {
+    let tips: HashMap<_, _> = refs
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+        .collect();
+    if tips.keys().any(|name| !matches!(*name, MAIN | API | UI)) {
+        return Err(warning("unexpected refs in the practice repository")
+            .text("; only the main, api and web branches belong here")
+            .inspect("git show-ref"));
     }
-    let log = git(
+    Ok(tips)
+}
+
+pub(super) fn read_log(root: &Path) -> CliResult<String> {
+    git(
         root,
         &[
             "log",
@@ -262,46 +286,83 @@ pub(super) fn inspect(root: &Path, main: &str) -> CliResult<Goal> {
             "--no-textconv",
             "--no-renames",
             "--no-abbrev",
-            "--format=%H %P",
+            "--format=%H %P%x09%s",
         ],
-    )?;
+    )
+}
+
+pub(super) struct Change<'a> {
+    pub parent: &'a str,
+    pub subject: &'a str,
+    pub file: &'a str,
+    pub blob: &'a str,
+    pub modified: bool,
+}
+
+pub(super) fn parse_log(log: &str) -> CliResult<HashMap<&str, Change<'_>>> {
     let mut commits = HashMap::new();
     let mut lines = log.lines().filter(|l| !l.is_empty());
     while let Some(header) = lines.next() {
-        let (oid, parent) = header.split_once(' ').ok_or_else(mismatch)?;
+        if header.starts_with(':') {
+            return Err(mismatch());
+        }
+        let (ids, subject) = header.split_once('\t').ok_or_else(mismatch)?;
+        let (oid, parent) = ids.split_once(' ').ok_or_else(mismatch)?;
         let (change, file) = lines
             .next()
             .and_then(|l| l.split_once('\t'))
             .ok_or_else(mismatch)?;
         let fields: Vec<_> = change.split(' ').collect();
-        let [":000000", "100644", _, blob, "A"] = fields[..] else {
-            return Err(mismatch());
+        let (blob, modified) = match fields[..] {
+            [":000000", "100644", _, blob, "A"] => (blob, false),
+            [":100644", "100644", _, blob, "M"] => (blob, true),
+            _ => return Err(mismatch()),
         };
-        commits.insert(oid, (parent, file, blob));
+        commits.insert(
+            oid,
+            Change {
+                parent,
+                subject,
+                file,
+                blob,
+                modified,
+            },
+        );
+    }
+    Ok(commits)
+}
+
+pub(super) fn inspect(root: &Path, main: &str) -> CliResult<Goal> {
+    check_operations(root)?;
+    let state = root.join(".git/butter-stacks");
+    let tracking = if exists(&state)? {
+        Some(stack::parse_state(&fs::read(state).map_err(io_error)?)?)
+    } else {
+        None
+    };
+    let refs = read_refs(root)?;
+    let tips = parse_practice_tips(&refs)?;
+    let head = git(root, &["symbolic-ref", "--no-recurse", "HEAD"])?;
+    let head = head.trim();
+    if !tips.contains_key(head) || tips.get(MAIN) != Some(&main) {
+        return Err(mismatch());
+    }
+    let log = read_log(root)?;
+    let commits = parse_log(&log)?;
+    if commits.values().any(|c| c.modified) {
+        return Err(mismatch());
     }
     let staged = git(root, &["ls-files", "-sv"])?;
-    let mut index = HashMap::new();
-    for row in staged.lines() {
-        let (entry, file) = row.split_once('\t').ok_or_else(mismatch)?;
-        let fields: Vec<_> = entry.split(' ').collect();
-        let ["H", "100644", oid, "0"] = fields[..] else {
-            return Err(warning("unexpected practice index").inspect("git status"));
-        };
-        if !matches!(file, ".gitattributes" | "api.js" | "web.js") {
-            return Err(warning("unexpected staged file").inspect("git status"));
-        }
-        index.insert(file, oid);
-    }
-    let blobs = read_blobs(
-        root,
-        commits.values().map(|c| c.2).chain(index.values().copied()),
-    )?;
+    let (index, blobs) = read_index_and_blobs(root, &staged, &commits)?;
     let added = |oid, parent, name| {
-        let &(p, file, blob) = commits.get(oid).ok_or_else(mismatch)?;
-        if (p, file) != (parent, name) {
+        let change = commits.get(oid).ok_or_else(mismatch)?;
+        if (change.parent, change.file) != (parent, name) {
             return Err(mismatch());
         }
-        blobs.get(blob).map(String::as_str).ok_or_else(mismatch)
+        blobs
+            .get(change.blob)
+            .map(String::as_str)
+            .ok_or_else(mismatch)
     };
     if added(main, "", ".gitattributes")? != ATTRIBUTES {
         return Err(mismatch());
@@ -315,7 +376,7 @@ pub(super) fn inspect(root: &Path, main: &str) -> CliResult<Goal> {
         edges.push((API, MAIN, main));
     }
     let web_base = if let Some(web) = tips.get(UI) {
-        let base = commits.get(web).ok_or_else(mismatch)?.0;
+        let base = commits.get(web).ok_or_else(mismatch)?.parent;
         if added(*web, base, "web.js")? != WEB {
             return Err(mismatch());
         }
@@ -352,17 +413,67 @@ pub(super) fn inspect(root: &Path, main: &str) -> CliResult<Goal> {
         expected.insert("api.js", web_base.ok_or_else(mismatch)?.1);
         expected.insert("web.js", WEB);
     }
-    check_files(root, goal, expected, index, &blobs)
+    let edit = match goal {
+        Goal::Edit(content, _) => Some(content),
+        _ => None,
+    };
+    let status = check_files(root, edit, expected, index, &blobs)?;
+    match (edit, status) {
+        (Some(content), Edit::Unstaged | Edit::Staged) => Ok(Goal::Edit(content, true)),
+        _ => Ok(goal),
+    }
 }
 
-fn check_files(
+type Index<'a> = HashMap<&'a str, &'a str>;
+type Blobs = HashMap<String, String>;
+
+pub(super) fn read_index_and_blobs<'a>(
     root: &Path,
-    goal: Goal,
+    staged: &'a str,
+    commits: &HashMap<&str, Change<'_>>,
+) -> CliResult<(Index<'a>, Blobs)> {
+    let mut index = HashMap::new();
+    for row in staged.lines() {
+        let (entry, file) = row.split_once('\t').ok_or_else(mismatch)?;
+        let fields: Vec<_> = entry.split(' ').collect();
+        let ["H", "100644", oid, "0"] = fields[..] else {
+            return Err(warning("unexpected practice index").inspect("git status"));
+        };
+        if !matches!(file, ".gitattributes" | "api.js" | "web.js") {
+            return Err(unexpected_files("unexpected staged file"));
+        }
+        index.insert(file, oid);
+    }
+    let blobs = read_blobs(
+        root,
+        commits
+            .values()
+            .map(|c| c.blob)
+            .chain(index.values().copied()),
+    )?;
+    Ok((index, blobs))
+}
+
+pub(super) enum Edit {
+    Clean,
+    Unstaged,
+    Staged,
+}
+
+fn unexpected_files(problem: &str) -> Diagnostic {
+    warning(problem)
+        .inspect("git status")
+        .text(" and check the practice directory for hidden entries and empty directories")
+}
+
+pub(super) fn check_files(
+    root: &Path,
+    edit: Option<&'static str>,
     mut expected: HashMap<&str, &str>,
     index: HashMap<&str, &str>,
     blobs: &HashMap<String, String>,
-) -> CliResult<Goal> {
-    let dirty = || warning("unexpected practice files or staged changes").inspect("git status");
+) -> CliResult<Edit> {
+    let dirty = || unexpected_files("unexpected practice files or staged changes");
     let mut files = HashMap::new();
     for item in fs::read_dir(root).map_err(io_error)? {
         let path = item.map_err(io_error)?.path();
@@ -400,12 +511,16 @@ fn check_files(
     };
     let clean_index = matches_index(&expected);
     if clean_index && matches_files(&expected) {
-        return Ok(goal);
+        return Ok(Edit::Clean);
     }
-    if let Goal::Edit(content, _) = goal {
+    if let Some(content) = edit {
         expected.insert(if content == WEB { "web.js" } else { "api.js" }, content);
         if matches_files(&expected) && (clean_index || matches_index(&expected)) {
-            return Ok(Goal::Edit(content, true));
+            return Ok(if clean_index {
+                Edit::Unstaged
+            } else {
+                Edit::Staged
+            });
         }
     }
     Err(dirty())

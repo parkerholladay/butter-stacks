@@ -84,7 +84,7 @@ fn prints_overflowing_guide_list_directly() {
     assert_eq!(
         strip_color(std::str::from_utf8(&out.stdout).unwrap()),
         format!(
-            "{LOGO}Usage: bs guide <topic>\n\nAvailable guides\n  intro              Build a stack and revise an earlier layer.\n"
+            "{LOGO}Usage: bs guide [<topic>]\n\nAvailable guides\n  intro              Build a stack and revise an earlier layer.\n  fixup              Use Git fixups and autosquash to revise an earlier layer.\n\nDefault: intro (bundled). fixup requires bs-education beside bs. See bs help guide for setup.\n"
         )
     );
     assert!(!f.home.join("args").exists());

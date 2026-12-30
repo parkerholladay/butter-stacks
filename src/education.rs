@@ -88,13 +88,23 @@ impl CreateLesson {
     }
 
     pub fn report(&self, color: crate::terminal::Color) {
-        let lesson = match self.encode().ok_or(RenderError::Failed).and_then(render) {
+        let lesson = match self
+            .encode()
+            .ok_or(RenderError::Failed)
+            .and_then(|input| render("--render", input))
+        {
             Ok(lesson) => lesson,
-            Err(RenderError::Missing) => crate::warning("bs-education not found")
-                .text("; install it beside the bs executable")
-                .report(color),
-            Err(RenderError::Failed) => {
-                crate::warning("bs-education could not provide an explanation").report(color)
+            Err(error) => {
+                let warning = match error {
+                    RenderError::Missing => crate::warning("bs-education not found")
+                        .text("; install it beside the bs executable"),
+                    RenderError::Failed => {
+                        crate::warning("bs-education could not provide an explanation")
+                    }
+                };
+                warning
+                    .text(". The result and exit status are unchanged. Don't undo or retry just for the explanation.")
+                    .report(color)
             }
         };
         let _ = writeln!(io::stderr().lock(), "{}", lesson.trim_end_matches('\n'));
@@ -128,7 +138,20 @@ enum RenderError {
     Failed,
 }
 
-fn render(input: Vec<u8>) -> Result<String, RenderError> {
+pub(crate) fn guide(guide: &str, state: &str) -> crate::CliResult<String> {
+    let input = json!({ "guide": guide, "state": state }).to_string();
+    render("--guide", input.into_bytes()).map_err(|error| {
+        let problem = match error {
+            RenderError::Missing => "bs-education not found",
+            RenderError::Failed => "bs-education could not provide this guide",
+        };
+        crate::warning(problem)
+            .text("; install a matching bs-education beside the bs executable; see ")
+            .command("bs help guide")
+    })
+}
+
+fn render(mode: &str, input: Vec<u8>) -> Result<String, RenderError> {
     let executable = env::current_exe().map_err(|_| RenderError::Failed)?;
     let directory = executable.parent().ok_or(RenderError::Failed)?;
     let peer = directory.join(format!("bs-education{}", env::consts::EXE_SUFFIX));
@@ -140,7 +163,7 @@ fn render(input: Vec<u8>) -> Result<String, RenderError> {
         return Err(RenderError::Failed);
     }
     let mut child = Command::new(peer)
-        .arg("--render")
+        .arg(mode)
         .env_clear()
         .current_dir(directory)
         .stdin(Stdio::piped())

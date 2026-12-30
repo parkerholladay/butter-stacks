@@ -63,22 +63,37 @@ const BRANCH: &[&str] = &["[-b|--branch <branch>]"];
 const GUIDE: Command = Command {
     name: "guide",
     summary: "Practice stacking in a separate repository",
-    arguments: &["[intro] [--dry-run]", "--next [--dry-run]", "--list"],
+    arguments: &[
+        "[intro | fixup] [--dry-run]",
+        "--next [--dry-run]",
+        "--list",
+    ],
     purpose: "Practice stacking in a separate local repository. No GitHub needed.",
-    details: "Build a two-layer stack. When you amend the parent with bs modify,
-the child restacks automatically. After git commit --amend,
-you'll preview and run bs restack yourself.
+    details: "  intro  Build a stack and compare bs modify with git commit --amend
+         followed by bs restack. Bundled and the default.
+  fixup  Use Git fixups and autosquash to revise an earlier commit
+         without switching branches. Build the matching companion from
+         source and place bs-education beside bs:
+  https://github.com/parkerholladay/butter-stacks/blob/main/education/README.md
 
-Run bs guide intro (or just bs guide) anywhere with Git 2.39+.
-Change to the printed directory and follow the instructions.
-Run bs guide again to find the directory or review your goal at its root.
+Start either guide anywhere with Git 2.39+. Change to the printed
+directory and follow the instructions. Repeat the same launch command
+to find that directory or review your progress at its root.
 
-  --list     List bundled guides offline without Git. Use on its own.
+  --list     Browse guides offline without Git or bs-education. Use alone.
   --next     Check progress at the practice root and prepare the next
              edit when ready. Omit the guide name.
   --dry-run  Preview setup or the next step without making changes.
-             May come before or after intro or --next.",
-    examples: "bs guide --list\n  bs guide intro\n  bs guide --next --dry-run\n  bs guide --next",
+             May come before or after the guide name or --next.",
+    examples: "bs guide --list
+
+Start one guide:
+  bs guide intro
+  bs guide fixup
+
+At its practice root:
+  bs guide --next --dry-run
+  bs guide --next",
 };
 
 const GROUPS: &[(&str, &[Command])] = &[
@@ -130,7 +145,9 @@ Git explanations:
 Explanations require bs-education beside bs. Choose at most one option
 to override education.explain (default: off).
 Creation still runs unless you pass --dry-run to explain the plan instead.
-Explanations appear on stderr after normal output, even with --quiet.",
+Explanations appear on stderr after normal output, even with --quiet.
+If the explanation is unavailable, bs warns instead. The result and exit status
+are unchanged. Don't undo or retry just for the explanation.",
                 examples: "bs create api --dry-run\n  bs create api -am \"Add API\"\n  bs create web -um \"Update web\"\n  bs create -- help",
             },
             Command {
@@ -737,13 +754,25 @@ fn layout_width(columns: Option<u16>) -> usize {
     usize::from(columns.filter(|&n| n > 0).unwrap_or(u16::MAX))
 }
 
+const FIXUP_REQUIREMENT: &str = "fixup requires bs-education beside bs.";
+const FIXUP_SETUP: &str = "See bs help guide for setup.";
+
 pub(super) fn render_guides(color: Color) -> String {
     let width = layout_width(stdout_columns());
     let mut page = color.stdout_logo();
-    page.push_str("Usage: bs guide <topic>\n\n");
+    page.push_str("Usage: bs guide [<topic>]\n\n");
     page.push_str(&color.bold("Available guides"));
     for guide in crate::guide::catalog::GUIDES {
         write_row(&mut page, guide.id, guide.description, width);
+    }
+    page.push_str("\n\n");
+    let availability = format!("Default: intro (bundled). {FIXUP_REQUIREMENT}");
+    write_wrapped(&mut page, &availability, 0, width);
+    if availability.width() + 1 + FIXUP_SETUP.width() <= width {
+        write!(page, " {FIXUP_SETUP}").unwrap();
+    } else {
+        page.push('\n');
+        write_wrapped(&mut page, FIXUP_SETUP, 0, width);
     }
     page
 }
@@ -780,7 +809,7 @@ fn render_index(show_all: bool, color: Color, columns: Option<u16>) -> String {
     index.push_str("\n\n  ");
     write_wrapped(
         &mut index,
-        "Add --explain to supported commands to learn the Git behind them.",
+        "See bs help create for optional Git explanations with --explain.",
         2,
         width,
     );
@@ -842,9 +871,17 @@ fn render_topic(name: &str) -> CliResult<String> {
         command.purpose, command.details, command.examples
     )
     .unwrap();
-    for guide in crate::guide::catalog::GUIDES {
-        if guide.commands.contains(&name) {
-            write!(page, "\n\nPractice:\n  {}", guide.listing()).unwrap();
+    for (index, guide) in crate::guide::catalog::GUIDES
+        .iter()
+        .filter(|guide| guide.commands.contains(&name))
+        .enumerate()
+    {
+        if index == 0 {
+            page.push_str("\n\nPractice:");
+        }
+        write!(page, "\n  {}", guide.listing()).unwrap();
+        if guide.id == "fixup" {
+            write!(page, "\n    {FIXUP_REQUIREMENT} {FIXUP_SETUP}").unwrap();
         }
     }
     Ok(page)

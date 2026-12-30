@@ -1,8 +1,8 @@
 use super::*;
 use serde_json::{Value, json};
 
-const MISSING: &[u8] = b"bs: bs-education not found; install it beside the bs executable\n";
-const FAILED: &[u8] = b"bs: bs-education could not provide an explanation\n";
+const MISSING: &[u8] = b"bs: bs-education not found; install it beside the bs executable. The result and exit status are unchanged. Don't undo or retry just for the explanation.\n";
+const FAILED: &[u8] = b"bs: bs-education could not provide an explanation. The result and exit status are unchanged. Don't undo or retry just for the explanation.\n";
 
 fn install_pair(f: &Fixture) {
     let status = Command::new("cp")
@@ -201,6 +201,37 @@ fn create_rejects_bidi_controls_without_printing_the_lesson() {
         assert_eq!(out.stdout, baseline.stdout);
         assert_eq!(out.stderr, expected, "U+{code}");
     }
+}
+
+#[test]
+fn missing_explanation_leaves_the_created_branch_checked_out() {
+    let f = harness::setup();
+    install_pair(&f);
+    fs::remove_file(f.root.join("bs-education")).unwrap();
+
+    let out = run(&f, &f.root.join("repo"), &["create", "web", "--explain"]);
+
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stderr, MISSING);
+    assert_eq!(harness::git(&f, &["branch", "--show-current"]), "web");
+}
+
+#[test]
+fn unavailable_explanation_styles_only_the_problem_on_terminal_stderr() {
+    let f = harness::setup();
+    let args = ["create", "café", "--dry-run", "--explain"];
+
+    let (styled, plain) = f.assert_color_parity(harness::Terminal::Stderr, &args, true);
+
+    assert_eq!(plain.as_bytes(), FAILED);
+    let problem = "bs-education could not provide an explanation";
+    assert_eq!(
+        styled,
+        plain.replace(
+            &format!("bs: {problem}"),
+            &harness::expected_problem(33, problem)
+        )
+    );
 }
 
 #[test]
