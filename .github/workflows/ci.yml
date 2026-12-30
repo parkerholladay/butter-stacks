@@ -61,3 +61,19 @@ jobs:
 
       - name: Run tests
         run: cargo test --locked --offline
+
+      - name: Fetch locked education dependencies
+        working-directory: education
+        run: cargo fetch --locked
+
+      - name: Check education formatting
+        working-directory: education
+        run: cargo fmt --all -- --check
+
+      - name: Run education Clippy
+        working-directory: education
+        run: cargo clippy --locked --offline --all-targets -- -D warnings
+
+      - name: Run education tests
+        working-directory: education
+        run: cargo test --locked --offline
