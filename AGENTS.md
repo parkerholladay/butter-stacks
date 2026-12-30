@@ -27,30 +27,42 @@ name the user problem that justifies it.
 
 ## When adding or changing a command, flag or positional argument
 
-Review all of these and update affected docs, suggestions and tests together
-in the same change:
+Review every surface, but change only those affected. Update docs, suggestions
+and tests together. A simpler workflow may need less documentation.
+
+When reviewing user-facing CLI behavior or documentation, use `docs-eval`
+if available.
 
 | Surface | Purpose |
 | --- | --- |
-| [README.md](README.md) | Introduce Butter Stacks, installation, core concepts and everyday workflows. |
-| [CLI.md](CLI.md) | Exhaustive reference for every command, argument, option, default and behavior. |
-| `bs help` | Show core workflows. Add a command only if it belongs in everyday use. |
-| `bs help --all` | Use the same layout as `bs help`, with one concise entry per public command. Omit argument permutations. |
-| `bs help <command>` | Give usage, options, examples and non-obvious behavior for one command without copying the full reference. |
+| [README.md](README.md) | Introduce Butter Stacks, installation, core concepts and everyday workflows. Help newcomers get started; link to the reference for exceptions and detailed recovery. |
+| [CLI.md](CLI.md) | Make every command, argument, option, default, restriction and user-visible behavior easy to look up. Include safeguards and recovery steps. |
+| `bs help` | Group everyday commands by workflow. Omit specialist commands and argument permutations. |
+| `bs help --all` | Expand coverage, not depth. Use the `bs help` layout with one concise entry per public command. |
+| `bs help <command>` | Give enough to use the command without opening the reference: usage, options, examples, consequential defaults and non-obvious behavior. |
 | `bs completion` | Context-aware, offline completions in every supported shell. See [CONTRIBUTING.md](CONTRIBUTING.md#shell-completion) for the full test run. |
 
-**Be comprehensive, not verbose.** Assume Git and CLI familiarity.
-Follow comparable commands and reuse established terminology.
+**Make every detail earn its place.** Assume Git and CLI familiarity. Explain
+what affects decisions, expectations or recovery. Leave routine validation
+and internal mechanics to diagnostics and tests unless users need to plan
+for them. Follow comparable commands and reuse established terminology.
 
-- Show syntax in usage lines. Document arguments, options, defaults and
-  conditional restrictions.
-- Consolidate shared behavior. Keep exceptions, safeguards and recovery
-  guidance with the command.
-- Use examples in `CLI.md` only to clarify non-obvious behavior or scope.
-- **Review the result, not just the diff.** Read affected sections and rendered
-  help in full. Verify accuracy against implementation and tests. Rewrite
-  rather than append; remove redundancy and keep details appropriate to each
-  surface.
+- Lead with the workflow, defaults and expected result. Distinguish what
+  `bs` does automatically from what the developer must do.
+- Show syntax in usage lines. Prefer existing argument and option tables
+  for defaults and conditional restrictions. Use labels, lists or decision
+  tables when they make alternatives easier to scan.
+- Explain shared rules once. Keep exceptions, safeguards and recovery with
+  the command responsible. Elsewhere, explain only the consequences that
+  matter there. Use `CLI.md` examples only to clarify non-obvious behavior or scope.
+- In tutorials and guided output, present steps in execution order. Explain
+  why each matters and what to look for. Introduce terms and cleanup
+  instructions when they become relevant.
+
+**Review the result, not just the diff.** Read affected sections and rendered
+help or lessons in full. Check them against implementation and tests.
+Rewrite rather than append; cut misplaced, redundant or obsolete prose
+without losing safeguards.
 
 Implementation and passing checks aren't **Done**. The change must be merged
 and available to customers.
