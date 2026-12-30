@@ -1,69 +1,55 @@
 # Butter Stacks education companion
 
-Use `bs create --explain` to see the equivalent Git commands, how the
-branch tips change and what Butter Stacks tracks. `--explain=deep` adds
-Git internals and commands to inspect your repository.
+`bs-education` supplies the [`fixup` guide](../CLI.md#guide) and optional
+[branch creation explanations](../CLI.md#create). It runs no Git commands,
+reads no repository, uses no network and saves no history. For `fixup` it
+receives only the topic and step. Explanations can include branch names
+and commit IDs, not commit messages or file lists.
 
 ## Using the companion
 
-The standard installer doesn't include `bs-education`. Check `bs help create`
-for `--explain`. If it's missing, [try both binaries locally](#trying-both-binaries-locally).
+The standard installer doesn't include `bs-education`. Build from the root
+of a trusted Butter Stacks checkout with the
+[pinned Rust toolchain](../CONTRIBUTING.md#local-setup).
 
-To add the companion, use a trusted Butter Stacks checkout matching your
-installed `bs`. With the [pinned Rust toolchain](../CONTRIBUTING.md#local-setup),
-run from the checkout root:
-
-```sh
-cargo build --locked --release --manifest-path education/Cargo.toml
-```
-
-Copy `education/target/release/bs-education` beside the actual `bs` executable.
-On Windows, copy `bs-education.exe` beside `bs.exe`. Use a regular executable
-file, not a symlink. `bs` doesn't search `PATH` or download the companion.
-
-In an initialized Butter Stacks repository, start on trunk or a tracked
-branch. If `web` already exists, choose an unused name. Preview the plan:
+If `bs guide --list` doesn't include `fixup`, [build both binaries](#trying-both-binaries-locally).
+Otherwise, use a checkout matching your installed `bs`:
 
 ```sh
-bs create web --dry-run --explain
+cargo build --locked --release --manifest-path education/Cargo.toml --target-dir education/target
 ```
 
-Without `--dry-run`, `bs create` **executes** and explains the actual outcome.
-The lesson appears on stderr after normal output and recovery advice.
-See [`bs create` behavior and overrides](../CLI.md#create) and
-[global explanation preferences](../CLI.md#config).
-
-The companion receives branch names and commit IDs, not messages or file
-lists. It runs no Git commands, reads no repository, uses no network and
-saves no history.
-
-**If you get a warning**, check the original diagnostic and exit status
-before retrying. A missing lesson doesn't change either the result or the
-exit status. Don't repeat a completed operation to get a lesson.
-
-- `bs-education not found`: check the filename and location beside `bs`.
-- `bs-education could not provide an explanation`: check that the file is
-  executable and matches `bs`. Some valid Git names, including non-ASCII
-  names like `café`, can't be explained.
+Copy `education/target/release/bs-education` beside the actual `bs` executable
+(`bs-education.exe` beside `bs.exe` on Windows). Use a regular executable,
+not a symlink. `bs` doesn't search `PATH` or download the companion.
 
 ## Trying both binaries locally
 
-With the pinned Rust toolchain, build both binaries side by side from the
-root of a trusted Butter Stacks checkout. No installation is needed.
+From a checkout that includes `fixup`, build both binaries side by side
+without installing them:
 
 ```sh
-cargo build --locked
+cargo build --locked --target-dir target
 cargo build --locked --manifest-path education/Cargo.toml --target-dir target
 ```
 
-Start on trunk or a tracked branch and replace `web` if it's already in use.
-In a fresh checkout, run the preview interactively and select trunk when
-prompted. The preview won't save that choice.
+From that same root, prepend the build directory to `PATH` **in this
+shell only**. This keeps `bs` pointing to the pair after you change
+directories. Choose one:
 
-```sh
-./target/debug/bs create web --dry-run --explain=deep
-```
+- POSIX shells: `export PATH="$PWD/target/debug:$PATH"`
+- Fish: `set -gx PATH "$PWD/target/debug" $PATH`
+- PowerShell: `$env:PATH = (Join-Path $PWD 'target/debug') + [IO.Path]::PathSeparator + $env:PATH`
 
-## Contributing
+## Verify the setup
+
+With Git 2.39+, run `bs guide fixup --dry-run` to check the companion
+without creating or changing a practice repository. To start for real,
+run `bs guide fixup`, enter the printed directory and follow the lesson.
+
+If a lesson is unavailable, check the companion's location, executable
+permissions and version. `fixup` stops before setup or editing. A missing
+explanation only warns: check the original `bs create` result and exit
+status. Don't repeat completed work to get an explanation.
 
 [Write, render and test lessons](CONTRIBUTING.md).

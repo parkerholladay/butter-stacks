@@ -45,10 +45,16 @@ fn check_overrides(f: &Fixture, cwd: &Path, args: &[&str]) {
     for key in ["GIT_DIR", "GIT_INDEX_FILE"] {
         for preview in [true, false] {
             let mut cmd = command(f, cwd);
-            cmd.args(args);
+            let mut invocation = args.to_vec();
             if preview {
-                cmd.arg("--dry-run");
+                let position = if args.contains(&"--next") {
+                    args.len()
+                } else {
+                    1
+                };
+                invocation.insert(position, "--dry-run");
             }
+            cmd.args(invocation);
             if key == "GIT_DIR" {
                 cmd.env(key, repo.join(".git")).env("GIT_WORK_TREE", &repo);
             } else {
@@ -61,6 +67,10 @@ fn check_overrides(f: &Fixture, cwd: &Path, args: &[&str]) {
             let msg = String::from_utf8(out.stderr).unwrap();
             assert!(msg.contains(key) && msg.contains("clean shell"));
             assert!(
+                msg.contains("retry the same command") && !msg.contains("bs guide"),
+                "{msg}"
+            );
+            assert!(
                 !msg.contains("git ")
                     && !msg.contains("bs create")
                     && !msg.contains(repo.to_str().unwrap())
@@ -68,6 +78,13 @@ fn check_overrides(f: &Fixture, cwd: &Path, args: &[&str]) {
             assert_eq!(before, snapshot(&f.root));
         }
     }
+}
+
+#[test]
+fn rejects_git_overrides_without_turning_fixup_previews_into_writes() {
+    let f = harness::setup();
+
+    check_overrides(&f, &f.root.join("repo"), &["guide", "fixup"]);
 }
 
 fn run(f: &Fixture, cwd: &Path, args: &[&str]) -> String {
@@ -111,11 +128,12 @@ fn lists_offline_and_rejects_invalid_modes_before_setup() {
     assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
     assert_eq!(
         out.stdout,
-        b"Usage: bs guide <topic>\n\nAvailable guides\n  intro              Build a stack and revise an earlier layer.\n"
+        b"Usage: bs guide [<topic>]\n\nAvailable guides\n  intro              Build a stack and revise an earlier layer.\n  fixup              Use Git fixups and autosquash to revise an earlier layer.\n\nDefault: intro (bundled). fixup requires bs-education beside bs. See bs help guide for setup.\n"
     );
     for args in [
         &["create"][..],
-        &["fixup"],
+        &["fixup", "--next"],
+        &["fixup", "intro"],
         &["--unknown"],
         &["intro", "intro"],
         &["intro", "--next"],
@@ -138,6 +156,159 @@ fn lists_offline_and_rejects_invalid_modes_before_setup() {
         );
     }
     assert_eq!(before, snapshot(&f.root));
+}
+
+#[cfg(unix)]
+#[test]
+fn requires_a_valid_fixup_lesson_before_setup_and_before_preparing_an_edit() {
+    let f = Fixture::new();
+    let bs = f.root.join("bs");
+    let peer = f.root.join("bs-education");
+    let repo = root(&f).with_file_name("fixup");
+    assert!(
+        Command::new("cp")
+            .arg(env!("CARGO_BIN_EXE_bs"))
+            .arg(&bs)
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    for (cwd, mode, state) in [(&f.root, "fixup", "start"), (&repo, "--next", "unstaged")] {
+        let invoke = || {
+            f.run_command(
+                f.command(bs.to_str().unwrap(), cwd)
+                    .env("SECRET", "private")
+                    .args(["guide", mode]),
+            )
+        };
+        let before = snapshot(&f.home);
+        for script in [
+            None,
+            Some("exit 2"),
+            Some(r#"echo '{"lesson":"bad","extra":0}'"#),
+            Some("exec sleep 10"),
+        ] {
+            if let Some(script) = script {
+                install_executable(&peer, &format!("#!/bin/sh\n{script}\n"), 0o700);
+            }
+
+            let out = invoke();
+
+            assert!(!out.status.success() && out.stdout.is_empty(), "{out:?}");
+            assert!(
+                String::from_utf8_lossy(&out.stderr).contains("bs-education"),
+                "{out:?}"
+            );
+            assert_eq!(snapshot(&f.home), before);
+        }
+        install_executable(
+            &peer,
+            r#"#!/bin/sh
+test "$#" = 1 && test "$1" = --guide && test -z "$HOME$SECRET" || exit 2
+cat > facts
+printf '%s\n' '{"lesson":"Review `api.js`\n\n  git diff"}'
+"#,
+            0o700,
+        );
+
+        let out = invoke();
+
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(
+            super::explain::read_facts(&f),
+            serde_json::json!({"guide":"fixup","state":state})
+        );
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(text.ends_with("Review api.js\n\n  git diff\n"));
+        if state == "start" {
+            assert!(text.find("cd ").unwrap() < text.find("git diff").unwrap());
+            let outside = invoke();
+            assert!(outside.status.success());
+            let nav = String::from_utf8(outside.stdout).unwrap();
+            assert!(
+                nav.contains("cd '")
+                    && nav.contains("bs guide --next")
+                    && !nav.contains("git diff")
+            );
+            let next = f.run_command(
+                f.command(bs.to_str().unwrap(), cwd)
+                    .args(["guide", "--next"]),
+            );
+            assert!(!next.status.success());
+            assert!(String::from_utf8_lossy(&next.stderr).contains("fixup"));
+        } else {
+            let prepared = snapshot(&repo);
+            let again = invoke();
+            assert!(again.status.success());
+            assert_eq!(snapshot(&repo), prepared);
+            assert!(!String::from_utf8_lossy(&again.stdout).contains("Prepared"));
+        }
+        fs::remove_file(&peer).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn rechecks_the_practice_files_after_receiving_the_lesson() {
+    let f = Fixture::new();
+    let bs = f.root.join("bs");
+    let peer = f.root.join("bs-education");
+    let repo = root(&f).with_file_name("fixup");
+    assert!(
+        Command::new("cp")
+            .arg(env!("CARGO_BIN_EXE_bs"))
+            .arg(&bs)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let invoke = |cwd: &Path, arg: &str| {
+        f.run_command(f.command(bs.to_str().unwrap(), cwd).args(["guide", arg]))
+    };
+    install_executable(
+        &peer,
+        "#!/bin/sh\ncat >/dev/null\necho '{\"lesson\":\"Start\"}'",
+        0o700,
+    );
+    assert!(invoke(&f.root, "fixup").status.success());
+    let rebase = repo.join(".git/rebase-merge");
+    fs::create_dir(&rebase).unwrap();
+    let before = snapshot(&repo);
+
+    let stopped = invoke(&repo, "--next");
+
+    assert!(!stopped.status.success());
+    assert!(String::from_utf8_lossy(&stopped.stderr).contains("rebase"));
+    assert_eq!(snapshot(&repo), before);
+    fs::remove_dir(rebase).unwrap();
+
+    f.run_git(&repo, &["tag", "checkpoint"]);
+    let before = snapshot(&repo);
+
+    let stopped = invoke(&repo, "--next");
+
+    assert!(!stopped.status.success() && stopped.stdout.is_empty());
+    let message = String::from_utf8(stopped.stderr).unwrap();
+    assert!(
+        message.contains("unexpected refs") && message.contains("git show-ref"),
+        "{message}"
+    );
+    assert!(!message.contains("target api"));
+    assert_eq!(snapshot(&repo), before);
+    f.run_git(&repo, &["tag", "-d", "checkpoint"]);
+
+    std::os::unix::fs::symlink(&repo, f.root.join("practice")).unwrap();
+    install_executable(
+        &peer,
+        "#!/bin/sh\ncat >/dev/null\nprintf 'mine' > practice/api.js\necho '{\"lesson\":\"Review\"}'",
+        0o700,
+    );
+
+    let result = invoke(&repo, "--next");
+
+    assert!(!result.status.success() && result.stdout.is_empty());
+    assert_eq!(fs::read(repo.join("api.js")).unwrap(), b"mine");
 }
 
 #[test]
@@ -339,7 +510,7 @@ fn practices_automatic_and_manual_replay_offline() {
     assert!(!f.home.join("trap").exists());
 }
 
-fn reject(f: &Fixture, cwd: &Path, args: &[&str]) {
+fn reject(f: &Fixture, cwd: &Path, args: &[&str]) -> String {
     let before = snapshot(&f.root);
 
     let out = f.run_command(command(f, cwd).args(args));
@@ -347,6 +518,7 @@ fn reject(f: &Fixture, cwd: &Path, args: &[&str]) {
     assert!(!out.status.success(), "{args:?}");
     assert!(out.stdout.is_empty() && !out.stderr.is_empty());
     assert_eq!(before, snapshot(&f.root));
+    String::from_utf8(out.stderr).unwrap()
 }
 
 #[test]
@@ -456,7 +628,11 @@ fn previews_and_stops_leave_both_directories_alone() {
     for flag in ["--dry-run", "--next", "demo"] {
         reject(&f, &f.root, &["guide", flag, flag]);
     }
-    reject(&f, &f.root, next);
+    let live = reject(&f, &f.root, next);
+    assert!(live.contains("`bs guide`"));
+    let missing = reject(&f, &f.root, &["guide", "--next", "--dry-run"]);
+    assert!(missing.contains("`bs guide --dry-run`") && missing.contains("`bs guide --list`"));
+    assert!(!missing.contains("`bs guide`"));
     let before = snapshot(&f.root);
     let setup = run(&f, &f.root, preview);
     assert_eq!(run(&f, &f.root, &["guide", "intro", "--dry-run"]), setup);
@@ -474,7 +650,9 @@ fn previews_and_stops_leave_both_directories_alone() {
     run(&f, &f.root, &["guide"]);
     let before = snapshot(&f.root);
     let outside = run(&f, &f.root, preview);
-    assert!(outside.contains("bs guide --next") && !outside.contains("Enter it now"));
+    assert!(
+        outside.ends_with("  bs guide --next --dry-run\n") && !outside.contains("Enter it now")
+    );
     let navigation = if cfg!(windows) {
         "Set-Location -LiteralPath "
     } else {
@@ -518,6 +696,25 @@ fn previews_and_stops_leave_both_directories_alone() {
     reject(&f, &repo, next);
     fs::write(repo.join(".git/hello-bs"), "bad").unwrap();
     reject(&f, &f.root, &["guide"]);
+}
+
+#[test]
+fn intro_identifies_extra_refs_before_tracking_exists() {
+    let f = Fixture::new();
+    let repo = root(&f);
+    run(&f, &f.root, &["guide"]);
+    f.run_git(&repo, &["tag", "checkpoint"]);
+    let before = snapshot(&repo);
+
+    let out = f.run_command(command(&f, &repo).args(["guide", "--next", "--dry-run"]));
+
+    assert!(!out.status.success() && out.stdout.is_empty());
+    let message = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        message.contains("git show-ref") && !message.contains("bs ls"),
+        "{message}"
+    );
+    assert_eq!(snapshot(&repo), before);
 }
 
 #[cfg(unix)]

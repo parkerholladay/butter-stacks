@@ -164,32 +164,38 @@ completion. Branch names and option values stay literal.
 
 ```text
 bs guide --list
-bs guide [intro] [--dry-run]
+bs guide [intro | fixup] [--dry-run]
 bs guide --next [--dry-run]
 ```
 
-`bs guide --list` prints the bundled guides offline, without Git or a
-repository. Use it on its own, apart from global options.
+Practice in a separate repository with Git 2.39+. No GitHub account needed.
+`bs guide --list` works offline without Git or the companion. Use it on
+its own, apart from global options.
 
-Build `main → api → web` and amend `api` twice. `bs modify` restacks `web`
-for you. After `git commit --amend`, you'll preview and run `bs restack`
-yourself. The guide explains [publishing](#submit) without contacting GitHub.
+| Topic | Exercise | Requirements |
+| --- | --- | --- |
+| `intro` (default) | Build a stack and compare automatic and manual restacking after an amend. | Bundled with `bs` |
+| `fixup` | Use Git fixups and autosquash to revise `api` from `web` in a ready-made `main → api → web` stack without Butter Stacks tracking. | Matching [education companion](education/README.md#using-the-companion) beside `bs`. No `intro` required. |
 
-Run `bs guide intro` (or just `bs guide`) anywhere with Git 2.39+ to create
-a separate practice repository. Change to the printed directory and run
-the commands shown.
-Use `bs guide --next` there after each step. Run `bs guide` again from
-anywhere to find the directory, or at its root to review your goal.
+Launch either guide from anywhere. Change to the printed directory and
+run `bs guide --next` there after each step. If both guides exist and
+you're outside both practice roots, `--next` stops rather than guessing.
+Run `bs guide intro` or `bs guide fixup` to find the directory, or at its
+root to review progress (including the final `fixup` recap). `bs guide`
+alone always selects `intro`. To preview an existing guide from outside,
+add `--dry-run` to its launch command. Follow the printed navigation and
+continue at the practice root with `bs guide --next --dry-run`.
 
-Omit `intro` with `--next`. Use each option once. `--dry-run` can come
-before or after `intro` or `--next`.
+Omit the topic with `--next`. Use each option once. `--dry-run` can come
+before or after the topic or `--next`.
 
 | Option | Purpose | Default |
 | --- | --- | --- |
 | `--next` | Check progress at the practice root and prepare one unstaged edit when ready. Repeat to see instructions for a pending edit, even if staged. | Set up or revisit the lesson without preparing an edit |
 | `--dry-run` | Preview setup or the requested step without writing | Create the repository if needed or carry out the requested step |
 
-The directory is `butter-stacks/hello-bs` under:
+**Practice directories.** Find `butter-stacks/hello-bs` (`intro`) and
+`butter-stacks/fixup` under:
 
 - Linux: absolute `$XDG_DATA_HOME`, default `$HOME/.local/share`
 - macOS: `$HOME/Library/Application Support`
@@ -199,11 +205,34 @@ Setup creates a starter commit on `main`, sets a fictional local identity,
 points Git at an empty hooks directory and disables commit signing and
 global ignore and attributes files in this repository.
 
-Use a clean shell without Git repository, index or injected config overrides.
-Your commands use ordinary Git settings. The guide won't adopt an occupied
-folder, nest inside a checkout or replace unexpected edits. If it stops,
-inspect the files, history and tracking before continuing. To start over,
-leave the directory, save any work, then move or remove it manually.
+**Safeguards and recovery.** Use a clean shell without Git repository,
+index or injected config overrides. Your commands use ordinary Git settings.
+The guide won't adopt an occupied folder, nest inside a checkout or replace
+unexpected edits. If the companion can't supply `fixup`, `bs` stops before
+setup or editing.
+
+- In either guide, extra refs such as stashes and tags stop progress
+  checks. Inspect `git show-ref` and preserve your work.
+- For unexpected files, check `git status` and inspect the practice
+  directory for hidden entries and empty directories Git may not list.
+
+**In `fixup`:**
+
+- Stay on `web`. The guide expects only the `main`, `api` and `web` branches.
+- Before rebasing, check `git log --oneline --decorate --graph --all`.
+  `--update-refs` can move other local branches pointing at rewritten
+  commits, except branches checked out in other worktrees.
+- If a rebase stops, check `git status` and finish or abort it in Git
+  before resuming.
+- For unexpected history, inspect the graph and commit subjects. For a
+  content mismatch, use the suggested `git show` command to inspect the
+  committed file, not just your working copy.
+- If `api` stayed on the old commit, compare both tips and inspect
+  `git show web^:api.js` before considering a repair. `api` must point to
+  the corrected parent of `web`. The guide won't move it for you.
+
+To restart either guide without losing work, leave its directory, move
+that directory aside and repeat the launch command.
 
 ### `init`
 
@@ -699,11 +728,18 @@ so only the child's own commits replay.
 | `--stack <root-branch>` | Select a whole stack from trunk | Required on trunk; elsewhere omit it to select the path through the current branch and all its descendants |
 | `--dry-run` | Show replay order, commit ranges, target parents and cutoff updates without changing the checkout or tracking | Apply the restack |
 
-**Native Git rewrites.** After `git rebase -i --autosquash --update-refs`,
-`bs restack` can repair stale cutoffs between tracked branches. It checks
-recorded branch tips, branch and HEAD reflogs, and linear history before
-and after the rewrite. It saves selected repairs together before replay
-and skips branches that already line up.
+**Native Git rewrites.** Inspect `git log --oneline --decorate --graph --all`
+first. `--update-refs` can also move unrelated local branches pointing at
+rewritten commits, except branches checked out in other worktrees.
+
+Practice the Git rewrite in a separate repository with [`bs guide fixup`](#guide).
+
+In a linear tracked stack `main → api → web` with `main` as trunk, running
+`git rebase -i --autosquash --update-refs main` from `web` includes both
+layers. Afterwards, `bs restack` can repair stale cutoffs between tracked
+branches. It checks recorded branch tips, branch and HEAD reflogs, and
+linear history before and after the rewrite. It saves selected repairs
+together before replay and skips branches that already line up.
 
 **Forks.** Restack from the fork to include all arms. If moving a shared
 ancestor or updating its cutoff could prevent verification of another arm,

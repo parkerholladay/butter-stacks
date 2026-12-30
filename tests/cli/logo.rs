@@ -108,7 +108,7 @@ fn prefixes_both_indexes_only_on_wide_enough_terminals() {
 fn formats_available_guides_like_help_at_the_logo_threshold() {
     let f = harness::setup();
     let args = &["guide", "--list"];
-    let body = "Usage: bs guide <topic>\n\nAvailable guides\n  intro\n    Build a stack and revise an\n    earlier layer.\n";
+    let body = "Usage: bs guide [<topic>]\n\nAvailable guides\n  intro\n    Build a stack and revise an\n    earlier layer.\n  fixup\n    Use Git fixups and autosquash to\n    revise an earlier layer.\n\nDefault: intro (bundled). fixup\nrequires bs-education beside bs.\nSee bs help guide for setup.\n";
 
     let (colored, plain) = f.assert_color_parity(Terminal::Stdout(36), args, true);
     let narrow = f.terminal(
@@ -118,7 +118,10 @@ fn formats_available_guides_like_help_at_the_logo_threshold() {
     );
 
     assert_eq!(plain, format!("{LOGO}{body}"));
-    assert_eq!(narrow, body);
+    assert_eq!(
+        narrow,
+        body.replace("autosquash to\n    revise", "autosquash\n    to revise")
+    );
     assert_eq!(
         colored,
         format!(

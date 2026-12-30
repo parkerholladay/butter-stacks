@@ -229,7 +229,7 @@ fn uninstall_help_explains_consent_and_cleanup_scope() {
 #[test]
 fn separates_learning_from_setup_before_each_index_footer() {
     let f = Fixture::new();
-    let learning = "Learn Git with Butter Stacks\n  bs guide           Practice stacking in a separate repository\n  bs guide --list    Browse available guides\n\n  Add --explain to supported commands to learn the Git behind them.";
+    let learning = "Learn Git with Butter Stacks\n  bs guide           Practice stacking in a separate repository\n  bs guide --list    Browse available guides\n\n  See bs help create for optional Git explanations with --explain.";
 
     let quick = get_help(&f, &["help"]);
     let full = get_help(&f, &["help", "--all"]);
@@ -263,7 +263,7 @@ fn distinguishes_the_quick_reference_from_the_full_index() {
         assert!(page.lines().all(|line| line.len() <= 80));
         assert!(!page.contains("\n\n\n"));
         for section in page.split("\n\n").skip(2) {
-            if section.starts_with("  Add --explain ") {
+            if section.starts_with("  See bs help create ") {
                 assert!(!section.contains('\n'));
                 continue;
             }
@@ -359,18 +359,41 @@ fn shows_the_same_topic_in_both_orders_without_setup() {
     let f = Fixture::new();
     for command in COMMANDS {
         let topic = get_help(&f, &["help", command]);
-        let teaches = matches!(command, "create" | "modify" | "restack");
-        assert_eq!(topic.contains("Practice:"), teaches, "{topic}");
-        if teaches {
-            assert!(
-                topic.contains(
-                    "Practice:\n  bs guide intro  Build a stack and revise an earlier layer."
-                ),
-                "{topic}"
-            );
-        }
+        let has_intro = matches!(command, "create" | "modify" | "restack");
+        let has_fixup = matches!(command, "modify" | "absorb" | "restack");
+        assert_eq!(
+            topic.matches("Practice:").count(),
+            usize::from(has_intro || has_fixup),
+            "{topic}"
+        );
+        let practice = topic.split_once("Practice:").map_or("", |(_, rows)| rows);
+        assert_eq!(
+            practice.contains("bs guide intro  Build a stack and revise an earlier layer."),
+            has_intro,
+            "{topic}"
+        );
+        assert_eq!(
+            practice.contains(
+                "bs guide fixup  Use Git fixups and autosquash to revise an earlier layer."
+            ),
+            has_fixup,
+            "{topic}"
+        );
+        assert_eq!(
+            practice.contains("requires bs-education"),
+            has_fixup,
+            "{topic}"
+        );
+        assert_eq!(
+            practice.matches("bs help guide").count(),
+            usize::from(has_fixup),
+            "{topic}"
+        );
         if command == "guide" {
             assert!(topic.contains("bs guide --list") && topic.contains("bs guide intro"));
+            assert!(topic.contains("bs guide fixup") && topic.contains("bs-education beside bs"));
+            assert!(topic.contains("autosquash") && topic.contains("source"));
+            assert!(topic.lines().any(|line| line.trim() == "https://github.com/parkerholladay/butter-stacks/blob/main/education/README.md"));
         }
         assert_eq!(topic.contains("--no-web"), command == "submit", "{topic}");
         assert_eq!(
@@ -401,6 +424,8 @@ fn shows_the_same_topic_in_both_orders_without_setup() {
         if command == "create" {
             assert!(topic.starts_with("Usage: bs create [<branch>]"));
             assert!(topic.contains("Non-interactive use requires a name"));
+            assert!(topic.contains("result and exit status"));
+            assert!(topic.contains("undo or retry"));
         }
         if matches!(command, "guide" | "create" | "help") {
             for alias in ALIASES {

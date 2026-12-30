@@ -2,12 +2,17 @@
 mod guides;
 
 const INTRO: &str = include_str!("../education/guides/intro.md");
+const FIXUP: &str = include_str!("../education/guides/fixup.md");
+
+fn compile_catalog(intro: &str) -> Result<String, String> {
+    guides::compile(&[("intro.md", intro), ("fixup.md", FIXUP)])
+}
 
 #[test]
 fn preserves_one_gap_between_prose_paragraphs_only() {
     let intro = INTRO.replace("Build catalog", "◉ web\n\n\nSee `bs ls`.\nBuild catalog");
 
-    let generated = guides::compile(&[("intro.md", &intro)]).unwrap();
+    let generated = compile_catalog(&intro).unwrap();
 
     assert_eq!(generated.matches("Block::Text(\"\")").count(), 1);
     assert!(
@@ -19,7 +24,7 @@ fn preserves_one_gap_between_prose_paragraphs_only() {
 
 #[test]
 fn points_out_the_stale_child_before_the_restack_preview() {
-    let generated = guides::compile(&[("intro.md", INTRO)]).unwrap();
+    let generated = compile_catalog(INTRO).unwrap();
 
     let (before, _) = generated.split_once("bs restack --dry-run").unwrap();
 
@@ -33,17 +38,30 @@ fn preserves_attention_and_literal_stars_in_references_and_commands() {
         .replace("Build catalog", prose)
         .replace("bs init main", "git add **");
 
-    let generated = guides::compile(&[("intro.md", &source)]).unwrap();
+    let generated = compile_catalog(&source).unwrap();
 
     assert!(generated.contains(prose));
     assert!(generated.contains("Block::Command(\"git add **\")"));
 }
 
 #[test]
+fn embeds_only_metadata_for_the_companion_but_validates_its_steps() {
+    let invalid = FIXUP.replace("## staged", "## committed");
+
+    let catalog = compile_catalog(INTRO).unwrap();
+    let error = guides::compile(&[("intro.md", INTRO), ("fixup.md", &invalid)]).unwrap_err();
+
+    assert!(catalog.contains(r#"id: "fixup""#));
+    assert!(catalog.contains(r#"["modify", "absorb", "restack"]"#));
+    assert!(!catalog.contains("git commit --fixup=api"));
+    assert!(error.contains("fixup.md") && error.contains("duplicate step"));
+}
+
+#[test]
 fn compiles_catalog_and_lesson_from_the_same_escaped_source() {
     let source = INTRO.replace("Build a stack", r#"Build "a" stack"#);
 
-    let generated = guides::compile(&[("intro.md", &source)]).unwrap();
+    let generated = compile_catalog(&source).unwrap();
 
     let (catalog, steps) = generated.split_once("mod intro").unwrap();
     assert!(catalog.contains(r#"Build \"a\" stack"#));
@@ -58,7 +76,7 @@ fn reject(from: &str, to: &str, location: &str) {
     let source = original.replacen(from, to, 1);
     assert_ne!(source, original);
 
-    let error = guides::compile(&[("intro.md", &source)]).unwrap_err();
+    let error = compile_catalog(&source).unwrap_err();
 
     assert!(
         error.contains("intro.md") && error.contains(location),
@@ -77,7 +95,7 @@ fn rejects_directional_marks_in_descriptions_prose_and_commands() {
         ] {
             let source = INTRO.replacen(text, &format!("{text}{mark}"), 1);
 
-            let result = guides::compile(&[("intro.md", &source)]);
+            let result = compile_catalog(&source);
 
             if !result.is_err_and(|error| error.contains("intro.md") && error.contains(location)) {
                 failures.push((mark, text));
@@ -91,7 +109,7 @@ fn rejects_directional_marks_in_descriptions_prose_and_commands() {
 fn accepts_git_techniques_with_flags() {
     let source = INTRO.replace("staging", "rebase --onto");
 
-    let generated = guides::compile(&[("intro.md", &source)]).unwrap();
+    let generated = compile_catalog(&source).unwrap();
 
     assert!(generated.contains(r#""rebase --onto""#));
 }
@@ -138,7 +156,12 @@ fn requires_one_source_per_implemented_guide() {
 
     for files in [
         vec![],
-        vec![("intro.md", INTRO), ("other.md", &other)],
+        vec![("intro.md", INTRO)],
+        vec![
+            ("intro.md", INTRO),
+            ("fixup.md", FIXUP),
+            ("other.md", &other),
+        ],
         vec![("intro.md", INTRO), ("intro.md", INTRO)],
     ] {
         assert!(guides::compile(&files).is_err());

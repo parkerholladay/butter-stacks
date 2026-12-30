@@ -120,8 +120,12 @@ trunk, then `ui` onto `web`.
 Landed branches are untracked but kept locally by default. If your starting
 branch landed, [`bs sync`](CLI.md#sync) normally switches to trunk.
 
-Butter Stacks also works with Git's native fixup and autosquash workflow.
-After `git rebase -i --autosquash --update-refs`, `bs restack` can
+Before folding in fixups, inspect `git log --oneline --decorate --graph --all`.
+Git's `--update-refs` can also move unrelated local branches pointing at
+rewritten commits, except branches checked out in other worktrees.
+
+For a linear stack `main → api → web` with `main` as trunk, run
+`git rebase -i --autosquash --update-refs main` from `web`. Then `bs restack` can
 [repair tracking](CLI.md#restack) without replaying branches that already line up.
 
 **Recovery:** Aborting doesn't undo completed restacks. See
