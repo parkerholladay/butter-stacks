@@ -75,6 +75,22 @@ printf '%s\n' "$0" "$LESS" "$LV" "$@" > "$HOME/args"
 }
 
 #[test]
+fn prints_overflowing_guide_list_directly() {
+    let f = setup_pager();
+
+    let out = prepare_terminal(&f, &["guide", "--list"]).output().unwrap();
+
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        strip_color(std::str::from_utf8(&out.stdout).unwrap()),
+        format!(
+            "{LOGO}Usage: bs guide <topic>\n\nAvailable guides\n  intro              Build a stack and revise an earlier layer.\n"
+        )
+    );
+    assert!(!f.home.join("args").exists());
+}
+
+#[test]
 fn pages_overflowing_help() {
     let f = setup_pager();
 

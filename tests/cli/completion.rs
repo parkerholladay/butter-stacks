@@ -608,6 +608,23 @@ fn completes_maintenance_commands_offline_without_versions_or_used_options() {
         (&["uninstall", "extra", "--y"], ""),
         (&["gui"], "guide\n"),
         (&["help", "gui"], "guide\n"),
+        (&["guide", "in"], "intro\n"),
+        (&["guide", "--l"], "--list\n"),
+        (&["guide", "--list", "i"], ""),
+        (&["guide", "--list", "--d"], ""),
+        (&["guide", "--list", "--nex"], ""),
+        (&["guide", "--list", "--q"], "--quiet\n"),
+        (&["guide", "intro", "i"], ""),
+        (&["guide", "intro", "--nex"], ""),
+        (&["guide", "intro", "--l"], ""),
+        (&["guide", "intro", "--d"], "--dry-run\n"),
+        (&["guide", "--next", "i"], ""),
+        (&["guide", "--next", "--l"], ""),
+        (&["guide", "--dry-run", "--l"], ""),
+        (&["-q", "guide", "--dry-run", "--no-color", "i"], "intro\n"),
+        (&["guide", "--dry-run", "intro", "--d"], ""),
+        (&["guide", "intro", "--next", ""], ""),
+        (&["guide", "fixup", ""], ""),
         (&["guide", "--dry-run", "--ne"], "--next\n"),
         (&["guide", "--next", "--d"], "--dry-run\n"),
         (&["guide", "--next", "--ne"], ""),
@@ -650,6 +667,11 @@ fn completes_commands_and_flags_without_a_repository() {
         &fixture.root,
         "
         tab tr
+        tab gui
+        tab guide in
+        tab guide --l
+        tab guide intro --ne
+        tab guide --list in
         tab upgrade --c
         tab help su
         tab -h al
@@ -677,7 +699,7 @@ fn completes_commands_and_flags_without_a_repository() {
     assert_eq!(
         replies,
         concat!(
-            "[track trunk tr]\n[--check]\n[submit]\n[all]\n[--all]\n[help]\n[bash]\n[--print]\n[zsh]\n",
+            "[track trunk tr]\n[guide]\n[intro]\n[--list]\n[]\n[]\n[--check]\n[submit]\n[all]\n[--all]\n[help]\n[bash]\n[--print]\n[zsh]\n",
             "[--print]\n[powershell]\n[--print]\n[--refresh]\n[--long]\n[-l]\n[]\n",
             "[--dry-run]\n[]\n[-- help --help -h -q --quiet --no-interactive --no-color --no-pager]\n[--help]\n[]\n[]\n"
         )
@@ -991,6 +1013,11 @@ fn loads_powershell_profile_and_completes_literal_live_refs() {
             $matches = (TabExpansion2 $line $line.Length).CompletionMatches
             '[' + ($matches.CompletionText -join ',') + ']'
         }
+        Tab 'bs gui'
+        Tab 'bs guide in'
+        Tab 'bs guide --l'
+        Tab 'bs guide intro --ne'
+        Tab 'bs guide --list in'
         Tab 'bs --q'
         Tab 'bs -q ls --no-c'
         Tab 'bs tra'
@@ -1045,7 +1072,7 @@ fn loads_powershell_profile_and_completes_literal_live_refs() {
     );
     assert_eq!(
         String::from_utf8(output.stdout).unwrap(),
-        "[--quiet]\n[--no-color]\n[track]\n[--version]\n[]\n[submit]\n[--help]\n[--long]\n[--keep]\n[--dry-run]\n[--dry-run]\n[--dry-run]\n[]\n[--dry-run]\n[]\n[--force]\n[]\n[feature/auth]\n[]\n[--dry-run,-q,--quiet,--no-interactive,--no-color,--no-pager,base]\n[--dry-run]\n[--dry-run]\n[base]\n[base]\n[]\n[switch]\n[--stack]\n[base]\n[trunk]\n[]\n[]\n[base]\n[trunk]\n['literal/O''Brien$name']\n[trunk]\n[feature/login]\n[--branch]\n[base]\n[trunk]\n[--force]\n[base]\n"
+        "[guide]\n[intro]\n[--list]\n[]\n[]\n[--quiet]\n[--no-color]\n[track]\n[--version]\n[]\n[submit]\n[--help]\n[--long]\n[--keep]\n[--dry-run]\n[--dry-run]\n[--dry-run]\n[]\n[--dry-run]\n[]\n[--force]\n[]\n[feature/auth]\n[]\n[--dry-run,-q,--quiet,--no-interactive,--no-color,--no-pager,base]\n[--dry-run]\n[--dry-run]\n[base]\n[base]\n[]\n[switch]\n[--stack]\n[base]\n[trunk]\n[]\n[]\n[base]\n[trunk]\n['literal/O''Brien$name']\n[trunk]\n[feature/login]\n[--branch]\n[base]\n[trunk]\n[--force]\n[base]\n"
     );
 }
 
@@ -1160,6 +1187,11 @@ fn loads_fish_completions_and_tracks_live_refs() {
         &fixture,
         "fish",
         "
+        complete -C 'bs gui'
+        complete -C 'bs guide in'
+        complete -C 'bs guide --l'
+        complete -C 'bs guide intro --ne'
+        complete -C 'bs guide --list in'
         complete -C 'bs --q'
         complete -C 'bs -q ls --no-c'
         complete -C 'bs ls --no-p'
@@ -1208,7 +1240,7 @@ fn loads_fish_completions_and_tracks_live_refs() {
 
     assert_eq!(
         replies,
-        "--quiet\n--no-color\n--no-pager\ntrack\n--check\nsubmit\n--help\n--long\n--keep\n--dry-run\n--dry-run\n--dry-run\n--dry-run\n--force\nfeature/auth\nliteral/$name\n--dry-run\nbase\n--dry-run\n--dry-run\nbase\nbase\nswitch\n--stack\nbase\ntrunk\nbase\ntrunk\nfeature/login\n--branch\nbase\ntrunk\n--force\nbase\n"
+        "guide\nintro\n--list\n--quiet\n--no-color\n--no-pager\ntrack\n--check\nsubmit\n--help\n--long\n--keep\n--dry-run\n--dry-run\n--dry-run\n--dry-run\n--force\nfeature/auth\nliteral/$name\n--dry-run\nbase\n--dry-run\n--dry-run\nbase\nbase\nswitch\n--stack\nbase\ntrunk\nbase\ntrunk\nfeature/login\n--branch\nbase\ntrunk\n--force\nbase\n"
     );
 }
 
@@ -1217,7 +1249,8 @@ fn loads_fish_completions_and_tracks_live_refs() {
 fn loads_zsh_completions_and_tracks_live_refs() {
     let fixture = Fixture::new();
     fs::write(fixture.home.join(".zshrc"), r#"
-        lines=('bs --q' 'bs -q ls --no-c' 'bs ls --no-p' 'bs tra' 'bs help su' 'bs down --h' 'bs ls --l' 'bs init missing' 'bs track feature/' 'bs track b' 'bs init literal/'
+        lines=('bs gui' 'bs guide in' 'bs guide --l' 'bs guide intro --ne' 'bs guide --list in'
+               'bs --q' 'bs -q ls --no-c' 'bs ls --no-p' 'bs tra' 'bs help su' 'bs down --h' 'bs ls --l' 'bs init missing' 'bs track feature/' 'bs track b' 'bs init literal/'
                'bs fold --dry-run --k' 'bs pop --d' 'bs squash -n --d'
                'bs upgrade --version 1.2.3 --c' 'bs reorder --d' 'bs modify -cam --d' 'bs modify -cam fix --d' 'bs modify --edit --c'
                'bs absorb -u --f'
@@ -1262,7 +1295,7 @@ fn loads_zsh_completions_and_tracks_live_refs() {
     );
     assert_eq!(
         fs::read_to_string(fixture.home.join("replies")).unwrap(),
-        "bs --quiet\nbs -q ls --no-color\nbs ls --no-pager\nbs track\nbs help submit\nbs down --help\nbs ls --long\nbs init missing\nbs track feature/auth\nbs track b\nbs init literal/\\$name\nbs fold --dry-run --keep\nbs pop --dry-run\nbs squash -n --dry-run\nbs upgrade --version 1.2.3 --check\nbs reorder --dry-run\nbs modify -cam --d\nbs modify -cam fix --dry-run\nbs modify --edit --c\nbs absorb -u --force\nbs track --refresh --dry-run\nbs track --refresh --dry-run base\nbs create api --dry-run\nbs restack --stack base --dry-run\nbs --quiet sync --dry-run --stack base\nbs switch\nbs switch --stack\nbs switch base\nbs switch -- trunk\nbs switch --stack b\nbs switch trunk b\nbs sw --stack\nbs co base\nbs move -s base\nbs move --source base trunk\nbs untrack base\nbs untrack --missing b\nbs init feature/login\nbs info --branch\nbs -q parent -b base\nbs children --branch trunk\nbs rename --force\nbs rename -- base\n"
+        "bs guide\nbs guide intro\nbs guide --list\nbs guide intro --ne\nbs guide --list in\nbs --quiet\nbs -q ls --no-color\nbs ls --no-pager\nbs track\nbs help submit\nbs down --help\nbs ls --long\nbs init missing\nbs track feature/auth\nbs track b\nbs init literal/\\$name\nbs fold --dry-run --keep\nbs pop --dry-run\nbs squash -n --dry-run\nbs upgrade --version 1.2.3 --check\nbs reorder --dry-run\nbs modify -cam --d\nbs modify -cam fix --dry-run\nbs modify --edit --c\nbs absorb -u --force\nbs track --refresh --dry-run\nbs track --refresh --dry-run base\nbs create api --dry-run\nbs restack --stack base --dry-run\nbs --quiet sync --dry-run --stack base\nbs switch\nbs switch --stack\nbs switch base\nbs switch -- trunk\nbs switch --stack b\nbs switch trunk b\nbs sw --stack\nbs co base\nbs move -s base\nbs move --source base trunk\nbs untrack base\nbs untrack --missing b\nbs init feature/login\nbs info --branch\nbs -q parent -b base\nbs children --branch trunk\nbs rename --force\nbs rename -- base\n"
     );
 }
 

@@ -6,6 +6,7 @@ use std::{
     process::Command,
 };
 
+pub(crate) mod catalog;
 mod lesson;
 use lesson::{Goal, inspect};
 
@@ -259,17 +260,66 @@ fn resume(root: &Path, next: bool, cd: &str) -> CliResult<Goal> {
     inspect(root, main).map_err(|e| e.text("; inspect your practice files and history"))
 }
 
-pub(super) fn parse_args(args: &[String]) -> CliResult<(bool, bool)> {
-    let next = args.iter().any(|a| a == "--next");
-    let preview = args.iter().any(|a| a == "--dry-run");
-    if args.len() != next as usize + preview as usize {
-        return Err(Diagnostic::usage("bs guide [--next] [--dry-run]"));
+enum Mode {
+    List,
+    Start { named: bool, preview: bool },
+    Next { preview: bool },
+}
+
+fn parse_args(args: &[String]) -> CliResult<Mode> {
+    let (args, preview) = match args {
+        [flag] if flag == "--list" => return Ok(Mode::List),
+        [flag, rest @ ..] | [rest @ .., flag] if flag == "--dry-run" => (rest, true),
+        _ => (args, false),
+    };
+    match args {
+        [] => Ok(Mode::Start {
+            named: false,
+            preview,
+        }),
+        [arg] if arg == "--next" => Ok(Mode::Next { preview }),
+        [arg] if catalog::GUIDES.iter().any(|guide| guide.id == arg) => Ok(Mode::Start {
+            named: true,
+            preview,
+        }),
+        _ => Err(Diagnostic::usage(
+            "bs guide [intro | --next] [--dry-run]\n       bs guide --list",
+        )),
     }
-    Ok((next, preview))
+}
+
+pub(super) fn candidates(args: &[String]) -> Option<Vec<&'static str>> {
+    let mode = parse_args(args).ok()?;
+    let mut options = Vec::new();
+    if let Mode::Start {
+        named: false,
+        preview,
+    } = mode
+    {
+        options.extend(catalog::GUIDES.iter().map(|guide| guide.id));
+        if !preview {
+            options.push("--list");
+        }
+        options.push("--next");
+    }
+    if matches!(
+        mode,
+        Mode::Start { preview: false, .. } | Mode::Next { preview: false }
+    ) {
+        options.push("--dry-run");
+    }
+    Some(options)
 }
 
 pub(super) fn run(args: &[String], invocation: &Invocation) -> CliResult<()> {
-    let (next, preview) = parse_args(args)?;
+    let (next, preview) = match parse_args(args)? {
+        Mode::List => {
+            println!("{}", crate::help::render_guides(invocation.stdout()));
+            return Ok(());
+        }
+        Mode::Start { preview, .. } => (false, preview),
+        Mode::Next { preview } => (true, preview),
+    };
     let selectors = git::INHERITED_SELECTORS
         .into_iter()
         .filter(|k| env::var_os(k).is_some())
@@ -289,7 +339,6 @@ pub(super) fn run(args: &[String], invocation: &Invocation) -> CliResult<()> {
         format!("cd {}", crate::nav::bash_quote(path))
     };
     let color = invocation.stdout();
-    let show = |cmd: &str| color.paint("36", cmd);
     let new = !exists(&root)?;
     if next && new {
         return Err(warning("no practice repository yet")
@@ -300,33 +349,49 @@ pub(super) fn run(args: &[String], invocation: &Invocation) -> CliResult<()> {
     let goal = if new {
         if !preview {
             start(&root).map_err(|e| e.text(format!("; inspect {path} before retrying")))?;
-            print!("{}", color.stdout_logo());
         }
         Goal::Init
     } else {
         resume(&root, next, &cd)?
     };
     let show_cd = (new && !preview) || goal == Goal::Return;
-    println!("Hello, world! Welcome to Butter Stacks.");
-    if !show_cd {
-        println!("{path}");
+    if !next {
+        print!("{}", color.stdout_logo());
+        lesson::display(&[catalog::intro::WELCOME], color);
+        if !show_cd {
+            println!("{path}");
+        }
+        println!();
     }
     if preview {
-        println!(
-            "{} No changes. Git cannot verify write access or future commands.\nRun without --dry-run before following the lesson.",
-            color.bold("Dry run:")
-        );
+        display_preview(color);
         if new {
-            println!(
-                "Would create the directory, initialize main, configure local Git settings, commit .gitattributes and mark the repository."
+            lesson::display_text(
+                "`Would create` a practice repository on main with a starter commit",
+                color,
             );
+            lesson::display_text("and local Git settings.", color);
+            println!();
+            lesson::display_prose("Run `bs guide` to begin.", color, "36");
             return Ok(());
         }
+        println!();
     }
     if show_cd {
-        println!("To return later, run {}.\n{cd}", show("bs guide"));
+        if !preview {
+            lesson::display(&[catalog::intro::RESUME], color);
+            println!();
+        }
+        println!("{cd}\n");
     }
     goal.teach(&root, next, preview, color)
+}
+
+fn display_preview(color: crate::terminal::Color) {
+    lesson::display_text(
+        "`Dry run:` No changes. Git cannot verify write access or future commands.",
+        color,
+    );
 }
 
 #[cfg(test)]

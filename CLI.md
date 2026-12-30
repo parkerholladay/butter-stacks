@@ -162,18 +162,27 @@ completion. Branch names and option values stay literal.
 
 ### `guide`
 
-`bs guide [--next] [--dry-run]`
+```text
+bs guide --list
+bs guide [intro] [--dry-run]
+bs guide --next [--dry-run]
+```
+
+`bs guide --list` prints the bundled guides offline, without Git or a
+repository. Use it on its own, apart from global options.
 
 Build `main → api → web` and amend `api` twice. `bs modify` restacks `web`
 for you. After `git commit --amend`, you'll preview and run `bs restack`
 yourself. The guide explains [publishing](#submit) without contacting GitHub.
 
-Run `bs guide` anywhere with Git 2.39+ to create a separate practice
-repository. Change to the printed directory and run the commands shown.
+Run `bs guide intro` (or just `bs guide`) anywhere with Git 2.39+ to create
+a separate practice repository. Change to the printed directory and run
+the commands shown.
 Use `bs guide --next` there after each step. Run `bs guide` again from
 anywhere to find the directory, or at its root to review your goal.
 
-Use each option once in either order:
+Omit `intro` with `--next`. Use each option once. `--dry-run` can come
+before or after `intro` or `--next`.
 
 | Option | Purpose | Default |
 | --- | --- | --- |

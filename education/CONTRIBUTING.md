@@ -1,12 +1,46 @@
-# Contributing to the Butter Stacks education companion
-
-## Local setup
+# Contributing to Butter Stacks education
 
 Use the [checkout-pinned Rust toolchain](../CONTRIBUTING.md#local-setup).
-The companion has its own `Cargo.toml` and `Cargo.lock`. Run the commands
-below from `education/`.
 
-## Writing lessons
+## Writing guides
+
+Edit [intro.md](guides/intro.md) for `bs guide`. The root build script
+embeds the catalog and lesson in `bs`. No companion or Markdown files
+are needed at runtime.
+
+- Keep the YAML fields shown in the introduction. Match `id` to the
+  filename stem and keep `description` to one nonempty line. Use lowercase,
+  hyphen-separated IDs (up to 32 characters) for guides and commands.
+  Keep entries unique within each list.
+- Map `commands` to canonical help names for core learning goals only.
+  List only Git techniques actually taught under `techniques`. Use nonempty
+  single-line names such as `commit --amend`. `related` links to other
+  implemented guides, so leave it empty for now.
+- Use each `## step-id` once. Write plain paragraphs with single backticks
+  around command references. Put suggestions in fenced `sh` blocks, one
+  command per line. Separate prose paragraphs with a blank line.
+  Switching between prose and commands adds a gap automatically.
+  In edit steps put the goal before the commands: only
+  the goal appears before preparation.
+- Use `**text**` to draw attention to a warning in prose.
+  It appears in yellow when color is enabled, not in bold. Enclose only
+  plain text on one line, without padding, nesting or italics.
+
+Rust selects steps, prepares files and checks progress. Displayed commands
+never execute automatically. New guides require Rust support.
+
+Rebuild and test from the **repo root**:
+
+```sh
+cargo build --locked --offline
+cargo test --locked --offline --test guide_catalog
+cargo test --locked --offline --test cli guide::
+```
+
+## Writing explanations
+
+The `bs-education` companion renders `--explain` lessons. It has its own
+`Cargo.toml` and `Cargo.lock`. Run companion commands from **`education/`**.
 
 Start with the outcome. For example, suppose `bs create web` committed
 staged work on a new child of `api`. What moved, and what stayed put?
@@ -32,7 +66,7 @@ Teach only what the caller confirmed. A staging choice doesn't prove
 readers to the original diagnostic before suggesting changes. Keep private
 inputs such as messages and filenames out of requests and lessons.
 
-## Rendering a lesson independently
+### Rendering a lesson independently
 
 Try the committed example with invented IDs. No Git repository is needed.
 
@@ -59,7 +93,7 @@ to compare the shorter explanation. For plain text, use
 `staging_result` and `no_verify`. Plain mode accepts only `branch_only`
 and `committed`.
 
-## Testing
+### Testing
 
 Choose coverage for the change:
 

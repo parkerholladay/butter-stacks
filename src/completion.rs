@@ -331,12 +331,7 @@ fn options_for_command(previous: &[String], is_noninteractive: bool) -> Option<V
                 _ => return None,
             }
         }
-        "guide" => match crate::guide::parse_args(args).ok()? {
-            (false, false) => vec!["--next", "--dry-run"],
-            (true, false) => vec!["--dry-run"],
-            (false, true) => vec!["--next"],
-            (true, true) => vec![],
-        },
+        "guide" => crate::guide::candidates(args)?,
         "uninstall" if args.is_empty() => vec!["--yes"],
         "uninstall" if args == ["--yes"] => vec![],
         "upgrade" => {

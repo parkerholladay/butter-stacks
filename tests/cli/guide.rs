@@ -78,7 +78,66 @@ fn run(f: &Fixture, cwd: &Path, args: &[&str]) -> String {
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(out.stderr.is_empty());
-    String::from_utf8(out.stdout).unwrap()
+    let text = String::from_utf8(out.stdout).unwrap();
+    if args.first() == Some(&"guide") {
+        println!("{args:?}\n{text}");
+        assert!(!text.starts_with('\n') && !text.ends_with("\n\n") && !text.contains("\n\n\n"));
+        if args.contains(&"--next") {
+            assert!(!text.contains("Hello, world!") && !text.contains(root(f).to_str().unwrap()));
+        }
+    }
+    text
+}
+
+#[test]
+fn lists_offline_and_rejects_invalid_modes_before_setup() {
+    let f = Fixture::new();
+    let before = snapshot(&f.root);
+    let invoke = |args: &[&str]| {
+        f.run_command(
+            command(&f, &f.root)
+                .env("PATH", &f.home)
+                .env("GIT_DIR", "invalid")
+                .env("HOME", "relative")
+                .env("LOCALAPPDATA", "relative")
+                .env("XDG_DATA_HOME", "relative")
+                .args(["--no-pager", "guide"])
+                .args(args),
+        )
+    };
+
+    let out = invoke(&["--quiet", "--list", "--no-interactive", "--no-color"]);
+
+    assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+    assert_eq!(
+        out.stdout,
+        b"Usage: bs guide <topic>\n\nAvailable guides\n  intro              Build a stack and revise an earlier layer.\n"
+    );
+    for args in [
+        &["create"][..],
+        &["fixup"],
+        &["--unknown"],
+        &["intro", "intro"],
+        &["intro", "--next"],
+        &["--next", "intro"],
+        &["--list", "--next"],
+        &["--list", "--list"],
+        &["intro", "--list"],
+        &["--list", "intro"],
+        &["--list", "--dry-run"],
+        &["--dry-run", "--list"],
+        &["intro", "--dry-run", "--dry-run"],
+        &["--next", "--next"],
+    ] {
+        let out = invoke(args);
+        assert!(!out.status.success() && out.stdout.is_empty(), "{args:?}");
+        let msg = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            msg.contains("bs guide") && msg.contains("--list") && msg.contains("intro"),
+            "{msg}"
+        );
+    }
+    assert_eq!(before, snapshot(&f.root));
 }
 
 #[test]
@@ -105,15 +164,12 @@ fn practices_automatic_and_manual_replay_offline() {
     };
     let next = &["guide", "--next"];
     let check_review = |lesson: &str, change: &str| {
-        let diff = |text: &str| {
-            let cmd = text
-                .lines()
-                .map(str::trim)
-                .find(|s| s.starts_with("git diff"))
-                .unwrap();
-            git(&cmd.split_whitespace().skip(1).collect::<Vec<_>>())
+        let assert_instruction = |text: &str| {
+            assert!(text.lines().any(|line| line == "  git diff HEAD -- api.js"));
         };
-        let unstaged = diff(lesson);
+        let diff = || git(&["diff", "HEAD", "--", "api.js"]);
+        assert_instruction(lesson);
+        let unstaged = diff();
         assert!(
             unstaged
                 .lines()
@@ -122,12 +178,17 @@ fn practices_automatic_and_manual_replay_offline() {
 
         git(&["add", "api.js"]);
 
-        assert_eq!(diff(&bs(next)), unstaged);
+        assert_instruction(&bs(next));
+        assert_eq!(diff(), unstaged);
     };
     check_overrides(&f, &caller, &["guide"]);
     let original = snapshot(&caller);
 
-    let welcome = run(&f, &caller, &["guide", "--quiet", "--no-interactive"]);
+    let welcome = run(
+        &f,
+        &caller,
+        &["guide", "intro", "--quiet", "--no-interactive"],
+    );
 
     assert!(welcome.contains("Hello, world! Welcome to Butter Stacks."));
     assert!(welcome.contains("bs init main"));
@@ -149,16 +210,27 @@ fn practices_automatic_and_manual_replay_offline() {
     }
     let inside = bs(next);
     assert!(inside.contains("bs init main"));
-    assert_eq!(inside.matches(path).count(), 1);
-    assert!(inside.lines().any(|line| line == path));
+    assert!(inside.ends_with("first.\n\n  bs init main\n  bs guide --next\n"));
     assert!(!inside.lines().any(is_cd));
     bs(&["init", "main"]);
-    assert!(bs(next).contains("bs create api"));
+    let review = bs(&["guide"]);
+    assert_eq!(bs(&["guide", "intro"]), review);
+    assert!(review.lines().any(|line| line == path));
+    assert!(review.contains("Prepare api.js") && !review.contains("bs create api"));
+    assert!(!repo.join("api.js").exists());
+    let prepared = bs(next);
+    assert!(prepared.starts_with("Prepared api.js (unstaged).\n\nAdd search"));
+    assert!(prepared.ends_with(
+        "branch.\n\n  git status\n  bs create api -am \"Search the catalog\"\n  bs guide --next\n"
+    ));
     git(&["add", "api.js"]);
     let staged = snapshot(&repo);
     assert!(bs(next).contains("bs create api"));
     assert_eq!(staged, snapshot(&repo));
     bs(&["create", "api", "-am", "Search the catalog"]);
+    git(&["switch", "main"]);
+    assert!(bs(next).ends_with("branch.\n\n  git switch api\n  bs guide --next\n"));
+    git(&["switch", "api"]);
     assert!(bs(next).contains("bs create web"));
     bs(&["create", "web", "-am", "Show search results"]);
     let web = git(&["rev-parse", "web"]);
@@ -176,14 +248,48 @@ fn practices_automatic_and_manual_replay_offline() {
     assert_ne!(web, replayed);
     check_overrides(&f, &repo, next);
     let before = snapshot(&f.root);
-    assert!(bs(&["guide", "--dry-run", "--next"]).contains("Would prepare api.js"));
+    let preview = bs(&["guide", "--dry-run", "--next"]);
+    assert!(preview.starts_with("Dry run: No changes."));
+    assert!(preview.contains("Would prepare api.js") && preview.contains("Review 2:"));
+    assert!(preview.contains("Run bs guide --next to prepare api.js"));
+    assert!(!preview.contains("git add") && !preview.contains("git commit --amend --no-edit"));
     assert_eq!(snapshot(&f.root), before);
     let empty = bs(next);
     assert!(empty.contains("git commit --amend --no-edit"));
     check_overrides(&f, &repo, next);
     check_review(&empty, "q ?");
     git(&["commit", "--amend", "--no-edit"]);
-    assert!(bs(next).contains("bs restack --dry-run"));
+    let restack = bs(next);
+    assert!(restack.contains("web (needs restack)") && restack.contains("bs restack --dry-run"));
+    #[cfg(unix)]
+    let check_marker = |plain: &str| {
+        let render = |args: &[&str], no_color: &str| {
+            let output = f.run_command(
+                f.terminal_command(Some(Terminal::Stdout(80)))
+                    .current_dir(&repo)
+                    .env("TERM", "xterm")
+                    .env("NO_COLOR", no_color)
+                    .args(args),
+            );
+            String::from_utf8(output.stdout).unwrap()
+        };
+
+        let styled = render(next, "");
+
+        assert!(!plain.contains(['\x1b', '*', '`']));
+        assert_eq!(strip_color(&styled), plain);
+        assert_eq!(render(&["guide", "--next", "--no-color"], ""), plain);
+        assert_eq!(render(next, "1"), plain);
+        assert_eq!(styled.matches("\x1b[33m").count(), 1);
+        assert!(styled.contains("\x1b[33m(needs restack)\x1b[0m"));
+        styled
+    };
+    #[cfg(unix)]
+    {
+        let styled = check_marker(&restack);
+        assert!(styled.contains("\x1b[1mbs ls\x1b[0m"));
+        assert!(styled.contains("\n  \x1b[36mbs restack --dry-run\x1b[0m"));
+    }
     let state = || fs::read_to_string(repo.join(".git/butter-stacks")).unwrap();
     assert!(state().contains(&format!("refs/heads/web\trefs/heads/api\t{sorted}")));
     assert_eq!(git(&["rev-parse", "web"]), replayed);
@@ -200,17 +306,34 @@ fn practices_automatic_and_manual_replay_offline() {
     bs(&["restack", "--dry-run"]);
     assert_eq!(before, snapshot(&repo));
     bs(&["restack"]);
+    assert!(bs(next).contains("bs up"));
     bs(&["up"]);
     let api = git(&["rev-parse", "api"]);
     assert_eq!(git(&["rev-parse", "web^"]), api);
     assert!(state().contains(&format!("refs/heads/web\trefs/heads/api\t{api}")));
     assert_eq!(git(&["rev-list", "--count", "main..web"]), "2");
-    assert!(git(&["show", "web:api.js"]).contains(".sort() : []"));
+    let search = git(&["show", "web:api.js"]);
+    assert!(search.contains("q ?") && search.contains(".sort() : []"));
     assert_eq!(git(&["remote"]), "");
     let before = snapshot(&repo);
     let done = bs(next);
+    assert!(done.contains("After git commit --amend, use bs restack"));
+    assert!(done.contains("authenticated gh") && done.contains("Save any work"));
+    assert!(done.contains("cd ..") && done.contains("remove the hello-bs directory"));
+    assert!(done.contains(
+        "Look for web above api without the (needs restack) marker.\n\
+         Only the display commit belongs to web.\n\n  bs ls --long\n\nIn a configured GitHub project"
+    ));
+    assert!(!done.contains("git show web:api.js"));
+    assert!(!done.contains("--next") && !done.contains('`'));
     assert!(done.contains("api → main, then web → api") && done.contains("bs help submit"));
     assert_eq!(bs(next), done);
+    #[cfg(unix)]
+    {
+        let styled = check_marker(&done);
+        assert!(styled.contains("\x1b[1mbs submit\x1b[0m"));
+        assert!(styled.contains("\x1b[36mbs help submit\x1b[0m"));
+    }
     assert_eq!(before, snapshot(&repo));
     assert_eq!(original, snapshot(&caller));
     assert!(!f.home.join("trap").exists());
@@ -336,18 +459,33 @@ fn previews_and_stops_leave_both_directories_alone() {
     reject(&f, &f.root, next);
     let before = snapshot(&f.root);
     let setup = run(&f, &f.root, preview);
+    assert_eq!(run(&f, &f.root, &["guide", "intro", "--dry-run"]), setup);
+    assert_eq!(run(&f, &f.root, &["guide", "--dry-run", "intro"]), setup);
 
     let path = repo.to_str().unwrap();
     assert_eq!(setup.matches(path).count(), 1);
     assert!(setup.lines().any(|line| line == path));
     assert!(setup.contains("Would create") && setup.contains("cannot verify"));
+    assert!(setup.contains("starter commit") && setup.contains("Run bs guide to begin."));
     for instruction in ["cd ", "Set-Location", "bs init", "bs guide --next"] {
         assert!(!setup.contains(instruction), "{setup}");
     }
     assert_eq!(before, snapshot(&f.root));
     run(&f, &f.root, &["guide"]);
     let before = snapshot(&f.root);
-    assert!(run(&f, &f.root, preview).contains("bs guide --next"));
+    let outside = run(&f, &f.root, preview);
+    assert!(outside.contains("bs guide --next") && !outside.contains("Enter it now"));
+    let navigation = if cfg!(windows) {
+        "Set-Location -LiteralPath "
+    } else {
+        "cd "
+    };
+    let suffix = Path::new("butter-stacks").join("hello-bs");
+    let suffix = suffix.to_str().unwrap();
+    let mut commands = outside.lines().filter(|line| line.starts_with(navigation));
+    assert!(commands.next().unwrap().contains(suffix));
+    assert!(commands.next().is_none());
+    assert_eq!(outside.matches(suffix).count(), 1);
     assert_eq!(before, snapshot(&f.root));
     reject(&f, &f.root, next);
     run(&f, &repo, &["init", "main"]);
@@ -380,6 +518,29 @@ fn previews_and_stops_leave_both_directories_alone() {
     reject(&f, &repo, next);
     fs::write(repo.join(".git/hello-bs"), "bad").unwrap();
     reject(&f, &f.root, &["guide"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn narrow_setup_preview_wraps_prose_but_not_the_practice_path() {
+    let f = harness::setup();
+    let args = ["guide", "--dry-run"];
+    let redirected = run(&f, &f.root.join("repo"), &args);
+
+    let (styled, plain) = f.assert_color_parity(Terminal::Stdout(28), &args, true);
+
+    assert!(styled.contains("\x1b[1mDry run:"));
+    assert_eq!(
+        plain.split_whitespace().collect::<Vec<_>>(),
+        redirected.split_whitespace().collect::<Vec<_>>()
+    );
+    let repo = root(&f);
+    let path = repo.to_str().unwrap();
+    assert!(plain.lines().any(|line| line == path));
+    assert!(
+        plain.lines().all(|line| line == path || line.len() <= 28),
+        "{plain}"
+    );
 }
 
 #[cfg(target_os = "linux")]
@@ -444,10 +605,11 @@ fn guards_the_destination_and_ignores_global_setup() {
 
     assert!(out.status.success(), "{out:?}");
     let text = String::from_utf8(out.stdout).unwrap();
-    let cd = text.lines().find(|s| s.starts_with("cd ")).unwrap();
+    let expected_cd = format!("cd '{}'", repo.to_str().unwrap().replace('\'', "'\\''"));
+    assert!(text.lines().any(|line| line == expected_cd));
     let entered = f.run_command(
         f.command("bash", &caller)
-            .args(["-c", &format!("{cd} && pwd")]),
+            .args(["-c", &format!("{expected_cd} && pwd")]),
     );
     assert_eq!(
         String::from_utf8(entered.stdout).unwrap().trim_end(),
@@ -464,6 +626,48 @@ fn guards_the_destination_and_ignores_global_setup() {
             .status
             .success()
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn prefixes_practice_reviews_and_previews_unless_advancing() {
+    let f = harness::setup();
+    let terminal = Terminal::Stdout(80);
+    let preview = f.terminal(terminal, &["guide", "--dry-run"], true);
+    assert!(!root(&f).exists());
+    let error = f.terminal(terminal, &["guide", "--next"], false);
+    f.terminal(terminal, &["guide"], true);
+    let inside = |args: &[&str]| {
+        let out = f.run_command(
+            f.terminal_command(Some(terminal))
+                .current_dir(root(&f))
+                .env("TERM", "xterm")
+                .args(args),
+        );
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+
+    let review = inside(&["guide"]);
+    let named = inside(&["guide", "intro"]);
+    let named_preview = inside(&["guide", "intro", "--dry-run"]);
+    let next_preview = inside(&["guide", "--next", "--dry-run"]);
+    let next = inside(&["guide", "--next"]);
+
+    assert!(error.is_empty());
+    assert_eq!(review, named);
+    for text in [&review, &preview, &named_preview] {
+        assert!(text.starts_with(&format!("{}Hello, world!", logo::colored_logo())));
+        assert_eq!(strip_color(text).matches(logo::LOGO).count(), 1);
+    }
+    for text in [&preview, &named_preview, &next_preview] {
+        assert!(strip_color(text).contains("Dry run: No changes."));
+    }
+    for text in [next_preview, next] {
+        let plain = strip_color(&text);
+        assert!(!plain.contains(logo::LOGO) && !plain.contains("Hello, world!"));
+        assert!(!plain.contains(root(&f).to_str().unwrap()));
+    }
 }
 
 #[cfg(unix)]
